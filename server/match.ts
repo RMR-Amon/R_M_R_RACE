@@ -28,7 +28,7 @@ import {
   type StandingInfo,
 } from '../src/net/protocol';
 import { gridSpot, startProgress, type GridSpot } from '../src/game/grid';
-import type { Track } from '../src/game/track';
+import { CURB_W, SC_CURB, SC_HALF, type Track } from '../src/game/track';
 import { carColor, mapTheme, speedLimit, trackFor } from './gameData';
 import { log } from './log';
 
@@ -36,7 +36,7 @@ import { log } from './log';
 const ROAD_SLACK = 1.8 + 2.5;
 const SHOT_TTL_PROJECTILE = 15000;
 const SHOT_TTL_HAZARD = 120000;
-const PLACE_REWARD = [500, 350, 250, 160, 110, 70, 50, 40];
+const PLACE_REWARD = [500, 350, 250, 160, 110, 70, 50, 40, 35, 30, 26, 22, 18, 15, 12];
 
 export interface MatchHost {
   broadcast(msg: ServerMsg, exceptId?: number): void;
@@ -382,8 +382,10 @@ export class Match {
     if (!reason) {
       if (tr.oval) {
         if (tr.ovalValue(s.x, s.z) > 1.2) reason = 'outside arena';
-      } else if (Math.abs(pr.lat) > tr.halfWidth + ROAD_SLACK && !((s.flags & F_FALLING) && inGapZone(pr.d))) {
-        reason = 'off road';
+      } else if (!((s.flags & F_FALLING) && inGapZone(pr.d))) {
+        // on a shortcut the lateral offset is measured from the shortcut; wide apex curbs count as road
+        const edge = pr.sc >= 0 ? SC_HALF + SC_CURB - CURB_W : tr.halfWidth + tr.extraAt(pr.index, pr.lat);
+        if (Math.abs(pr.lat) > edge + ROAD_SLACK) reason = 'off road';
       }
     }
     if (reason) {
@@ -396,7 +398,8 @@ export class Match {
     c.index = pr.index;
     c.lat = pr.lat;
     this.accept(c, s, ct, now, this.battle ? 0 : delta);
-    if (this.info.items) this.collectBoxes(c, prevD, delta, now);
+    // (no lucky blocks on a shortcut: its race distance runs past item rows it never touches)
+    if (this.info.items && pr.sc < 0) this.collectBoxes(c, prevD, delta, now);
 
     if (!this.battle) {
       const cp = Math.floor(Math.max(0, c.progress) / (this.L / NET.CHECKPOINTS));
@@ -559,6 +562,12 @@ export class Match {
     if (over) this.end();
   }
 
+  /** LAN: sends the car states that arrived since the last snapshot right away (the room coalesces calls) */
+  relay(now: number) {
+    if (this.opts.queued || this.phase === 'loading' || this.phase === 'over') return;
+    this.flushSnapshot(now);
+  }
+
   private flushSnapshot(now: number) {
     const list = this.sendList;
     list.length = 0;
@@ -585,7 +594,8 @@ export class Match {
         list.push({ id: c.entry.id, s: c.s });
       }
     }
-    if (list.length) this.host.broadcastBinary(encodeSnapshot(now, list, list.length));
+    // a snapshot with a single car (the usual case with immediate relay) is not sent back to its driver
+    if (list.length) this.host.broadcastBinary(encodeSnapshot(now, list, list.length), list.length === 1 ? list[0].id : -1);
   }
 
   private rank() {
@@ -626,7 +636,7 @@ export class Match {
     const rows: ResultInfo[] = [...this.cars.values()]
       .sort((a, b) => a.place - b.place)
       .map((c) => {
-        const base = PLACE_REWARD[c.place - 1] ?? 40;
+        const base = PLACE_REWARD[c.place - 1] ?? 12;
         const coins = this.battle
           ? Math.round(c.points * 40 + base * 0.6 * (this.durationMs / 120000))
           : Math.round((c.finished ? base * lapMul : base * 0.4) + c.hits * 15);

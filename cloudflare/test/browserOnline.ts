@@ -177,7 +177,7 @@ async function main() {
     const times = await Promise.all([A, B, C].map((p) => p.eval<number>('window.__game.raceTime')));
     check('shared countdown and race clock', Math.max(...times) - Math.min(...times) < 0.5, times.map((x) => x.toFixed(2)).join(' / '));
     check('every browser shows 3 cars, 2 of them remote', (await Promise.all([A, B, C].map((p) => p.racers()))).every((r) => r.length === 3 && r.filter((x) => x.remote).length === 2));
-    await B.key('keyDown', 'ArrowUp');
+    await B.key('keyDown', 'KeyW');
     await sleep(4000);
     const [ra, rb] = await Promise.all([A.racers(), B.racers()]);
     const me = rb.find((r) => !r.remote)!;
@@ -209,7 +209,7 @@ async function main() {
     await sleep(2500);
     const rc = (await A.racers()).find((r) => r.id === me.id)!;
     check('cars keep moving after the outage', Math.hypot(rc.x - other.x, rc.z - other.z) > 30, `moved ${Math.hypot(rc.x - other.x, rc.z - other.z).toFixed(0)} m`);
-    await B.key('keyUp', 'ArrowUp');
+    await B.key('keyUp', 'KeyW');
     await send('Page.reload', {}, C.session);
     await C.waitFor(`window.__game && window.__game.phase === 'racing'`, 30000, 'rejoined race');
     check('page reload rejoins the running race, no duplicate cars', (await C.racers()).length === 3 && (await A.racers()).length === 3);

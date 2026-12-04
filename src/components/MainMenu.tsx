@@ -3,7 +3,7 @@ import CarPreview from './CarPreview';
 import { Choice, CoinBadge, FullscreenButton, ScreenShell } from './ui';
 import { getCar, paintedCar } from '../data/cars';
 import { LANGS, t, useLang } from '../i18n';
-import type { SaveData } from '../store/save';
+import type { SaveData, TouchControlsMode } from '../store/save';
 import type { Quality } from '../game/types';
 
 interface Props {
@@ -139,6 +139,18 @@ function Settings({ save, update, onClose }: { save: SaveData; update: Props['up
             options={(['low', 'medium', 'high'] as const).map((q) => ({ id: q, label: t(`quality.${q}`) }))}
           />
           <p className="mt-2 text-xs text-white/50">{t('settings.qualityHint')}</p>
+        </section>
+        <section>
+          <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-white/60">{t('settings.touch')}</h3>
+          <Choice<TouchControlsMode>
+            value={save.touchControls}
+            onPick={(m) => update((s) => ({ ...s, touchControls: m }))}
+            options={[
+              { id: 'arrows', label: `◀ ▶ ${t('settings.touchArrows')}` },
+              { id: 'wheel', label: `🛞 ${t('settings.touchWheel')}` },
+            ]}
+          />
+          <p className="mt-2 text-xs text-white/50">{t('settings.touchHint')}</p>
         </section>
         <section className="space-y-2">
           {(['mirrors', 'intro'] as const).map((k) => (

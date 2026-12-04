@@ -7,14 +7,14 @@ import RaceScreen from './components/RaceScreen';
 import Results from './components/Results';
 import MultiplayerMenu from './components/multiplayer/MultiplayerMenu';
 import Lobby from './components/multiplayer/Lobby';
-import { useSave, type SaveData } from './store/save';
+import { exportGarage, useSave, type SaveData } from './store/save';
 import { audio } from './game/audio';
 import { BOSSES, STORY, bossName, type StoryLevel } from './data/story';
 import { getMap, mapName } from './data/maps';
 import { getCar } from './data/cars';
 import { net, savedSession, useNet, type ResultsView } from './net/session';
 import { desktopApi, setJoinHost, type LaunchRoute } from './net/desktop';
-import { isGuestPage } from './net/lanService';
+import { isGuestPage, lanUrl } from './net/lanService';
 import { readInviteLink } from './net/online';
 import { enterFullscreen, fullscreenSupported, fullscreenUseful } from './fullscreen';
 import type { MatchInfo } from './net/protocol';
@@ -111,6 +111,22 @@ export default function App() {
   useEffect(() => {
     audio.setMuted(save.muted);
   }, [save.muted]);
+
+  // a LAN page asked this site for the player's garage (…#rmr-export=<its address>): send the cars
+  // bought here back to that page. Only private network addresses are accepted.
+  useEffect(() => {
+    const m = /(?:^#|&)rmr-export=([^&]+)/.exec(location.hash);
+    if (!m) return;
+    history.replaceState(null, '', location.pathname + location.search);
+    let target: string | null = null;
+    try {
+      target = lanUrl(decodeURIComponent(m[1]));
+    } catch {
+      target = null;
+    }
+    if (target) location.replace(`${target}#rmr-import=${exportGarage(save)}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // reloaded the page in the middle of a LAN session: rejoin the room automatically
   useEffect(() => {
@@ -236,6 +252,8 @@ export default function App() {
           onFinish={finishRace}
           onExit={online ? leaveOnline : () => setScreen(config.storyLevel ? 'story' : 'menu')}
           onRestart={() => setRaceKey((k) => k + 1)}
+          touchControls={save.touchControls}
+          onTouchControls={(m) => update((s) => ({ ...s, touchControls: m }))}
         />
       )}
       {screen === 'results' && result && config && (

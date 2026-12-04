@@ -10,7 +10,7 @@ import { HIP_H, buildDriver, type DriverModel } from './driver';
 import { PostFX } from './post';
 import { SkidMarks } from './skids';
 import { buildEnvironment, type Environment } from './environment';
-import { Input } from './input';
+import { Input, type FireDir } from './input';
 import {
   FLY_TIME,
   MISSILE_FUSE,
@@ -30,7 +30,7 @@ import { Particles } from './particles';
 import { clamp, damp, makeRng, wrapAngle } from './rng';
 import { THEME_STYLES } from './themes';
 import { disposeTextureCache } from './textures';
-import { Track } from './track';
+import { SC_CURB, SC_HALF, Track, type Projection, type Shortcut } from './track';
 import { buildTrackVisuals, type TrackVisuals } from './trackMesh';
 import { gridSpot, startProgress as gridStartProgress } from './grid';
 import type { RaceEvent, RaceLink } from '../net/raceLink';
@@ -73,6 +73,9 @@ const CURB_W = 1.8;
 /** a car that smashes a barricade keeps rolling at this speed (km/h) */
 const BARRIER_SLOW_KMH = 10;
 const BARRIER_REBUILD = 5;
+/** breaking the thin wall at a shortcut entrance costs this much speed (km/h) */
+const GATE_SLOW_KMH = 10;
+const GATE_REBUILD = 6;
 /** drift intensity needed to shake off a homing missile */
 const GOOD_DRIFT = 0.55;
 const FLY_HEIGHT = 6.5;
@@ -103,14 +106,16 @@ interface DiffTuning {
   slips: number;
   /** bots steer onto boost pads */
   pads: boolean;
+  /** chance that a bot takes a shortcut it comes to */
+  shortcut: number;
   coinMul: number;
 }
 
 const DIFF: Record<Difficulty, DiffTuning> = {
-  easy: { skill: [0.8, 0.86], corner: 0.8, wobble: 0.5, itemDelay: [1.4, 2.8], dodge: 0.1, rubberAhead: 0.86, rubberBehind: 1.0, slips: 0.08, pads: false, coinMul: 0.8 },
-  medium: { skill: [0.9, 0.95], corner: 0.9, wobble: 0.25, itemDelay: [0.6, 1.3], dodge: 0.3, rubberAhead: 0.93, rubberBehind: 1.05, slips: 0.025, pads: false, coinMul: 1 },
-  hard: { skill: [0.97, 1.0], corner: 0.95, wobble: 0.1, itemDelay: [0.3, 0.8], dodge: 0.55, rubberAhead: 0.97, rubberBehind: 1.07, slips: 0.006, pads: true, coinMul: 1.3 },
-  impossible: { skill: [1.0, 1.03], corner: 1.0, wobble: 0, itemDelay: [0.2, 0.5], dodge: 0.75, rubberAhead: 1.0, rubberBehind: 1.1, slips: 0, pads: true, coinMul: 1.7 },
+  easy: { skill: [0.8, 0.86], corner: 0.8, wobble: 0.5, itemDelay: [1.4, 2.8], dodge: 0.1, rubberAhead: 0.86, rubberBehind: 1.0, slips: 0.08, pads: false, shortcut: 0.1, coinMul: 0.8 },
+  medium: { skill: [0.9, 0.95], corner: 0.9, wobble: 0.25, itemDelay: [0.6, 1.3], dodge: 0.3, rubberAhead: 0.93, rubberBehind: 1.05, slips: 0.025, pads: false, shortcut: 0.3, coinMul: 1 },
+  hard: { skill: [0.97, 1.0], corner: 0.95, wobble: 0.1, itemDelay: [0.3, 0.8], dodge: 0.55, rubberAhead: 0.97, rubberBehind: 1.07, slips: 0.006, pads: true, shortcut: 0.6, coinMul: 1.3 },
+  impossible: { skill: [1.0, 1.03], corner: 1.0, wobble: 0, itemDelay: [0.2, 0.5], dodge: 0.75, rubberAhead: 1.0, rubberBehind: 1.1, slips: 0, pads: true, shortcut: 0.85, coinMul: 1.7 },
 };
 
 /** intro timeline (seconds, per driver before their stagger delay) */
@@ -142,6 +147,9 @@ interface AiState {
   wpX: number;
   wpZ: number;
   wpT: number;
+  /** shortcut the bot last decided about, and the one it is taking (-1 = none) */
+  scSeen: number;
+  scTake: number;
 }
 
 interface Racer {
@@ -167,6 +175,12 @@ interface Racer {
   trackIndex: number;
   lastD: number;
   lat: number;
+  /** shortcut the car is on (-1 = main road); `lat` is then measured from the shortcut */
+  sc: number;
+  /** distance along that shortcut */
+  scS: number;
+  /** the car took off from a launch ramp: a little boost when it lands */
+  kick: boolean;
   progress: number;
   lapShown: number;
   finished: boolean;
@@ -236,6 +250,11 @@ interface Projectile {
   retargetT: number;
   /** LAN: shot id of the item (-1 in single player) */
   shot: number;
+  /** 1 = flies with the race, -1 = fired backwards at a rival behind */
+  dir: FireDir;
+  /** shortcut it is flying along (-1 = main road) and the distance along it */
+  sc: number;
+  s: number;
 }
 
 interface Debris {
@@ -325,6 +344,8 @@ export class Game {
   private debrisGeo = new THREE.BoxGeometry(1, 1, 1);
   /** grow-in animation of rebuilt barricades (1 = fully built) */
   private barrierScale: number[] = [];
+  /** the same for the thin walls at the shortcut entrances */
+  private gateScale: number[] = [];
   private mirrorViews: MirrorViews | null;
   private mirrorsOn: boolean;
   private mirrorCams: { rear: THREE.PerspectiveCamera; left: THREE.PerspectiveCamera; right: THREE.PerspectiveCamera };
@@ -370,6 +391,8 @@ export class Game {
   private resizeObs: ResizeObserver;
   private minimap: HTMLCanvasElement | null;
   private minimapPath: Path2D | null = null;
+  /** the shortcuts on the minimap */
+  private minimapSc: Path2D | null = null;
   private mmTransform = { s: 1, ox: 0, oy: 0 };
   private pmrem: THREE.PMREMGenerator;
   private readonly laps: number;
@@ -471,6 +494,7 @@ export class Game {
     this.scene.add(this.particles.points, this.smoke.points);
 
     this.barrierScale = this.track.barriers.map(() => 1);
+    this.gateScale = this.track.shortcuts.map(() => 1);
     this.buildItemBoxes();
     this.spawnRacers();
     this.buildMinimap();
@@ -558,35 +582,16 @@ export class Game {
     const total = 1 + Math.max(1, this.cfg.opponents);
     // the player starts mid-pack (in a duel the rival takes pole)
     const playerSlot = this.battle ? 0 : Math.min(total - 1, rival ? 1 : 3);
-    const L = this.track.length;
-    const oval = this.track.oval;
     let aiIndex = 0;
     for (let k = 0; k < total; k++) {
       const isPlayer = k === playerSlot;
       const ai = isPlayer ? -1 : aiIndex++;
       const def = isPlayer ? playerDef : others[ai % others.length];
-      let d: number;
-      let lat: number;
-      let pos: { x: number; z: number; heading: number };
-      if (oval) {
-        // arena: spread around the oval, everybody facing the centre
-        const a = (k / total) * Math.PI * 2;
-        const x = Math.cos(a) * oval.a * 0.62;
-        const z = Math.sin(a) * oval.b * 0.62;
-        pos = { x, z, heading: Math.atan2(-x, -z) };
-        const pr = this.track.project(x, z);
-        d = pr.d;
-        lat = pr.lat;
-      } else if (this.battle) {
-        d = (k / total) * L;
-        lat = 0;
-        pos = this.track.pointAt(d, lat);
-      } else {
-        const row = Math.floor(k / 2);
-        d = L - 12 - row * 11;
-        lat = k % 2 ? 7 : -7;
-        pos = this.track.pointAt(d, lat);
-      }
+      // the same grid as online races (arena: around the oval, battle: spread along the road)
+      const spot = gridSpot(this.track, k, total, this.battle);
+      const d = spot.d;
+      const lat = spot.lat;
+      const pos = { x: spot.x, z: spot.z, heading: spot.heading };
       const isRival = !!rival && ai === 0;
       const name = isPlayer ? t('you') : isRival ? rival!.name : names[ai % names.length];
       const look = isPlayer ? this.cfg.driver : isRival ? rival!.look : randomLook(this.rng);
@@ -636,7 +641,7 @@ export class Game {
     skill: number,
     netId: number,
   ): Racer {
-    const model = buildCar(def);
+    const model = buildCar(def, this.cfg.quality);
     this.scene.add(model.root);
     const shieldMesh = makeShieldBubble();
     shieldMesh.position.y = 1.0;
@@ -688,6 +693,9 @@ export class Game {
       trackIndex: proj.index,
       lastD: proj.d,
       lat,
+      sc: -1,
+      scS: 0,
+      kick: false,
       progress: startProgress,
       lapShown: 1,
       finished: false,
@@ -734,6 +742,8 @@ export class Game {
         wpX: 0,
         wpZ: 0,
         wpT: 0,
+        scSeen: -1,
+        scTake: -1,
       },
       netId,
       remote: false,
@@ -773,6 +783,17 @@ export class Game {
     });
     path.closePath();
     this.minimapPath = path;
+    if (this.track.shortcuts.length) {
+      const sc = new Path2D();
+      for (const cut of this.track.shortcuts) {
+        cut.pts.forEach((p, i) => {
+          const [x, y] = this.mm(p.x, p.z);
+          if (i === 0) sc.moveTo(x, y);
+          else sc.lineTo(x, y);
+        });
+      }
+      this.minimapSc = sc;
+    }
     c.width = size;
     c.height = size;
   }
@@ -1023,7 +1044,8 @@ export class Game {
       if (!racing) ctl = { throttle: 0, brake: 0, steer: 0, drift: false };
       else if (r.isPlayer && !r.finished && !this.autopilot) {
         ctl = { throttle: this.input.throttle, brake: this.input.brake, steer: this.input.steer, drift: this.input.drift };
-        if (this.input.consumeFire()) this.useItem(r);
+        const fire = this.input.consumeFire();
+        if (fire) this.useItem(r, fire);
       } else ctl = this.aiControl(r, dt);
       r.lastThrottle = ctl.throttle;
       r.lastBrake = ctl.brake;
@@ -1032,6 +1054,7 @@ export class Game {
     }
     this.carCollisions();
     this.updateBarriers(dt);
+    this.updateGates(dt);
     this.updateProjectiles(dt);
     this.updateHazards(dt);
     this.updateBoxes(dt);
@@ -1099,6 +1122,8 @@ export class Game {
       ctl.drift && !r.airborne && r.flyT <= 0 && r.spinT <= 0 && r.frozenT <= 0 && Math.abs(r.speed) > 12 && Math.abs(steerIn) > 0.2;
     r.driftT = drifting ? r.driftT + dt : 0;
     if (drifting) r.speed *= Math.exp(-0.12 * dt);
+    // phones drift with brake + steer (a handbrake turn): the brake then only scrubs a little speed
+    if (drifting && brake > 0) brake *= 0.2;
 
     const boosting = r.boostT > 0;
     const maxS = p.maxSpeed * r.rubber * (boosting ? 1.32 : 1) * (r.flyT > 0 ? 1.12 : 1);
@@ -1157,38 +1182,25 @@ export class Game {
     r.lastD = pr.d;
     r.trackIndex = pr.index;
     r.lat = pr.lat;
+    r.sc = pr.sc;
+    r.scS = pr.s;
 
-    // ---------- walls
-    const limit = tr.halfWidth + CURB_W - 1.05;
+    // ---------- walls (the wide apex curbs move the wall out; shortcuts have walls of their own)
     if (tr.oval) this.ovalWall(r);
-    else if (Math.abs(pr.lat) > limit) {
-      const s = tr.samples[pr.index];
-      const side = Math.sign(pr.lat);
-      const over = Math.abs(pr.lat) - limit;
-      r.x -= s.nx * side * over;
-      r.z -= s.nz * side * over;
-      const vn = (r.vx * s.nx + r.vz * s.nz) * side;
-      if (vn > 0) {
-        // with a shield the car glances off the wall without losing speed
-        const shielded = r.shieldT > 0;
-        const bounce = shielded ? 1 : 1.4;
-        r.vx -= s.nx * side * vn * bounce;
-        r.vz -= s.nz * side * vn * bounce;
-        if (!shielded) r.speed *= Math.max(0.6, 1 - vn * 0.022);
-        const th = Math.atan2(s.tx, s.tz) + (r.speed < 0 ? Math.PI : 0);
-        r.heading += wrapAngle(th - r.heading) * Math.min(0.5, vn * 0.03);
-        if (vn > 3 && !r.airborne) {
-          const wx = r.x + s.nx * side * 1.1;
-          const wz = r.z + s.nz * side * 1.1;
-          this.particles.burst(wx, r.y + 0.6, wz, Math.min(14, Math.floor(vn * 1.5)), 8, ['#ffd166', '#ff9f1c', '#ffffff'], 0.5, 0.4, 14);
-          if (r.isPlayer && vn > 7 && r.hitCooldown <= 0) {
-            this.shake = Math.max(this.shake, Math.min(0.6, vn * 0.05));
-            audio.crash();
-            r.hitCooldown = 0.4;
-            if (vn > 10 && !shielded) this.addMistake();
-          }
-        }
+    else if (pr.sc >= 0) this.shortcutWall(r, pr);
+    else {
+      const limit = tr.halfWidth + CURB_W - 1.05 + tr.extraAt(pr.index, pr.lat);
+      if (Math.abs(pr.lat) > limit) {
+        const s = tr.samples[pr.index];
+        const side = Math.sign(pr.lat);
+        this.wallHit(r, s.nx * side, s.nz * side, Math.abs(pr.lat) - limit, Math.atan2(s.tx, s.tz));
       }
+    }
+
+    // ---------- curbs: the rumble strips shake the car and cost a little speed
+    if (!tr.oval && !r.airborne && r.flyT <= 0 && Math.abs(pr.lat) > (pr.sc >= 0 ? SC_HALF : tr.halfWidth) + 0.3) {
+      r.speed *= Math.exp(-0.25 * dt);
+      if (r.isPlayer && absS > 8) this.shake = Math.max(this.shake, 0.07);
     }
 
     // ---------- vertical: flight, ramp, jump, cliff
@@ -1197,7 +1209,7 @@ export class Game {
       r.y += (target - r.y) * damp(2.5, dt);
       r.vy = 0;
       r.airborne = false;
-    } else this.vertical(r, pr.d, dt);
+    } else this.vertical(r, pr.d, dt, pr.sc >= 0 ? undefined : pr.lat);
 
     // AI stuck detection
     if (!r.isPlayer || r.finished) {
@@ -1207,15 +1219,18 @@ export class Game {
     }
   }
 
-  private vertical(r: Racer, d: number, dt: number) {
+  /** `lat` is given on the main road, where the launch ramps are */
+  private vertical(r: Racer, d: number, dt: number, lat?: number) {
     const tr = this.track;
-    const ground = tr.groundAt(d);
+    const ground = tr.groundAt(d, lat);
     if (!r.airborne) {
       if (ground < r.y - 0.4) {
+        // r.kick stays set when the car flies off the end of a launch ramp
         r.airborne = true;
       } else {
         r.vy = clamp((ground - r.y) / dt, -25, 25);
         r.y = ground;
+        r.kick = lat !== undefined && ground > 0.25 && tr.kickerAt(d, lat) > 0;
       }
     }
     if (r.airborne) {
@@ -1227,6 +1242,13 @@ export class Game {
         r.vy = 0;
         r.airborne = false;
         if (tr.gap && tr.ahead(tr.gap.gapEnd, d) < 120) this.stats.jumps++;
+        if (r.kick) {
+          // landing a launch-ramp jump gives a short push
+          r.kick = false;
+          r.boostT = Math.max(r.boostT, 0.8);
+          this.stats.jumps++;
+          if (r.isPlayer) audio.boost();
+        }
         if (hard) {
           this.smoke.burst(r.x, 0.3, r.z, 12, 6, ['#d6d3d1', '#a8a29e'], 2.2, 0.8, -1);
           if (r.isPlayer) {
@@ -1246,6 +1268,55 @@ export class Game {
         audio.fall();
         this.addMistake();
       }
+    }
+  }
+
+  /** pushes a car back out of a wall (outward normal nx, nz) and bounces it off */
+  private wallHit(r: Racer, nx: number, nz: number, over: number, roadHeading: number) {
+    r.x -= nx * over;
+    r.z -= nz * over;
+    const vn = r.vx * nx + r.vz * nz;
+    if (vn <= 0) return;
+    // with a shield the car glances off the wall without losing speed
+    const shielded = r.shieldT > 0;
+    const bounce = shielded ? 1 : 1.4;
+    r.vx -= nx * vn * bounce;
+    r.vz -= nz * vn * bounce;
+    if (!shielded) r.speed *= Math.max(0.6, 1 - vn * 0.022);
+    const th = roadHeading + (r.speed < 0 ? Math.PI : 0);
+    r.heading += wrapAngle(th - r.heading) * Math.min(0.5, vn * 0.03);
+    if (vn > 3 && !r.airborne) {
+      const wx = r.x + nx * 1.1;
+      const wz = r.z + nz * 1.1;
+      this.particles.burst(wx, r.y + 0.6, wz, Math.min(14, Math.floor(vn * 1.5)), 8, ['#ffd166', '#ff9f1c', '#ffffff'], 0.5, 0.4, 14);
+      if (r.isPlayer && vn > 7 && r.hitCooldown <= 0) {
+        this.shake = Math.max(this.shake, Math.min(0.6, vn * 0.05));
+        audio.crash();
+        r.hitCooldown = 0.4;
+        if (vn > 10 && !shielded) this.addMistake();
+      }
+    }
+  }
+
+  /**
+   * Walls of a shortcut. Where it leaves or joins the main road a car may be on either of them, so
+   * it only hits a wall when it is outside both, and then the nearer one pushes it back.
+   */
+  private shortcutWall(r: Racer, pr: Projection) {
+    const tr = this.track;
+    const over = Math.abs(pr.lat) - (SC_HALF + SC_CURB - 1.05);
+    if (over <= 0) return;
+    const m = tr.projectMain(r.x, r.z, r.trackIndex);
+    const mOver = Math.abs(m.lat) - (tr.halfWidth + CURB_W - 1.05 + tr.extraAt(m.index, m.lat));
+    if (mOver <= 0) return;
+    if (mOver < over) {
+      const s = tr.samples[m.index];
+      const side = Math.sign(m.lat);
+      this.wallHit(r, s.nx * side, s.nz * side, mOver, Math.atan2(s.tx, s.tz));
+    } else {
+      const p = tr.scPoint(tr.shortcuts[pr.sc], pr.s);
+      const side = Math.sign(pr.lat);
+      this.wallHit(r, p.nx * side, p.nz * side, over, Math.atan2(p.tx, p.tz));
     }
   }
 
@@ -1406,6 +1477,10 @@ export class Game {
     r.trackIndex = pr.index;
     r.lastD = pr.d;
     r.lat = pr.lat;
+    r.sc = pr.sc;
+    r.scS = pr.s;
+    r.kick = false;
+    r.ai.scTake = -1;
   }
 
   private respawnAfterFall(r: Racer) {
@@ -1436,8 +1511,21 @@ export class Game {
       this.smashBarrier(bi, r);
     }
 
-    // boost pads
-    if (r.padCooldown <= 0 && !r.airborne && r.flyT <= 0) {
+    // the thin wall across a shortcut entrance bursts on contact (and costs 10 km/h)
+    for (let gi = 0; gi < tr.shortcuts.length; gi++) {
+      const g = tr.shortcuts[gi].gate;
+      if (g.brokenT > 0 || r.y > 2.4 || r.flyT > 0) continue;
+      const dx = r.x - g.x;
+      const dz = r.z - g.z;
+      if (dx * dx + dz * dz > 144) continue;
+      const along = dx * g.tx + dz * g.tz;
+      const across = dx * -g.tz + dz * g.tx;
+      if (Math.abs(along) > CAR_R + 0.25 + Math.abs(r.speed) * dt * 0.6 || Math.abs(across) > g.width / 2 + 0.4) continue;
+      this.smashGate(gi, r);
+    }
+
+    // boost pads (on the main road)
+    if (r.padCooldown <= 0 && !r.airborne && r.flyT <= 0 && r.sc < 0) {
       for (const b of tr.boosts) {
         let on: boolean;
         if (b.x !== undefined) {
@@ -1546,6 +1634,86 @@ export class Game {
     } else if (this.near(r, 70)) audio.smash();
   }
 
+  /** a car breaks through the thin wall closing a shortcut */
+  private smashGate(gi: number, r: Racer) {
+    const g = this.track.shortcuts[gi].gate;
+    g.brokenT = GATE_REBUILD;
+    const hitSpeed = Math.hypot(r.vx, r.vz);
+    const dirX = hitSpeed > 0.5 ? r.vx / hitSpeed : Math.sin(r.heading);
+    const dirZ = hitSpeed > 0.5 ? r.vz / hitSpeed : Math.cos(r.heading);
+    if (!r.remote) {
+      // exactly 10 km/h slower, whatever the speed
+      const loss = GATE_SLOW_KMH / 3.6;
+      r.speed = r.speed >= 0 ? Math.max(0, r.speed - loss) : Math.min(0, r.speed + loss);
+      if (hitSpeed > 0.5) {
+        const k = Math.max(0, hitSpeed - loss) / hitSpeed;
+        r.vx *= k;
+        r.vz *= k;
+      }
+    }
+    // the panel bursts into planks
+    const group = this.visuals.gateMeshes[gi];
+    group.visible = false;
+    const mat = (group.children[0] as THREE.Mesh).material as THREE.Material;
+    const nx = -g.tz;
+    const nz = g.tx;
+    const pieces = 9;
+    for (let i = 0; i < pieces; i++) {
+      const off = (i / (pieces - 1) - 0.5) * g.width;
+      const size = this.rng.range(0.35, 0.75);
+      const mesh = new THREE.Mesh(this.debrisGeo, mat);
+      mesh.scale.set(size * 1.4, size, size);
+      mesh.position.set(g.x + nx * off, 0.5 + this.rng.range(0, 1), g.z + nz * off);
+      mesh.rotation.set(this.rng.range(0, 3), this.rng.range(0, 3), 0);
+      this.scene.add(mesh);
+      const push = 3 + hitSpeed * this.rng.range(0.3, 0.6);
+      this.debris.push({
+        mesh,
+        vx: dirX * push + nx * off * 0.4 + this.rng.range(-1.5, 1.5),
+        vy: this.rng.range(3, 7),
+        vz: dirZ * push + nz * off * 0.4 + this.rng.range(-1.5, 1.5),
+        rx: this.rng.range(-9, 9),
+        ry: this.rng.range(-9, 9),
+        life: this.rng.range(1.1, 1.7),
+        size,
+      });
+    }
+    this.particles.burst(g.x, 1, g.z, 26, 10, ['#ffffff', '#fde68a', '#fb923c'], 0.55, 0.45, 12);
+    if (r.isPlayer) {
+      this.shake = Math.max(this.shake, 0.35);
+      audio.smash();
+      this.flash(t('msg.shortcut'));
+    } else if (this.near(r, 70)) audio.smash();
+  }
+
+  /** broken shortcut walls come back after a few seconds (once nobody is in the way) */
+  private updateGates(dt: number) {
+    const tr = this.track;
+    for (let gi = 0; gi < tr.shortcuts.length; gi++) {
+      const g = tr.shortcuts[gi].gate;
+      if (g.brokenT <= 0) continue;
+      g.brokenT -= dt;
+      if (g.brokenT > 0) continue;
+      const blocked = this.racers.some((r) => {
+        const dx = r.x - g.x;
+        const dz = r.z - g.z;
+        const along = dx * g.tx + dz * g.tz;
+        const across = dx * -g.tz + dz * g.tx;
+        return Math.abs(along) < CAR_R + 2.5 && Math.abs(across) < g.width / 2 + CAR_R + 0.6;
+      });
+      if (blocked) {
+        g.brokenT = 0.3;
+        continue;
+      }
+      g.brokenT = 0;
+      const m = this.visuals.gateMeshes[gi];
+      m.visible = true;
+      m.scale.set(1, 0.02, 1);
+      this.gateScale[gi] = 0.02;
+      if ((g.x - this.player.x) ** 2 + (g.z - this.player.z) ** 2 < 70 * 70) audio.rebuild();
+    }
+  }
+
   /** broken barricades rebuild themselves after a few seconds (once nobody is in the way) */
   private updateBarriers(dt: number) {
     const tr = this.track;
@@ -1651,25 +1819,33 @@ export class Game {
   // ======================================================================== items
 
   /**
-   * The missile only ever flies FORWARD. Its target is the nearest rival that is clearly in front
-   * along the road: at least MISSILE_MIN_LEAD metres ahead of `fromD`, so a car driving level with
-   * the shooter is skipped (it would be behind the missile's launch point). The leader has nobody
-   * in front, so the missile is fired straight down the road without a lock.
+   * A missile flies along the road in ONE direction only: forward (dir 1) or, fired backwards
+   * (dir -1), against the race towards the cars behind. Its target is the nearest rival that is
+   * clearly on that side along the road: at least MISSILE_MIN_LEAD metres away from `fromD`, so a
+   * car driving level with the shooter is skipped. With nobody on that side the missile flies
+   * straight down the road without a lock.
    */
   private findMissileTarget(
     r: Racer,
-    opts: { from?: { x: number; z: number; heading: number; d: number }; minLead?: number; range?: number; exclude?: Racer | null } = {},
+    opts: {
+      from?: { x: number; z: number; heading: number; d: number };
+      minLead?: number;
+      range?: number;
+      exclude?: Racer | null;
+      dir?: FireDir;
+    } = {},
   ): Racer | null {
     const tr = this.track;
     const from = opts.from ?? { x: r.x, z: r.z, heading: r.heading, d: r.lastD };
     const minLead = opts.minLead ?? MISSILE_MIN_LEAD;
     const range = opts.range ?? MISSILE_RANGE;
     const exclude = opts.exclude ?? null;
+    const dir = opts.dir ?? 1;
     let best: Racer | null = null;
     if (tr.oval) {
-      // open arena: nearest rival inside a forward cone
-      const fx = Math.sin(from.heading);
-      const fz = Math.cos(from.heading);
+      // open arena: nearest rival inside a cone in front of (or behind) the shooter
+      const fx = Math.sin(from.heading) * dir;
+      const fz = Math.cos(from.heading) * dir;
       let bestD = range;
       for (const o of this.racers) {
         if (o === r || o === exclude || o.fallingT > 0 || o.flyT > 0) continue;
@@ -1687,7 +1863,7 @@ export class Game {
     let bestA = range;
     for (const o of this.racers) {
       if (o === r || o === exclude || o.fallingT > 0 || o.flyT > 0 || (o.finished && !this.battle)) continue;
-      const a = tr.ahead(from.d, o.lastD);
+      const a = dir > 0 ? tr.ahead(from.d, o.lastD) : tr.ahead(o.lastD, from.d);
       if (a < minLead || a > bestA) continue;
       bestA = a;
       best = o;
@@ -1695,7 +1871,11 @@ export class Game {
     return best;
   }
 
-  private useItem(r: Racer) {
+  /**
+   * Uses the held item. `dir` only matters for the missile and the ice shots: 1 fires them forward,
+   * -1 backwards at the nearest rival behind. Everything else works the same either way.
+   */
+  private useItem(r: Racer, dir: FireDir = 1) {
     if (!r.item || r.rouletteT > 0 || r.fallingT > 0 || r.frozenT > 0) return;
     const fx = Math.sin(r.heading);
     const fz = Math.cos(r.heading);
@@ -1705,31 +1885,40 @@ export class Game {
     // LAN: every item the local player uses is announced to the other players
     const online = !!this.net && r === this.player;
     const shot = online ? this.net!.nextShot() : -1;
-    let ev: ItemEvent = { kind: item, shot, x: r.x, y: r.y, z: r.z, heading: r.heading, speed: r.speed, target: -1 };
+    let ev: ItemEvent = { kind: item, shot, x: r.x, y: r.y, z: r.z, heading: r.heading, speed: r.speed, target: -1, dir: 1 };
     switch (item) {
       case 'missile': {
-        const target = this.findMissileTarget(r);
-        // launched from the nose, pointing down the road (never backwards, even if the car is sideways)
-        const sx = r.x + fx * 3.2;
-        const sz = r.z + fz * 3.2;
-        let heading = r.heading;
+        const target = this.findMissileTarget(r, { dir });
+        // launched from the nose (or the tail), pointing along the road in the chosen direction,
+        // whatever way the car itself is facing
+        const sx = r.x + fx * 3.2 * dir;
+        const sz = r.z + fz * 3.2 * dir;
+        let heading = dir > 0 ? r.heading : wrapAngle(r.heading + Math.PI);
         if (!this.track.oval) {
           const pr = this.track.project(sx, sz, r.trackIndex);
-          const s = this.track.samples[pr.index];
-          const road = Math.atan2(s.tx, s.tz);
-          heading = road + clamp(wrapAngle(r.heading - road), -0.5, 0.5);
+          const road = this.track.roadHeading(pr) + (dir > 0 ? 0 : Math.PI);
+          heading = road + clamp(wrapAngle(heading - road), -0.5, 0.5);
         }
-        const speed = Math.max(55, Math.max(0, r.speed) + 22);
-        this.launchMissile(r, sx, r.y + 1.3, sz, heading, speed, target, shot);
-        ev = { ...ev, x: sx, y: r.y + 1.3, z: sz, heading, speed, target: target?.netId ?? -1 };
+        // forward the car's own speed adds to the missile's; backwards the cars behind come to meet it
+        const speed = dir > 0 ? Math.max(55, Math.max(0, r.speed) + 22) : 52;
+        this.launchMissile(r, sx, r.y + 1.3, sz, heading, speed, target, shot, dir);
+        ev = { ...ev, x: sx, y: r.y + 1.3, z: sz, heading, speed, target: target?.netId ?? -1, dir };
         break;
       }
       case 'ice': {
-        const x = r.x + fx * 3;
-        const z = r.z + fz * 3;
-        const speed = Math.max(80, r.speed + 40);
-        this.launchIce(r, x, r.y + 1.2, z, r.heading, speed, shot);
-        ev = { ...ev, x, y: r.y + 1.2, z, speed };
+        const x = r.x + fx * 3 * dir;
+        const z = r.z + fz * 3 * dir;
+        let heading = r.heading;
+        let speed = Math.max(80, r.speed + 40);
+        let target: Racer | null = null;
+        if (dir < 0) {
+          // backwards: aimed at the nearest rival behind, flying towards it over the ground
+          speed = 62;
+          target = this.findMissileTarget(r, { dir: -1, minLead: 3, range: 140 });
+          heading = target ? this.aimAt(x, z, target, speed) : wrapAngle(this.roadHeading(x, z, r.trackIndex, r.heading) + Math.PI);
+        }
+        this.launchIce(r, x, r.y + 1.2, z, heading, speed, shot, dir, target);
+        ev = { ...ev, x, y: r.y + 1.2, z, heading, speed, target: target?.netId ?? -1, dir };
         r.itemCharges--;
         consumed = r.itemCharges <= 0;
         break;
@@ -1772,7 +1961,35 @@ export class Game {
     }
   }
 
-  private launchMissile(owner: Racer, x: number, y: number, z: number, heading: number, speed: number, target: Racer | null, shot: number) {
+  /** direction of the road (the way the race goes) near a point; in the arena: the fallback */
+  private roadHeading(x: number, z: number, hint: number, fallback: number) {
+    if (this.track.oval) return fallback;
+    return this.track.roadHeading(this.track.project(x, z, hint));
+  }
+
+  /** heading that makes a shot fired from (x, z) at `speed` meet a moving car (simple lead) */
+  private aimAt(x: number, z: number, t: Racer, speed: number) {
+    let tx = t.x;
+    let tz = t.z;
+    for (let k = 0; k < 3; k++) {
+      const time = Math.hypot(tx - x, tz - z) / speed;
+      tx = t.x + t.vx * time;
+      tz = t.z + t.vz * time;
+    }
+    return Math.atan2(tx - x, tz - z);
+  }
+
+  private launchMissile(
+    owner: Racer,
+    x: number,
+    y: number,
+    z: number,
+    heading: number,
+    speed: number,
+    target: Racer | null,
+    shot: number,
+    dir: FireDir = 1,
+  ) {
     const mesh = makeMissile();
     // fuse countdown floating above the missile
     const label = makeLabel(150, 60);
@@ -1785,19 +2002,29 @@ export class Game {
       kind: 'missile', owner, target,
       x, y, z, heading,
       speed, life: MISSILE_FUSE,
-      index: pr.index, mesh, d: pr.d, lat: pr.lat, dodged: null, label, retargetT: 0, shot,
+      index: pr.index, mesh, d: pr.d, lat: pr.lat, dodged: null, label, retargetT: 0, shot, dir, sc: pr.sc, s: pr.s,
     });
     if (owner.isPlayer || this.near(owner, 60)) audio.shoot();
   }
 
-  private launchIce(owner: Racer, x: number, y: number, z: number, heading: number, speed: number, shot: number) {
+  private launchIce(
+    owner: Racer,
+    x: number,
+    y: number,
+    z: number,
+    heading: number,
+    speed: number,
+    shot: number,
+    dir: FireDir = 1,
+    target: Racer | null = null,
+  ) {
     const mesh = makeIceShot();
     this.scene.add(mesh);
     const pr = this.track.project(x, z, owner.trackIndex);
     this.projectiles.push({
-      kind: 'ice', owner, target: null,
-      x, y, z, heading, speed, life: 1.5,
-      index: pr.index, mesh, d: pr.d, lat: pr.lat, dodged: null, label: null, retargetT: 0, shot,
+      kind: 'ice', owner, target,
+      x, y, z, heading, speed, life: dir > 0 ? 1.5 : 1.9,
+      index: pr.index, mesh, d: pr.d, lat: pr.lat, dodged: null, label: null, retargetT: 0, shot, dir, sc: pr.sc, s: pr.s,
     });
     if (owner.isPlayer || this.near(owner, 60)) audio.ice();
   }
@@ -1850,6 +2077,8 @@ export class Game {
     r.trackIndex = pr.index;
     r.lastD = pr.d;
     r.lat = pr.lat;
+    r.sc = pr.sc;
+    r.scS = pr.s;
   }
 
   /** the local car's state goes to the host (throttled inside the link) */
@@ -1933,10 +2162,10 @@ export class Game {
   private spawnRemoteItem(owner: Racer, e: ItemEvent) {
     switch (e.kind) {
       case 'missile':
-        this.launchMissile(owner, e.x, e.y, e.z, e.heading, e.speed, e.target >= 0 ? this.byNetId(e.target) ?? null : null, e.shot);
+        this.launchMissile(owner, e.x, e.y, e.z, e.heading, e.speed, e.target >= 0 ? this.byNetId(e.target) ?? null : null, e.shot, e.dir);
         break;
       case 'ice':
-        this.launchIce(owner, e.x, e.y, e.z, e.heading, e.speed, e.shot);
+        this.launchIce(owner, e.x, e.y, e.z, e.heading, e.speed, e.shot, e.dir, e.target >= 0 ? this.byNetId(e.target) ?? null : null);
         break;
       case 'bomb':
       case 'oil':
@@ -2101,30 +2330,37 @@ export class Game {
       const p = this.projectiles[i];
       p.life -= dt;
       if (p.kind === 'missile') this.steerMissile(p, dt);
+      else if (p.target && p.target.fallingT <= 0 && p.target.flyT <= 0) {
+        // ice fired backwards bends gently towards the car it was aimed at
+        const want = this.aimAt(p.x, p.z, p.target, p.speed);
+        p.heading += clamp(wrapAngle(want - p.heading), -1.6 * dt, 1.6 * dt);
+      }
       p.x += Math.sin(p.heading) * p.speed * dt;
       p.z += Math.cos(p.heading) * p.speed * dt;
       const pr = tr.project(p.x, p.z, p.index);
       p.index = pr.index;
+      p.sc = pr.sc;
+      p.s = pr.s;
       if (p.kind === 'missile') {
         p.d = pr.d;
         p.lat = pr.lat;
         // the missile stays between the walls: it follows the road and never cuts across the map
-        const lim = tr.halfWidth + CURB_W - 0.8;
+        const lim = tr.halfWidth + CURB_W - 0.8 + tr.extraAt(pr.index, pr.lat);
         if (tr.oval) {
           if (tr.ovalValue(p.x, p.z) > 1) p.life = 0;
-        } else if (Math.abs(pr.lat) > lim) {
+        } else if (pr.sc < 0 && Math.abs(pr.lat) > lim) {
           const s = tr.samples[pr.index];
           const side = Math.sign(pr.lat);
           const over = Math.abs(pr.lat) - lim;
           p.x -= s.nx * side * over;
           p.z -= s.nz * side * over;
           p.lat = side * lim;
-          const along = Math.atan2(s.tx, s.tz);
+          const along = Math.atan2(s.tx, s.tz) + (p.dir > 0 ? 0 : Math.PI);
           p.heading += wrapAngle(along - p.heading) * 0.5;
         }
         p.label?.draw(`⏱ ${Math.max(0, p.life).toFixed(1)}`, p.life < 2 ? '#dc2626' : '#111827');
       }
-      const groundY = Math.max(0, tr.heightAt(pr.d));
+      const groundY = Math.max(0, pr.sc >= 0 ? 0 : tr.groundAt(pr.d, pr.lat));
       p.y += (groundY + 1.3 - p.y) * damp(6, dt);
       p.mesh.position.set(p.x, p.y, p.z);
       p.mesh.rotation.set(0, p.heading, 0);
@@ -2139,7 +2375,10 @@ export class Game {
       }
 
       let dead = p.life <= 0;
-      if (p.kind === 'ice' && (tr.oval ? tr.ovalValue(p.x, p.z) > 1 : Math.abs(pr.lat) > tr.halfWidth + CURB_W)) dead = true;
+      if (p.kind === 'ice') {
+        const edge = pr.sc >= 0 ? SC_HALF + SC_CURB : tr.halfWidth + CURB_W + tr.extraAt(pr.index, pr.lat);
+        if (tr.oval ? tr.ovalValue(p.x, p.z) > 1 : Math.abs(pr.lat) > edge) dead = true;
+      }
       if (!dead) {
         for (const r of this.racers) {
           if (r === p.owner && p.life > (p.kind === 'missile' ? MISSILE_FUSE - 0.4 : 1.3)) continue;
@@ -2178,23 +2417,27 @@ export class Game {
   }
 
   /**
-   * Steering of a homing missile: it follows the road towards a target in FRONT of it and switches
-   * to a direct lock only on the final approach. It never turns back: a target that falls behind
-   * the missile is dropped, and the heading is clamped to the road direction.
+   * Steering of a homing missile: it follows the road (in its own direction: with the race, or
+   * against it when fired backwards) towards a target in FRONT of it and switches to a direct lock
+   * only on the final approach. It never turns back: a target that slips past the missile is
+   * dropped, and the heading is clamped to the road direction.
    */
   private steerMissile(p: Projectile, dt: number) {
     const tr = this.track;
     const hw = tr.halfWidth;
-    p.speed = Math.min(85, p.speed + 30 * dt);
+    const dir = p.dir;
+    p.speed = Math.min(dir > 0 ? 85 : 70, p.speed + 30 * dt);
     if (p.target && (p.target.fallingT > 0 || p.target.flyT > 0)) p.target = null;
-    // the target slipped behind the missile (it braked hard or was overtaken): let it go
+    /** road distance from the missile to a car, measured in the missile's flying direction */
+    const along = (o: Racer) => (dir > 0 ? tr.ahead(p.d, o.lastD) : tr.ahead(o.lastD, p.d));
+    // the target slipped behind the missile (it braked hard, was overtaken or drove past): let it go
     if (p.target) {
       if (tr.oval) {
         const dx = p.target.x - p.x;
         const dz = p.target.z - p.z;
         const dl = Math.hypot(dx, dz) || 1;
         if ((dx * Math.sin(p.heading) + dz * Math.cos(p.heading)) / dl < -0.2) p.target = null;
-      } else if (tr.ahead(p.d, p.target.lastD) > tr.length / 2) p.target = null;
+      } else if (along(p.target) > tr.length / 2) p.target = null;
     }
     // an unlocked missile keeps scanning the road ahead of itself
     if (!p.target) {
@@ -2202,10 +2445,11 @@ export class Game {
       if (p.retargetT <= 0) {
         p.retargetT = 0.25;
         p.target = this.findMissileTarget(p.owner, {
-          from: { x: p.x, z: p.z, heading: p.heading, d: p.d },
+          from: { x: p.x, z: p.z, heading: dir > 0 ? p.heading : wrapAngle(p.heading + Math.PI), d: p.d },
           minLead: 2,
           range: 160,
           exclude: p.dodged,
+          dir,
         });
       }
     }
@@ -2215,9 +2459,9 @@ export class Game {
     let turn = 4.5;
     if (t) {
       const dist = Math.hypot(t.x - p.x, t.z - p.z);
-      const along = tr.ahead(p.d, t.lastD);
+      const ahead = along(t);
       // in the open arena there is no road to follow: home in directly
-      if (tr.oval || (dist < 28 && along < 45)) {
+      if (tr.oval || (dist < 28 && ahead < 45)) {
         // final approach: direct homing with a limited turn rate
         ax = t.x + t.vx * 0.08;
         az = t.z + t.vz * 0.08;
@@ -2232,31 +2476,88 @@ export class Game {
             audio.dodge();
           } else if (p.owner.isPlayer) this.flash(t_('msg.dodgedOther', { name: t.name }));
         }
+      } else if (p.sc >= 0) {
+        const pt = this.alongShortcut(p, 14 + p.speed * 0.25);
+        ax = pt.x;
+        az = pt.z;
       } else {
         // aim at a point further down the road, sliding sideways towards the target's lane
         const look = 14 + p.speed * 0.25;
-        const k = clamp(1 - along / 140, 0.1, 1);
-        const lat = clamp(p.lat + (t.lat - p.lat) * k, -hw + 1, hw - 1);
-        const pt = tr.pointAt(p.d + look, lat);
+        const k = clamp(1 - ahead / 140, 0.1, 1);
+        const lat = clamp(p.lat + ((t.sc >= 0 ? 0 : t.lat) - p.lat) * k, -hw + 1, hw - 1);
+        const pt = tr.pointAt(p.d + look * dir, lat);
         ax = pt.x;
         az = pt.z;
       }
     } else if (tr.oval) {
       ax = p.x + Math.sin(p.heading) * 20;
       az = p.z + Math.cos(p.heading) * 20;
+    } else if (p.sc >= 0) {
+      const pt = this.alongShortcut(p, 20);
+      ax = pt.x;
+      az = pt.z;
     } else {
-      const pt = tr.pointAt(p.d + 20, clamp(p.lat, -hw + 1.5, hw - 1.5));
+      const pt = tr.pointAt(p.d + 20 * dir, clamp(p.lat, -hw + 1.5, hw - 1.5));
       ax = pt.x;
       az = pt.z;
     }
     let desired = Math.atan2(ax - p.x, az - p.z);
     if (!tr.oval) {
-      // forward only: never point more than MISSILE_MAX_ANGLE away from the direction of the road
-      const s = tr.samples[p.index];
-      const road = Math.atan2(s.tx, s.tz);
+      // one way only: never point more than MISSILE_MAX_ANGLE away from the road in its direction
+      const road = tr.roadHeading(p) + (dir > 0 ? 0 : Math.PI);
       desired = road + clamp(wrapAngle(desired - road), -MISSILE_MAX_ANGLE, MISSILE_MAX_ANGLE);
     }
     p.heading += clamp(wrapAngle(desired - p.heading), -turn * dt, turn * dt);
+  }
+
+  /** a point `look` metres further along the shortcut a missile is on (in its flying direction) */
+  private alongShortcut(p: Projectile, look: number) {
+    return this.shortcutPoint(this.track.shortcuts[p.sc], p.s + look * p.dir);
+  }
+
+  /** a point on a shortcut's centre line; past either end it continues on the main road */
+  private shortcutPoint(sc: Shortcut, s: number): { x: number; z: number } {
+    const tr = this.track;
+    if (s >= 0 && s <= sc.length) return tr.scPoint(sc, s);
+    return tr.pointAt(tr.scToD(sc, s), sc.side * tr.halfWidth * 0.3);
+  }
+
+  /** how sharply a shortcut bends `s` metres along it (1 / radius) */
+  private shortcutCurv(sc: Shortcut, s: number) {
+    const tr = this.track;
+    if (s < 0 || s > sc.length - 4) return Math.abs(tr.sampleAt(tr.scToD(sc, s)).curv);
+    const a = tr.scPoint(sc, s);
+    const b = tr.scPoint(sc, s + 4);
+    return Math.abs(wrapAngle(Math.atan2(b.tx, b.tz) - Math.atan2(a.tx, a.tz))) / 4;
+  }
+
+  /**
+   * Which shortcut a bot is driving into or along (-1 = none). Whether it takes one is decided once
+   * per approach, by difficulty: the thin wall costs 10 km/h, the side road saves a lot more.
+   */
+  private aiShortcutPlan(r: Racer): number {
+    const tr = this.track;
+    const ai = r.ai;
+    if (r.sc >= 0) return r.sc;
+    if (!tr.shortcuts.length) return -1;
+    const d = r.lastD;
+    for (let k = 0; k < tr.shortcuts.length; k++) {
+      const sc = tr.shortcuts[k];
+      const start = tr.wrapD(sc.dOut - sc.sOut);
+      const to = tr.ahead(d, start);
+      const since = tr.ahead(start, d);
+      if (to < 150 && to > 25 && ai.scSeen !== k) {
+        ai.scSeen = k;
+        ai.scTake = this.rng.chance(this.diff.shortcut) ? k : -1;
+      } else if (ai.scSeen === k && to >= 150 && since > sc.sOut + 60) ai.scSeen = -1;
+    }
+    if (ai.scTake < 0) return -1;
+    const sc = tr.shortcuts[ai.scTake];
+    const start = tr.wrapD(sc.dOut - sc.sOut);
+    if (tr.ahead(d, start) < 150 || tr.ahead(start, d) < sc.sOut + 12) return ai.scTake;
+    // driven through (or missed)
+    ai.scTake = -1;
+    return -1;
   }
 
   private removeHazard(h: Hazard) {
@@ -2395,6 +2696,15 @@ export class Game {
         else lane = canL ? left : right;
       }
     };
+    // a bot heading for a shortcut lines up with its entrance (still dodging what is in the way)
+    const plan = this.aiShortcutPlan(r);
+    let pathS = -1;
+    if (plan >= 0) {
+      const sc = tr.shortcuts[plan];
+      const since = tr.ahead(tr.wrapD(sc.dOut - sc.sOut), d);
+      pathS = r.sc === plan ? r.scS : since < sc.sOut + 12 ? since : -1;
+      lane = sc.side * hw * 0.3;
+    }
     for (const b of tr.barriers) {
       if (b.brokenT > 0) continue;
       const a = tr.ahead(d, b.d);
@@ -2408,17 +2718,22 @@ export class Game {
     lane = clamp(lane, -hw + 2.5, hw - 2.5);
     ai.lane += (lane - ai.lane) * damp(1.6, dt);
 
-    // steering towards a look-ahead point
+    // steering towards a look-ahead point; speed: slow down for upcoming curves
     const look = 9 + absS * 0.55;
-    const tp = tr.pointAt(d + look, ai.lane);
+    const horizon = Math.max(20, absS * 1.7);
+    let tp: { x: number; z: number };
+    let maxCurv = 0;
+    if (pathS >= 0) {
+      const sc = tr.shortcuts[plan];
+      tp = this.shortcutPoint(sc, pathS + look);
+      for (let k = 0; k < horizon; k += 4) maxCurv = Math.max(maxCurv, this.shortcutCurv(sc, pathS + k));
+    } else {
+      tp = tr.pointAt(d + look, ai.lane);
+      for (let k = 0; k < horizon; k += 4) maxCurv = Math.max(maxCurv, Math.abs(tr.sampleAt(d + k).curv));
+    }
     const desired = Math.atan2(tp.x - r.x, tp.z - r.z);
     const diff = wrapAngle(desired - r.heading);
     let steer = clamp(-diff * 2.6, -1, 1);
-
-    // speed: slow down for upcoming curves
-    let maxCurv = 0;
-    const horizon = Math.max(20, absS * 1.7);
-    for (let k = 0; k < horizon; k += 4) maxCurv = Math.max(maxCurv, Math.abs(tr.sampleAt(d + k).curv));
     const tRate = p.turnRate;
     const safe = maxCurv > 0.0005 ? (tRate / (maxCurv + (0.32 * tRate) / p.maxSpeed)) * df.corner : 999;
     let targetSpeed = Math.min(p.maxSpeed * 1.5, safe) * ai.skill;
@@ -2483,7 +2798,8 @@ export class Game {
     ai.holdT += dt;
     if (ai.itemT <= 0) {
       ai.itemT = this.rng.range(this.diff.itemDelay[0], this.diff.itemDelay[1]);
-      if (this.aiWantsItem(r, curv)) this.useItem(r);
+      const dir = this.aiWantsItem(r, curv);
+      if (dir) this.useItem(r, dir);
     }
   }
 
@@ -2591,17 +2907,21 @@ export class Game {
     return { throttle, brake, steer, drift };
   }
 
-  private aiWantsItem(r: Racer, curv: number): boolean {
+  /** 0 = keep the item for now; otherwise the direction to use it in (1 forward, -1 backwards) */
+  private aiWantsItem(r: Racer, curv: number): FireDir | 0 {
     const fx = Math.sin(r.heading);
     const fz = Math.cos(r.heading);
+    const yes = (ok: boolean): FireDir | 0 => (ok ? 1 : 0);
     switch (r.item) {
       case 'missile': {
         const t = this.findMissileTarget(r);
-        if (!t) return r.ai.holdT > 6;
-        const dist = Math.hypot(t.x - r.x, t.z - r.z);
-        return dist < 220 || r.ai.holdT > 6;
+        if (t && Math.hypot(t.x - r.x, t.z - r.z) < 220) return 1;
+        // nobody worth it in front (the leader, usually): punish the closest chaser instead
+        const back = this.findMissileTarget(r, { dir: -1, range: 120 });
+        if (back) return -1;
+        return yes(r.ai.holdT > 6);
       }
-      case 'ice':
+      case 'ice': {
         for (const o of this.racers) {
           if (o === r) continue;
           const dx = o.x - r.x;
@@ -2609,9 +2929,12 @@ export class Game {
           const dist = Math.hypot(dx, dz);
           if (dist > 75 || dist < 3) continue;
           const dot = (dx * fx + dz * fz) / dist;
-          if (dot > 0.985) return true;
+          if (dot > 0.985) return 1;
+          // a rival right on our tail: freeze it
+          if (dot < -0.9 && dist < 45) return -1;
         }
-        return r.ai.holdT > 9;
+        return yes(r.ai.holdT > 9);
+      }
       case 'bomb':
       case 'oil':
         for (const o of this.racers) {
@@ -2619,31 +2942,31 @@ export class Game {
           const dx = o.x - r.x;
           const dz = o.z - r.z;
           const dist = Math.hypot(dx, dz);
-          if (dist < 35 && dx * fx + dz * fz < 0) return true;
+          if (dist < 35 && dx * fx + dz * fz < 0) return 1;
         }
-        return r.ai.holdT > 7;
+        return yes(r.ai.holdT > 7);
       case 'boost':
-        return curv < 0.008 || r.ai.holdT > 5;
+        return yes(curv < 0.008 || r.ai.holdT > 5);
       case 'fly': {
         const tr = this.track;
-        if (tr.gap && tr.ahead(r.lastD, tr.gap.rampStart) < 60) return true;
+        if (tr.gap && tr.ahead(r.lastD, tr.gap.rampStart) < 60) return 1;
         for (const b of tr.barriers) {
           if (b.brokenT > 0) continue;
           const a = tr.ahead(r.lastD, b.d);
-          if (a > 5 && a < 35 && Math.abs(b.lat - r.lat) < b.width / 2 + 2) return true;
+          if (a > 5 && a < 35 && Math.abs(b.lat - r.lat) < b.width / 2 + 2) return 1;
         }
         for (const p of this.projectiles) {
-          if (p.target === r && (p.x - r.x) ** 2 + (p.z - r.z) ** 2 < 50 * 50) return true;
+          if (p.target === r && (p.x - r.x) ** 2 + (p.z - r.z) ** 2 < 50 * 50) return 1;
         }
-        return r.ai.holdT > 6;
+        return yes(r.ai.holdT > 6);
       }
       case 'shield':
         for (const p of this.projectiles) {
-          if (p.owner !== r && (p.target === r || p.kind === 'ice') && (p.x - r.x) ** 2 + (p.z - r.z) ** 2 < 45 * 45) return true;
+          if (p.owner !== r && (p.target === r || p.kind === 'ice') && (p.x - r.x) ** 2 + (p.z - r.z) ** 2 < 45 * 45) return 1;
         }
-        return r.ai.holdT > 8;
+        return yes(r.ai.holdT > 8);
       default:
-        return false;
+        return 0;
     }
   }
 
@@ -2708,7 +3031,7 @@ export class Game {
   private finishGame() {
     this.ended = true;
     this.rank();
-    const placeReward = [500, 350, 250, 160, 110, 70];
+    const placeReward = [500, 350, 250, 160, 110, 70, 50, 40, 35, 30, 26, 22, 18, 15, 12];
     const lapMul = 0.5 + this.laps * 0.25;
     const rows: ResultRow[] = [...this.racers]
       .sort((a, b) => a.place - b.place)
@@ -2936,6 +3259,13 @@ export class Game {
       const e = 1 - (1 - ns) ** 3;
       this.visuals.barrierMeshes[i].scale.set(1, Math.max(0.02, e), 1);
     }
+    for (let i = 0; i < this.gateScale.length; i++) {
+      const s = this.gateScale[i];
+      if (s >= 1) continue;
+      const ns = Math.min(1, s + dt * 2.5);
+      this.gateScale[i] = ns;
+      this.visuals.gateMeshes[i].scale.set(1, Math.max(0.02, 1 - (1 - ns) ** 3), 1);
+    }
     // radar beep while a missile is locked on the player
     {
       let minD = Infinity;
@@ -3103,6 +3433,14 @@ export class Game {
     if (!ctx) return;
     ctx.clearRect(0, 0, c.width, c.height);
     ctx.lineJoin = 'round';
+    if (this.minimapSc) {
+      ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+      ctx.lineWidth = 7;
+      ctx.stroke(this.minimapSc);
+      ctx.strokeStyle = '#4ade80';
+      ctx.lineWidth = 3;
+      ctx.stroke(this.minimapSc);
+    }
     ctx.strokeStyle = 'rgba(0,0,0,0.55)';
     ctx.lineWidth = 12;
     ctx.stroke(this.minimapPath);

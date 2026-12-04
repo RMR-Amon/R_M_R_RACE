@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { NET } from '../../net/config';
 import { lanUrl } from '../../net/lanService';
 import { t } from '../../i18n';
+import { exportGarage, type SaveData } from '../../store/save';
 
 const LAST_KEY = 'rmr-lan-address';
 
@@ -18,7 +19,7 @@ const lastAddress = () => {
  * join LAN rooms, so nothing is searched or faked here: the player opens the organizer's own
  * address, which is an ordinary page navigation.
  */
-export function LanGuide() {
+export function LanGuide({ save }: { save: SaveData }) {
   const [value, setValue] = useState(lastAddress);
   const [bad, setBad] = useState(false);
   const open = () => {
@@ -32,7 +33,8 @@ export function LanGuide() {
     } catch {
       /* storage blocked */
     }
-    window.location.assign(url);
+    // the LAN page has its own storage: the garage (bought cars, paint, driver) travels along
+    window.location.assign(`${url}#rmr-import=${exportGarage(save)}`);
   };
   return (
     <div className="mx-auto max-w-3xl space-y-5 px-4 pb-16 sm:px-8">

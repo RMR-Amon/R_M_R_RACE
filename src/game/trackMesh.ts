@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Track } from './track';
+import { SC_CURB, SC_HALF, type Kicker, type Shortcut, type Track } from './track';
 import type { ThemeId } from './types';
 import { THEME_STYLES } from './themes';
 import {
@@ -20,21 +20,26 @@ export interface TrackVisuals {
   group: THREE.Group;
   boostTex: THREE.Texture;
   barrierMeshes: THREE.Object3D[];
+  /** the thin walls closing the shortcut entrances (children[0] is the panel) */
+  gateMeshes: THREE.Object3D[];
   update(t: number): void;
 }
 
 const WALL_H = 1.3;
 const CURB_W = 1.8;
 
+/** a lateral offset: fixed, or per track sample (the wall moves out at the wide apex curbs) */
+type Lat = number | ((i: number) => number);
+
 /** Builds a ribbon along the track between two lateral offsets */
 function ribbon(
   track: Track,
-  latA: number,
-  latB: number,
+  latA: Lat,
+  latB: Lat,
   yA: (d: number) => number,
   yB: (d: number) => number,
   vScale: number,
-  skip: (d: number) => boolean,
+  skip: (d: number, i: number) => boolean,
 ) {
   const n = track.samples.length;
   const pos: number[] = [];
@@ -43,13 +48,15 @@ function ribbon(
   for (let i = 0; i <= n; i++) {
     const s = track.samples[i % n];
     const d = i * (track.length / n);
-    pos.push(s.x + s.nx * latA, yA(s.d), s.z + s.nz * latA);
-    pos.push(s.x + s.nx * latB, yB(s.d), s.z + s.nz * latB);
+    const la = typeof latA === 'number' ? latA : latA(i % n);
+    const lb = typeof latB === 'number' ? latB : latB(i % n);
+    pos.push(s.x + s.nx * la, yA(s.d), s.z + s.nz * la);
+    pos.push(s.x + s.nx * lb, yB(s.d), s.z + s.nz * lb);
     uv.push(0, d / vScale, 1, d / vScale);
   }
   for (let i = 0; i < n; i++) {
     const dMid = track.samples[i].d + 1;
-    if (skip(dMid)) continue;
+    if (skip(dMid, i)) continue;
     const a = i * 2;
     // counter-clockwise seen from above (latA = left, latB = right)
     idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
@@ -132,10 +139,40 @@ export function buildTrackVisuals(track: Track, theme: ThemeId): TrackVisuals {
     barrierMeshes.push(gGroup);
   }
 
+  // ---------- the thin walls closing the shortcuts
+  const gateMeshes: THREE.Object3D[] = [];
+  if (track.shortcuts.length) {
+    const gateMat = new THREE.MeshStandardMaterial({ map: gateTexture(st.barrierA, st.barrierB), roughness: 0.55, side: THREE.DoubleSide });
+    const signMat = new THREE.MeshStandardMaterial({ map: shortcutSignTexture(), emissive: '#ffffff', emissiveMap: shortcutSignTexture(), emissiveIntensity: 0.35, roughness: 0.6 });
+    const postMat = new THREE.MeshStandardMaterial({ color: '#27272a', metalness: 0.6, roughness: 0.4 });
+    for (const sc of track.shortcuts) {
+      const g = sc.gate;
+      const gg = new THREE.Group();
+      // a very thin panel: it bursts as soon as a car touches it
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(g.width, 1.7, 0.14), gateMat);
+      panel.position.y = 0.85;
+      panel.castShadow = true;
+      gg.add(panel);
+      const sign = new THREE.Mesh(new THREE.BoxGeometry(5.2, 1.3, 0.12), signMat);
+      sign.position.y = 2.45;
+      gg.add(sign);
+      for (const x of [-2.2, 2.2]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.9, 0.16), postMat);
+        post.position.set(x, 1.75, 0);
+        gg.add(post);
+      }
+      gg.position.set(g.x, 0, g.z);
+      gg.rotation.y = Math.atan2(g.tx, g.tz);
+      group.add(gg);
+      gateMeshes.push(gg);
+    }
+  }
+
   return {
     group,
     boostTex,
     barrierMeshes,
+    gateMeshes,
     update(t: number) {
       boostTex.offset.y = -t * 1.6;
     },
@@ -164,16 +201,30 @@ function buildCircuit(group: THREE.Group, track: Track, theme: ThemeId) {
   road.receiveShadow = true;
   group.add(road);
 
-  // ---------- curbs
+  // ---------- curbs (wide ones on the inside of tight corners)
   const curbMat = new THREE.MeshStandardMaterial({ map: curbTexture(theme), roughness: 0.6 });
+  /** where the wall stands on each side of every sample */
+  const edge = (side: number) => (i: number) => side * (hw + CURB_W + track.extraAt(i, side));
   for (const side of [-1, 1]) {
     const a = side * hw;
-    const b = side * (hw + CURB_W);
+    const b = edge(side);
     const geo = ribbon(track, side < 0 ? b : a, side < 0 ? a : b, (d) => h(d) + 0.08, (d) => h(d) + 0.08, 4, inGap);
     const curb = new THREE.Mesh(geo, curbMat);
     curb.receiveShadow = true;
     group.add(curb);
   }
+  // openings in the wall where a shortcut leaves or rejoins the road
+  const n = track.samples.length;
+  const open = [-1, 1].map((side) => {
+    const o = new Uint8Array(n);
+    if (!track.shortcuts.length) return o;
+    for (let i = 0; i < n; i++) {
+      const sm = track.samples[i];
+      const lat = edge(side)(i);
+      if (track.onShortcut(sm.x + sm.nx * lat, sm.z + sm.nz * lat, 0)) o[i] = 1;
+    }
+    return o;
+  });
 
   // ---------- walls (inner face + top), not over the gap
   const wallMat = new THREE.MeshStandardMaterial({
@@ -183,19 +234,20 @@ function buildCircuit(group: THREE.Group, track: Track, theme: ThemeId) {
     emissiveIntensity: theme === 'ocean' ? 0.1 : 0,
     side: THREE.DoubleSide,
   });
-  const wallSkip = (d: number) => {
-    const g = track.gap;
-    return !!g && d > g.gapStart - 1 && d < g.gapEnd + 1;
-  };
   for (const side of [-1, 1]) {
-    const lat = side * (hw + CURB_W);
+    const o = open[side < 0 ? 0 : 1];
+    const wallSkip = (d: number, i: number) => {
+      const g = track.gap;
+      return (!!g && d > g.gapStart - 1 && d < g.gapEnd + 1) || o[i] === 1 || o[(i + 1) % n] === 1;
+    };
+    const lat = edge(side);
     const face = ribbon(track, lat, lat, (d) => h(d), (d) => h(d) + WALL_H, 6, wallSkip);
     // ribbon() gives a vertical strip here because both lats are equal and y differs
     const wall = new THREE.Mesh(face, wallMat);
     wall.castShadow = false;
     group.add(wall);
-    const topA = side * (hw + CURB_W);
-    const topB = side * (hw + CURB_W + 0.6);
+    const topA = lat;
+    const topB = (i: number) => lat(i) + side * 0.6;
     const top = new THREE.Mesh(
       ribbon(track, side < 0 ? topB : topA, side < 0 ? topA : topB, (d) => h(d) + WALL_H, (d) => h(d) + WALL_H, 6, wallSkip),
       wallMat,
@@ -206,6 +258,17 @@ function buildCircuit(group: THREE.Group, track: Track, theme: ThemeId) {
       wallMat,
     );
     group.add(outer);
+  }
+
+  // ---------- shortcuts and launch ramps
+  for (const sc of track.shortcuts) buildShortcut(group, track, sc, theme, roadTex, curbMat, wallMat);
+  if (track.kickers.length) {
+    const top = rampTexture().clone();
+    top.needsUpdate = true;
+    top.repeat.set(2, 1);
+    const topMat = new THREE.MeshStandardMaterial({ map: top, roughness: 0.55 });
+    const sideMat = new THREE.MeshStandardMaterial({ color: st.cliffDark, roughness: 0.85, side: THREE.DoubleSide });
+    for (const k of track.kickers) buildKicker(group, track, k, topMat, sideMat);
   }
 
   // ---------- ground with a hole where the chasm is
@@ -349,6 +412,164 @@ function buildCircuit(group: THREE.Group, track: Track, theme: ThemeId) {
     group.add(gantry);
   }
 
+}
+
+/** a strip along a shortcut's centre line between two lateral offsets */
+function scRibbon(sc: Shortcut, latA: number, latB: number, yA: number, yB: number, vScale: number, skip: (i: number) => boolean) {
+  const pos: number[] = [];
+  const uv: number[] = [];
+  const idx: number[] = [];
+  for (const p of sc.pts) {
+    pos.push(p.x + p.nx * latA, yA, p.z + p.nz * latA);
+    pos.push(p.x + p.nx * latB, yB, p.z + p.nz * latB);
+    uv.push(0, p.s / vScale, 1, p.s / vScale);
+  }
+  for (let i = 0; i < sc.pts.length - 1; i++) {
+    if (skip(i)) continue;
+    const a = i * 2;
+    idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
+/** A shortcut: its own narrower road, curbs and walls (none where it overlaps the main road) */
+function buildShortcut(
+  group: THREE.Group,
+  track: Track,
+  sc: Shortcut,
+  theme: ThemeId,
+  roadTex: THREE.Texture,
+  curbMat: THREE.Material,
+  wallMat: THREE.Material,
+) {
+  const hw = track.halfWidth;
+  /** how far a point is outside the main road's wall line (< 0 = on the main road) */
+  const outside = (x: number, z: number) => {
+    const m = track.projectMain(x, z);
+    return Math.abs(m.lat) - (hw + CURB_W + track.extraAt(m.index, m.lat));
+  };
+  const at = (i: number, lat: number) => {
+    const p = sc.pts[i];
+    return outside(p.x + p.nx * lat, p.z + p.nz * lat);
+  };
+  // a little below the main road (and its curbs), so the main road is on top where they overlap
+  const roadMat = new THREE.MeshStandardMaterial({ map: roadTex, roughness: theme === 'ocean' ? 0.6 : 0.85, metalness: 0.05 });
+  const road = new THREE.Mesh(
+    scRibbon(sc, -SC_HALF, SC_HALF, 0.005, 0.005, 12, (i) => at(i, 0) < -6 && at(i + 1, 0) < -6),
+    roadMat,
+  );
+  road.receiveShadow = true;
+  group.add(road);
+  for (const side of [-1, 1]) {
+    const a = side * SC_HALF;
+    const b = side * (SC_HALF + SC_CURB);
+    const skip = (i: number) => at(i, b) < -1 && at(i + 1, b) < -1;
+    const curb = new THREE.Mesh(scRibbon(sc, side < 0 ? b : a, side < 0 ? a : b, 0.045, 0.045, 4, skip), curbMat);
+    curb.receiveShadow = true;
+    group.add(curb);
+    // walls only where the shortcut is off the main road
+    const lat = side * (SC_HALF + SC_CURB);
+    const wallSkip = (i: number) => at(i, lat) < 0.2 || at(i + 1, lat) < 0.2;
+    group.add(new THREE.Mesh(scRibbon(sc, lat, lat, 0, WALL_H, 6, wallSkip), wallMat));
+    const topB = lat + side * 0.6;
+    group.add(new THREE.Mesh(scRibbon(sc, side < 0 ? topB : lat, side < 0 ? lat : topB, WALL_H, WALL_H, 6, wallSkip), wallMat));
+    group.add(new THREE.Mesh(scRibbon(sc, topB, topB, 0, WALL_H, 6, wallSkip), wallMat));
+  }
+}
+
+/** A launch ramp: a wedge over part of the road width, steepening towards its lip */
+function buildKicker(group: THREE.Group, track: Track, k: Kicker, topMat: THREE.Material, sideMat: THREE.Material) {
+  const seg = 12;
+  const hAt = (u: number) => k.height * (u * 0.5 + u * u * 0.5);
+  const top: number[] = [];
+  const uv: number[] = [];
+  const idx: number[] = [];
+  const side: number[] = [];
+  const sideIdx: number[] = [];
+  for (let i = 0; i <= seg; i++) {
+    const u = i / seg;
+    const L = track.pointAt(k.d + u * k.len, k.lat - k.width / 2);
+    const R = track.pointAt(k.d + u * k.len, k.lat + k.width / 2);
+    const y = hAt(u) + 0.04;
+    top.push(L.x, y, L.z, R.x, y, R.z);
+    uv.push(0, u, 1, u);
+    // side walls: bottom + top vertex on each edge
+    side.push(L.x, 0, L.z, L.x, y, L.z, R.x, 0, R.z, R.x, y, R.z);
+    if (i < seg) {
+      const a = i * 2;
+      idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+      const b = i * 4;
+      sideIdx.push(b, b + 1, b + 4, b + 1, b + 5, b + 4, b + 2, b + 3, b + 6, b + 3, b + 7, b + 6);
+    }
+  }
+  // the vertical face at the lip
+  const e = seg * 4;
+  sideIdx.push(e, e + 1, e + 2, e + 1, e + 3, e + 2);
+  const tg = new THREE.BufferGeometry();
+  tg.setAttribute('position', new THREE.Float32BufferAttribute(top, 3));
+  tg.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  tg.setIndex(idx);
+  tg.computeVertexNormals();
+  const topMesh = new THREE.Mesh(tg, topMat);
+  topMesh.receiveShadow = true;
+  topMesh.castShadow = true;
+  group.add(topMesh);
+  const sg = new THREE.BufferGeometry();
+  sg.setAttribute('position', new THREE.Float32BufferAttribute(side, 3));
+  sg.setIndex(sideIdx);
+  sg.computeVertexNormals();
+  group.add(new THREE.Mesh(sg, sideMat));
+}
+
+/** thin boards with warning stripes: the wall closing a shortcut */
+function gateTexture(a: string, b: string) {
+  return canvasTexture('gate-' + a + b, 256, 64, (ctx, w, h) => {
+    ctx.fillStyle = '#f5f5f4';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = a;
+    for (let x = -h; x < w + h; x += 40) {
+      ctx.beginPath();
+      ctx.moveTo(x, h);
+      ctx.lineTo(x + 20, h);
+      ctx.lineTo(x + 20 + h, 0);
+      ctx.lineTo(x + h, 0);
+      ctx.fill();
+    }
+    // board seams
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    for (let y = h / 3; y < h; y += h / 3) ctx.fillRect(0, y - 1, w, 2);
+    ctx.strokeStyle = b;
+    ctx.lineWidth = 6;
+    ctx.strokeRect(3, 3, w - 6, h - 6);
+  });
+}
+
+/** "»»" sign above a shortcut entrance */
+function shortcutSignTexture() {
+  return canvasTexture('shortcut-sign', 256, 64, (ctx, w, h) => {
+    ctx.fillStyle = '#16a34a';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 5;
+    ctx.strokeRect(4, 4, w - 8, h - 8);
+    ctx.fillStyle = '#ffffff';
+    for (let k = 0; k < 3; k++) {
+      const x = w / 2 - 60 + k * 44;
+      ctx.beginPath();
+      ctx.moveTo(x, 14);
+      ctx.lineTo(x + 24, h / 2);
+      ctx.lineTo(x, h - 14);
+      ctx.lineTo(x + 12, h - 14);
+      ctx.lineTo(x + 36, h / 2);
+      ctx.lineTo(x + 12, 14);
+      ctx.fill();
+    }
+  });
 }
 
 /** Oval battle arena: the whole ellipse is a drivable floor surrounded by a curb and a wall */

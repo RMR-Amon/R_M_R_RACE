@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ScreenShell, TopBar } from '../ui';
-import { DEFAULT_SETTINGS, ErrorModal, NameField, RejoinBar, RoomSettingsForm, matchLabel, playerName, profileFromSave } from './common';
+import { DEFAULT_SETTINGS, ErrorModal, GarageImport, NameField, RejoinBar, RoomSettingsForm, matchLabel, playerName, profileFromSave } from './common';
 import { THEMES, getMap } from '../../data/maps';
 import { GAME_VERSION, NET } from '../../net/config';
 import { createUrl, lanMode, probeHost, roomUrl, rooms, shareAddress, useRooms } from '../../net/lanService';
@@ -40,7 +40,7 @@ function LanMenu({ save, update, onBack, onLobby }: Props) {
       <ScreenShell>
         <TopBar title={t('mp.title')} onBack={onBack} />
         {!onlineAvailable() && <OnlineNotConfigured />}
-        <LanGuide />
+        <LanGuide save={save} />
       </ScreenShell>
     );
   }
@@ -55,6 +55,8 @@ function LanMenu({ save, update, onBack, onLobby }: Props) {
       <TopBar title={t('mp.title')} onBack={onBack} right={<ServiceBadge />} />
       <div className="mx-auto max-w-6xl space-y-5 px-4 pb-16 sm:px-8">
         <RejoinBar onLobby={onLobby} />
+
+        <GarageImport save={save} />
 
         <NameField save={save} update={update} />
 

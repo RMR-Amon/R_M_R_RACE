@@ -119,6 +119,24 @@ function unseal(name: string, raw: string): string | null {
 
 // ---------------------------------------------------------------- public API
 
+/**
+ * A sealed string for carrying data from one page of the game to another (for example the
+ * website → the LAN host's page, which has its own storage). Same protection as stored values:
+ * a hand-made or edited string fails the signature check.
+ */
+export function sealTransfer(name: string, value: unknown): string {
+  return seal('transfer:' + name, JSON.stringify(value));
+}
+
+export function unsealTransfer<T>(name: string, raw: string): T | null {
+  try {
+    const json = unseal('transfer:' + name, raw);
+    return json ? (JSON.parse(json) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Reads a protected value; returns null if missing, unreadable or tampered with */
 export function secureGet<T>(name: string): T | null {
   try {

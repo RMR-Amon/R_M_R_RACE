@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Choice, TrackThumb } from '../ui';
 import { ARENA_MAP, RACE_MAPS, THEMES, getMap, mapName, themeName } from '../../data/maps';
 import { getCar } from '../../data/cars';
-import { NET } from '../../net/config';
+import { NET, SITE_URL } from '../../net/config';
+import { lanMode } from '../../net/lanService';
+import { garageImport } from '../../store/save';
 import { t, type TKey } from '../../i18n';
 import type { Profile, RoomSettings } from '../../net/protocol';
 import { net, savedSession, type NetFatal, type Notice } from '../../net/session';
@@ -65,6 +67,47 @@ export function NameField({ save, update }: { save: SaveData; update: (fn: (s: S
         }}
         className="flex-1 rounded-2xl bg-white/10 px-4 py-2.5 font-display text-lg outline-none ring-1 ring-white/15 placeholder:text-white/35 focus:ring-2 focus:ring-pink-400"
       />
+    </section>
+  );
+}
+
+/** this page has its own storage (a LAN host's page): the cars bought on the website are not here yet */
+export const garageElsewhere = () => {
+  const m = lanMode();
+  return m === 'served' || m === 'dev';
+};
+
+/** the website sends the garage back to this page (needs internet for a moment) */
+export function fetchGarageFromSite() {
+  window.location.assign(`${SITE_URL}#rmr-export=${encodeURIComponent(`${location.protocol}//${location.host}/`)}`);
+}
+
+/**
+ * LAN page: brings the cars bought on the website into this page's garage, so they can be picked in
+ * the lobby. Also confirms an import that just happened.
+ */
+export function GarageImport({ save, compact = false }: { save: SaveData; compact?: boolean }) {
+  const [done] = useState(garageImport);
+  if (!garageElsewhere()) return null;
+  if (compact) {
+    return (
+      <button onClick={fetchGarageFromSite} className="btn-ghost w-full !py-2 text-xs sm:text-sm">
+        🚗 {t('garage.import')}
+      </button>
+    );
+  }
+  return (
+    <section className="panel flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:p-5">
+      <div className="min-w-0 flex-1">
+        <div className="font-display text-base">
+          🚗 {t('garage.mine', { n: save.owned.length })}
+          {done && <span className="ml-2 rounded-full bg-emerald-400/90 px-2 py-0.5 text-xs text-black">{t('garage.imported', { n: done.added })}</span>}
+        </div>
+        <p className="text-xs text-white/55">{t('garage.importHint')}</p>
+      </div>
+      <button onClick={fetchGarageFromSite} className="btn-ghost shrink-0 !py-2 text-sm">
+        {t('garage.import')}
+      </button>
     </section>
   );
 }
@@ -283,7 +326,9 @@ export function RoomSettingsForm({
           <Choice
             value={value.maxPlayers}
             onPick={(n) => set({ maxPlayers: n })}
-            options={[2, 3, 4, 5, 6, 7, 8].filter((n) => n >= minPlayers).map((n) => ({ id: n, label: n }))}
+            options={Array.from({ length: NET.MAX_PLAYERS - 1 }, (_, i) => i + 2)
+              .filter((n) => n >= minPlayers)
+              .map((n) => ({ id: n, label: n }))}
           />
         </section>
         {value.mode === 'race' ? (

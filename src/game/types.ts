@@ -1,6 +1,6 @@
 import type { RaceLink } from '../net/raceLink';
 
-export type ThemeId = 'city' | 'desert' | 'ocean' | 'pixel' | 'candy';
+export type ThemeId = 'city' | 'desert' | 'ocean' | 'pixel' | 'candy' | 'snow' | 'jungle' | 'volcano' | 'harbor' | 'autumn';
 
 export type BodyType = 'sport' | 'muscle' | 'f1' | 'suv' | 'buggy' | 'cyber' | 'retro' | 'kart' | 'van';
 

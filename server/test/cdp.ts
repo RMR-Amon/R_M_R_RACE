@@ -122,7 +122,9 @@ export class Page {
     );
   }
   key(type: 'keyDown' | 'keyUp', code: string) {
-    return send('Input.dispatchKeyEvent', { type, code, key: code, windowsVirtualKeyCode: code === 'ArrowUp' ? 38 : 0 }, this.session);
+    const vk: Record<string, number> = { ArrowUp: 38, ArrowDown: 40, KeyW: 87, KeyA: 65, KeyS: 83, KeyD: 68, Space: 32, Escape: 27 };
+    const key = code.startsWith('Key') ? code.slice(3).toLowerCase() : code;
+    return send('Input.dispatchKeyEvent', { type, code, key, windowsVirtualKeyCode: vk[code] ?? 0 }, this.session);
   }
   async shot(file: string) {
     if (!OUT) return;

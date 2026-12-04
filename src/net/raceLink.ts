@@ -6,7 +6,18 @@
  * incoming events once per frame. The network code never reaches into the engine.
  */
 import { NET, ONLINE } from './config';
-import { decodeSnapshot, newCarState, type CarState, type ClientMsg, type HitKind, type ItemEvent, type MatchInfo, type StandingInfo } from './protocol';
+import {
+  F2_TELEPORT,
+  F_FALLING,
+  decodeSnapshot,
+  newCarState,
+  type CarState,
+  type ClientMsg,
+  type HitKind,
+  type ItemEvent,
+  type MatchInfo,
+  type StandingInfo,
+} from './protocol';
 import { BatchSender, LocalSender, RemoteBuffer } from './sync';
 
 /** what the race needs from the connection (see connection.ts) */
@@ -37,6 +48,8 @@ export class RaceLink {
   private lateAvg = -1;
   private lateDev = 0;
   private delayAt = performance.now();
+  /** LAN: eased forward projection of each remote car (see sampleRemote) */
+  private lead = new Map<number, { x: number; z: number; at: number }>();
   private readonly scratch = newCarState();
   private events: RaceEvent[] = [];
   private shot = 0;
@@ -86,10 +99,6 @@ export class RaceLink {
 
   onSnapshot(view: DataView) {
     this.rxCount++;
-    if (!this.info.net) {
-      decodeSnapshot(view, this.scratch, (id, s) => this.remotes.get(id)?.push(s));
-      return;
-    }
     const now = this.now();
     let newest = -Infinity;
     decodeSnapshot(view, this.scratch, (id, s) => {
@@ -116,9 +125,17 @@ export class RaceLink {
     this.lateDev += (Math.abs(d) - this.lateDev) * 0.08;
   }
 
-  /** the next message must normally arrive before the drawn moment catches up with the newest sample */
+  /**
+   * The next message must normally arrive before the drawn moment catches up with the newest sample.
+   * LAN: the host relays every state as soon as it arrives, so one send interval of the other car plus
+   * the measured jitter is enough (45–180 ms instead of a fixed 110 ms).
+   */
   private target() {
-    const gap = 1000 / (this.info.net?.sendHz ?? NET.SNAPSHOT_HZ);
+    if (!this.info.net) {
+      const gap = 1000 / NET.CLIENT_SEND_HZ;
+      return Math.min(NET.LAN_INTERP_MAX_MS, Math.max(NET.LAN_INTERP_MIN_MS, this.lateAvg + gap + this.lateDev * 2.5 + 5));
+    }
+    const gap = 1000 / this.info.net.sendHz;
     return Math.min(ONLINE.INTERP_MAX_MS, Math.max(ONLINE.INTERP_MIN_MS, this.lateAvg + gap + this.lateDev * 3 + 10));
   }
 
@@ -127,7 +144,7 @@ export class RaceLink {
     const now = performance.now();
     const dt = Math.min(100, now - this.delayAt);
     this.delayAt = now;
-    if (!this.info.net || this.lateAvg < 0) return;
+    if (this.lateAvg < 0) return;
     const d = this.target() - this.delay;
     this.delay += Math.max(-0.05 * dt, Math.min(0.08 * dt, d));
   }
@@ -149,6 +166,7 @@ export class RaceLink {
   queue(ev: RaceEvent) {
     if (ev.k === 'left') {
       this.remotes.delete(ev.id);
+      this.lead.delete(ev.id);
       this.standings.delete(ev.id);
     }
     this.events.push(ev);
@@ -156,10 +174,32 @@ export class RaceLink {
 
   // ------------------------------------------------------------------ used by the engine
 
-  /** interpolated state of a remote car at "now − INTERP_DELAY" */
+  /**
+   * Interpolated state of a remote car at "now − delay". On a LAN the car is then moved forward along
+   * its velocity by most of that delay (dead reckoning), so it is drawn close to where it really is
+   * now, not where it was 50–100 ms ago. The projection is eased: when the car hits a wall or
+   * launches from a standstill it glides to the new offset instead of jumping by metres.
+   */
   sampleRemote(id: number, out: CarState): boolean {
     const b = this.remotes.get(id);
-    return !!b && b.sample(this.now() - this.delay, out);
+    if (!b || !b.sample(this.now() - this.delay, out)) return false;
+    if (this.info.net) return true;
+    const now = performance.now();
+    let l = this.lead.get(id);
+    if (!l) this.lead.set(id, (l = { x: 0, z: 0, at: now }));
+    if (out.flags2 & F2_TELEPORT) {
+      l.x = 0;
+      l.z = 0;
+    } else {
+      const ahead = out.flags & F_FALLING ? 0 : Math.min(NET.LAN_PREDICT_MS, this.delay) / 1000;
+      const k = 1 - Math.exp(-Math.min(100, now - l.at) / NET.LAN_PREDICT_EASE_MS);
+      l.x += (out.vx * ahead - l.x) * k;
+      l.z += (out.vz * ahead - l.z) * k;
+    }
+    l.at = now;
+    out.x += l.x;
+    out.z += l.z;
+    return true;
   }
 
   /** hands all events received since the last call to the engine */

@@ -62,6 +62,9 @@ export class Room implements MatchHost {
   private dirty = true;
   private lastPingSync = 0;
   private closed = false;
+  /** car states are relayed as soon as they arrive, coalesced (see relaySoon) */
+  private relayTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastRelay = -1e9;
 
   constructor(
     private readonly owner: RoomOwner,
@@ -254,7 +257,34 @@ export class Room implements MatchHost {
   }
 
   onBinary(p: Player, view: DataView, now: number) {
-    this.match?.onState(p.id, view, now);
+    const m = this.match;
+    if (!m) return;
+    m.onState(p.id, view, now);
+    this.relaySoon(now);
+  }
+
+  /**
+   * A fresh car state goes to the others right away instead of waiting for the next 20 Hz tick
+   * (that wait alone added 0–50 ms to every car on screen). States arriving close together share one
+   * snapshot: at most one per RELAY_MIN_MS, a bit less often with many players so a busy Wi-Fi is
+   * not flooded with tiny packets.
+   */
+  private relaySoon(now: number) {
+    if (this.relayTimer) return;
+    const gap = Math.max(NET.RELAY_MIN_MS, this.players.size * 1.6);
+    const wait = this.lastRelay + gap - now;
+    if (wait <= 0) {
+      this.lastRelay = now;
+      this.match?.relay(now);
+      return;
+    }
+    this.relayTimer = setTimeout(() => {
+      this.relayTimer = null;
+      if (this.closed) return;
+      const t = performance.now();
+      this.lastRelay = t;
+      this.match?.relay(t);
+    }, wait);
   }
 
   private err(p: Player, code: ErrorCode, detail?: string) {
@@ -288,8 +318,8 @@ export class Room implements MatchHost {
     for (const p of this.players.values()) if (p.id !== exceptId) p.peer?.sendRaw(data);
   }
 
-  broadcastBinary(bytes: Uint8Array) {
-    for (const p of this.players.values()) p.peer?.sendRaw(bytes);
+  broadcastBinary(bytes: Uint8Array, exceptId = -1) {
+    for (const p of this.players.values()) if (p.id !== exceptId) p.peer?.sendRaw(bytes);
   }
 
   sendTo(id: number, msg: ServerMsg) {
@@ -394,6 +424,8 @@ export class Room implements MatchHost {
   private destroy() {
     if (this.closed) return;
     this.closed = true;
+    if (this.relayTimer) clearTimeout(this.relayTimer);
+    this.relayTimer = null;
     this.match = null;
     this.owner.removeRoom(this);
     log.info(`room ${this.id} removed`);

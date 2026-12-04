@@ -24,8 +24,8 @@ new_sqlite_classes = ["Matchmaker", "GameRoom"]
 # websites that may connect (comma separated, exact origins; no wildcards)
 ALLOWED_ORIGINS = "https://r-m-r-race.netlify.app"
 MIN_PLAYERS = "2"
-# the game supports at most 8 cars; larger values are ignored
-MAX_PLAYERS = "8"
+# the game supports at most 15 cars; larger values are ignored
+MAX_PLAYERS = "15"
 # seconds a player may wait in the Quick Play queue
 MATCHMAKING_TIMEOUT = "120"
 # seconds without any activity after which a lobby is closed
@@ -63,7 +63,7 @@ new_sqlite_classes = ["Matchmaker", "GameRoom"]
 [env.dev.vars]
 ALLOWED_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173"
 MIN_PLAYERS = "2"
-MAX_PLAYERS = "8"
+MAX_PLAYERS = "15"
 MATCHMAKING_TIMEOUT = "120"
 ROOM_TIMEOUT = "600"
 COUNTDOWN_DURATION = "4"

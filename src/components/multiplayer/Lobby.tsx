@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ScreenShell } from '../ui';
-import { Avatar, ErrorModal, NoticeToasts, PingBadge, RoomSettingsForm, errorText, matchLabel, profileFromSave } from './common';
+import { Avatar, ErrorModal, GarageImport, NoticeToasts, PingBadge, RoomSettingsForm, errorText, matchLabel, profileFromSave } from './common';
 import { CARS, getCar, paintedCar } from '../../data/cars';
 import { NET } from '../../net/config';
 import { serviceHost, shareAddress, useRooms } from '../../net/lanService';
@@ -159,8 +159,12 @@ export default function Lobby({ save, update, onExit }: Props) {
 
         <div className="space-y-5">
           <section className="panel space-y-3 p-4 sm:p-5">
-            <h2 className="font-display text-lg uppercase tracking-wider text-white/80">{t('lobby.yourCar')}</h2>
-            <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-thin">
+            <div className="flex items-baseline justify-between gap-2">
+              <h2 className="font-display text-lg uppercase tracking-wider text-white/80">{t('lobby.yourCar')}</h2>
+              <span className="text-xs text-white/50">{t('garage.mine', { n: save.owned.length })}</span>
+            </div>
+            {/* every car the player owns, in a grid that wraps (nothing hidden behind a scroll) */}
+            <div className="grid max-h-[46vh] grid-cols-2 gap-2 overflow-y-auto pr-1 scrollbar-thin sm:grid-cols-3">
               {CARS.filter((c) => save.owned.includes(c.id)).map((c) => {
                 const car = paintedCar(c, save.paints[c.id]);
                 const active = save.selectedCar === c.id;
@@ -168,14 +172,15 @@ export default function Lobby({ save, update, onExit }: Props) {
                   <button
                     key={c.id}
                     onClick={() => update((s) => ({ ...s, selectedCar: c.id }))}
-                    className={`shrink-0 rounded-2xl px-3 py-2 text-left ring-2 transition ${active ? 'bg-white/20 ring-pink-400' : 'bg-white/5 ring-white/10 hover:bg-white/10'}`}
+                    className={`min-w-0 rounded-2xl px-3 py-2 text-left ring-2 transition ${active ? 'bg-white/20 ring-pink-400' : 'bg-white/5 ring-white/10 hover:bg-white/10'}`}
                   >
-                    <span className="mb-1 block h-2 w-14 rounded-full" style={{ background: `linear-gradient(90deg, ${car.color}, ${car.accent})` }} />
-                    <span className="block whitespace-nowrap font-display text-xs">{car.name}</span>
+                    <span className="mb-1 block h-2 w-full rounded-full" style={{ background: `linear-gradient(90deg, ${car.color}, ${car.accent})` }} />
+                    <span className="block truncate font-display text-xs">{car.name}</span>
                   </button>
                 );
               })}
             </div>
+            {!room.kind && me.status !== 'reconnecting' && <GarageImport save={save} compact />}
           </section>
 
           <section className="panel space-y-3 p-4 sm:p-5">

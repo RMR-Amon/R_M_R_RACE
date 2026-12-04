@@ -3,7 +3,7 @@ import { CARS } from '../data/cars';
 import { DEFAULT_LOOK } from '../data/cosmetics';
 import { detectLang, setLang, type Lang } from '../i18n';
 import type { Accessory, Difficulty, DriverLook, Paint, Quality } from '../game/types';
-import { migratePlain, secureGet, secureSet } from './secure';
+import { migratePlain, secureGet, secureSet, sealTransfer, unsealTransfer } from './secure';
 
 export interface SaveData {
   coins: number;
@@ -28,7 +28,11 @@ export interface SaveData {
   storyBest: Record<number, number>;
   /** name shown to other players in LAN multiplayer */
   netName: string;
+  /** phones / tablets: steering with ◀ ▶ buttons or with an on-screen steering wheel */
+  touchControls: TouchControlsMode;
 }
+
+export type TouchControlsMode = 'arrows' | 'wheel';
 
 /** logical save name — stored under a hashed key, obfuscated and signed (see secure.ts) */
 const SAVE_NAME = 'save';
@@ -57,7 +61,94 @@ const DEFAULT: SaveData = {
   storyDone: 0,
   storyBest: {},
   netName: '',
+  touchControls: 'arrows',
 };
+
+// ------------------------------------------------------------------ cars travel between pages
+/*
+ * Every address the game is opened from (the website, the LAN host's page http://<ip>:47800, the
+ * desktop app) keeps its own save. So that a player sees the cars they bought in the LAN lobby, the
+ * garage (cars, paint jobs, driver) is handed over in the address when the website opens a LAN page:
+ * …/#rmr-import=<sealed garage>. Coins are never carried over, so nothing can be duplicated.
+ */
+
+const TRANSFER = 'garage';
+
+interface GarageTransfer {
+  owned: string[];
+  paints: Record<string, Paint>;
+  selectedCar: string;
+  driver: DriverLook;
+  ownedAccessories: Accessory[];
+  netName: string;
+}
+
+/** the sealed garage of this save, for an address hash */
+export function exportGarage(s: SaveData): string {
+  const g: GarageTransfer = {
+    owned: s.owned,
+    paints: s.paints,
+    selectedCar: s.selectedCar,
+    driver: s.driver,
+    ownedAccessories: s.ownedAccessories,
+    netName: s.netName,
+  };
+  return encodeURIComponent(sealTransfer(TRANSFER, g));
+}
+
+/** result of a garage that arrived with the page address (shown once in the multiplayer menu) */
+export let garageImport: { added: number; total: number } | null = null;
+
+const isPaint = (p: unknown): p is Paint =>
+  !!p && typeof p === 'object' && typeof (p as Paint).color === 'string' && typeof (p as Paint).accent === 'string';
+
+/** cars bought elsewhere join this save (never removes anything; coins stay as they are) */
+function mergeGarage(data: SaveData, g: GarageTransfer): SaveData {
+  const valid = new Set(CARS.map((c) => c.id));
+  const owned = [...data.owned];
+  let added = 0;
+  if (Array.isArray(g.owned)) {
+    for (const id of g.owned) {
+      if (typeof id === 'string' && valid.has(id) && !owned.includes(id)) {
+        owned.push(id);
+        added++;
+      }
+    }
+  }
+  const paints = { ...data.paints };
+  if (g.paints && typeof g.paints === 'object') {
+    for (const [id, p] of Object.entries(g.paints)) if (valid.has(id) && isPaint(p)) paints[id] = { color: p.color, accent: p.accent };
+  }
+  const accessories = [...data.ownedAccessories];
+  if (Array.isArray(g.ownedAccessories)) for (const a of g.ownedAccessories) if (typeof a === 'string' && !accessories.includes(a)) accessories.push(a);
+  garageImport = { added, total: owned.length };
+  return {
+    ...data,
+    owned,
+    paints,
+    ownedAccessories: accessories,
+    selectedCar: typeof g.selectedCar === 'string' && owned.includes(g.selectedCar) ? g.selectedCar : data.selectedCar,
+    driver: g.driver && typeof g.driver === 'object' ? { ...data.driver, ...g.driver } : data.driver,
+    netName: data.netName || (typeof g.netName === 'string' ? g.netName.slice(0, 24) : ''),
+  };
+}
+
+/** reads (and removes) a garage handed over in the address hash */
+function takeGarageFromUrl(): GarageTransfer | null {
+  if (typeof location === 'undefined') return null;
+  const m = /(?:^#|&)rmr-import=([^&]+)/.exec(location.hash);
+  if (!m) return null;
+  try {
+    history.replaceState(null, '', location.pathname + location.search);
+  } catch {
+    /* ignore */
+  }
+  try {
+    return unsealTransfer<GarageTransfer>(TRANSFER, decodeURIComponent(m[1]));
+  } catch {
+    return null;
+  }
+}
 
 function load(): SaveData {
   try {
@@ -71,6 +162,7 @@ function load(): SaveData {
     for (const c of CARS) if (c.price === 0 && !data.owned.includes(c.id)) data.owned.push(c.id);
     if (!data.owned.includes(data.selectedCar)) data.selectedCar = DEFAULT.selectedCar;
     if (typeof data.netName !== 'string') data.netName = '';
+    if (data.touchControls !== 'arrows' && data.touchControls !== 'wheel') data.touchControls = 'arrows';
     return data;
   } catch {
     return DEFAULT;
@@ -79,7 +171,9 @@ function load(): SaveData {
 
 export function useSave() {
   const [save, setSave] = useState<SaveData>(() => {
-    const s = load();
+    let s = load();
+    const g = takeGarageFromUrl();
+    if (g) s = mergeGarage(s, g);
     setLang(s.lang);
     return s;
   });

@@ -34,6 +34,9 @@ export class Connection {
   private ws: WebSocket | null = null;
   private offset = 0;
   private samples: { rtt: number; off: number }[] = [];
+  /** LAN: recent round trips; the shown ping is the best of them (a frame being drawn when the pong
+   *  arrives delays it by up to 30 ms on a phone, which is not network latency) */
+  private recent: number[] = [];
   private lastHeard = 0;
   private timer = 0;
   private retryTimer = 0;
@@ -244,7 +247,11 @@ export class Connection {
     const now = performance.now();
     const rtt = now - c;
     if (!(rtt >= 0) || rtt > 10000) return;
-    if (!this.online) this.rtt = Math.round(rtt);
+    if (!this.online) {
+      this.recent.push(rtt);
+      if (this.recent.length > NET.PING_WINDOW) this.recent.shift();
+      this.rtt = Math.round(Math.min(...this.recent));
+    }
     this.samples.push({ rtt, off: s + rtt / 2 - now });
     if (this.samples.length > 12) this.samples.shift();
     let best = this.samples[0];

@@ -28,8 +28,15 @@ let nextPeerId = 1;
 export class Peer {
   readonly id = nextPeerId++;
   lastHeard = performance.now();
-  /** server-measured round trip (WebSocket ping → pong), -1 until measured */
-  rtt = -1;
+  /** server-measured round trips (WebSocket ping → pong), newest last */
+  private rtts: number[] = [];
+  /**
+   * round trip the client measured itself. Its own pings are answered while its Wi-Fi radio is
+   * awake, so phones in power-save mode report their real latency (a ping from the server waits at
+   * the access point until the phone wakes up, which can add 100–300 ms that a race never sees).
+   */
+  private clientRtt = -1;
+  private clientRttAt = 0;
   private pingSentAt = 0;
   private json = new Bucket(NET.RATE_JSON);
   private bin = new Bucket(NET.RATE_BINARY);
@@ -46,9 +53,26 @@ export class Peer {
     ws.on('pong', () => {
       const now = performance.now();
       this.lastHeard = now;
-      if (this.pingSentAt) this.rtt = Math.round(now - this.pingSentAt);
+      if (this.pingSentAt) {
+        this.rtts.push(now - this.pingSentAt);
+        if (this.rtts.length > NET.PING_WINDOW) this.rtts.shift();
+      }
       this.pingSentAt = 0;
     });
+  }
+
+  /** round trip in ms, -1 until measured: the client's own figure while it is fresh, else the best recent server sample */
+  get rtt(): number {
+    if (this.clientRtt >= 0 && performance.now() - this.clientRttAt < 5000) return this.clientRtt;
+    if (!this.rtts.length) return -1;
+    return Math.round(Math.min(...this.rtts));
+  }
+
+  /** the client reports the round trip it measured (sent along with its pings) */
+  reportRtt(v: unknown, now: number) {
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 60000) return;
+    this.clientRtt = Math.round(v);
+    this.clientRttAt = now;
   }
 
   /** returns false (and may drop the connection) when the message exceeds the rate limit */

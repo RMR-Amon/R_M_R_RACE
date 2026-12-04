@@ -431,7 +431,12 @@ async function testRace() {
   void c;
 
   const use = await debug('info', a.roomId);
-  check('resource use of this room is small', !!use && use.written < 150 && use.received < 5000, `${use?.received} incoming messages = ${Math.ceil((use?.received ?? 0) / 20)} billed requests, ${use?.written} rows written, ${secs.toFixed(0)} s of driving, 4 players`);
+  // per second of racing: Quick Play picks a random track, and the longer ones simply take longer
+  check(
+    'resource use of this room is small',
+    !!use && use.written < 1.4 * secs && use.received < 45 * secs,
+    `${use?.received} incoming messages (${((use?.received ?? 0) / secs).toFixed(1)}/s) = ${Math.ceil((use?.received ?? 0) / 20)} billed requests, ${use?.written} rows written, ${secs.toFixed(0)} s of driving, 4 players`,
+  );
 
   // rematch in the same room, one player does not come back from the results
   check('the room returns to the lobby', await until(() => a.room?.status === 'lobby', 3000));
@@ -583,11 +588,19 @@ async function testReconnect() {
   // continue from the server's position, as the browser does after a correction
   for (let i = 0; i < 3; i++) lanes[i].d = (bots[i].last('load')!.match.resume!.progress + track.length) % track.length;
   last = performance.now();
+  const corr0 = bots.map((b) => b.msgs.filter((m) => m.t === 'correct').length);
   await go(1500);
   const p1 = progress(h.id);
-  // standings are sent per checkpoint (an eighth of a lap)
-  await go(9000);
-  check('the race goes on after the restart', progress(h.id) > p1 + 200, `${p1.toFixed(0)} → ${progress(h.id).toFixed(0)}`);
+  // standings only come when somebody passes a checkpoint (an eighth of a lap, ~260 m here), so a fixed
+  // window can end just before the next one: drive until it shows the progress (40 m/s: ~9 s normally)
+  const t1 = performance.now();
+  while (progress(h.id) <= p1 + 200 && performance.now() - t1 < 16000) await go(1000);
+  const corrAfter = bots.map((b, i) => b.msgs.filter((m) => m.t === 'correct').length - corr0[i]);
+  check(
+    'the race goes on after the restart',
+    progress(h.id) > p1 + 200,
+    `${p1.toFixed(0)} → ${progress(h.id).toFixed(0)} m in ${((performance.now() - t1) / 1000).toFixed(1)} s, corrections ${corrAfter.join('/')}`,
+  );
 
   // one player stays away for good
   x.ws.terminate();
@@ -656,7 +669,8 @@ async function testParallel() {
     rooms.push([h, ...others]);
   }
   check('8 players in one lobby', await until(() => rooms[0][0].room?.players.length === 8, 3000));
-  check('9th player is refused', (await new Bot('Ninth').join(rooms[0][0].room!.code!)) === 'roomFull');
+  const ninth = await new Bot('Ninth').join(rooms[0][0].room!.code!);
+  check('9th player is refused', ninth === 'roomFull', ninth);
   check('rooms are separate objects', new Set(rooms.map((r) => r[0].roomId)).size === 3);
   const matches = await Promise.all(
     rooms.map(async (r) => {

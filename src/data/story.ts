@@ -21,8 +21,8 @@ export interface Boss {
   look: DriverLook;
 }
 
-const CHAPTER_MAPS = ['city', 'desert', 'ocean', 'pixel', 'candy', 'city', 'desert', 'ocean', 'pixel'];
-const ALL_MAPS = ['city', 'desert', 'ocean', 'pixel', 'candy'];
+const CHAPTER_MAPS = ['city', 'desert', 'ocean', 'pixel', 'candy', 'frost', 'ruins', 'lava', 'docks'];
+const ALL_MAPS = ['city', 'frost', 'desert', 'ruins', 'ocean', 'lava', 'pixel', 'docks', 'candy', 'harvest', 'aurora', 'vines', 'ash', 'bay', 'maple'];
 
 export const BOSSES: Boss[] = [
   { carId: 'viper', look: { skin: '#f1c27d', suit: '#facc15', suitAccent: '#111827', helmet: '#facc15', visor: '#111827', hair: '#dc2626', accessories: ['shades'] } },

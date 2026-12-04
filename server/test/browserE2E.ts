@@ -161,7 +161,7 @@ async function main() {
     const times = await Promise.all([A, B, C].map((p) => p.eval<number>('window.__game.raceTime')));
     check('shared countdown and race clock on all three', Math.max(...times) - Math.min(...times) < 0.4, times.map((x) => x.toFixed(2)).join(' / '));
     check('every browser shows 3 cars, 2 of them remote', (await Promise.all([A, B, C].map((p) => p.racers()))).every((r) => r.length === 3 && r.filter((x) => x.remote).length === 2));
-    await B.key('keyDown', 'ArrowUp');
+    await B.key('keyDown', 'KeyW');
     await sleep(3500);
     const [ra, rb, rc] = await Promise.all([A.racers(), B.racers(), C.racers()]);
     const me = rb.find((r) => !r.remote)!;
@@ -204,7 +204,7 @@ async function main() {
     check('page reload rejoins the running race at the same place', cleo.status === 'online' && Math.abs(cx - carX) < 12, `${Math.abs(cx - carX).toFixed(1)} m`);
 
     console.log('\n[6] Finish and results');
-    await B.key('keyUp', 'ArrowUp');
+    await B.key('keyUp', 'KeyW');
     for (const p of [A, B, C]) await p.eval('window.__game.autopilot = true');
     for (const p of [A, B, C]) await p.waitText('Back to lobby', 200000);
     await A.shot('04-results.png');

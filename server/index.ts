@@ -34,7 +34,7 @@ import { RoomManager } from './roomManager';
 import { serveStatic } from './static';
 
 const MAX_CONNECTIONS = 96;
-const MAX_PER_IP = 12;
+const MAX_PER_IP = 20;
 const MAX_ROOMS_PER_IP = 3;
 
 export interface ServerOptions {
@@ -151,6 +151,7 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
       if (!isObj(msg) || typeof msg.t !== 'string') return;
       if (msg.t === 'ping') {
         if (typeof msg.c === 'number' && Number.isFinite(msg.c)) peer.send({ t: 'pong', c: msg.c, s: now });
+        peer.reportRtt(msg.rtt, now);
         return;
       }
       if (peer.role === 'agent') return onAgent(peer, msg.t);
@@ -274,7 +275,7 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
     const now = performance.now();
     manager.tick(now);
     discovery.tick(now);
-    if (now - lastHeartbeat >= 2000) {
+    if (now - lastHeartbeat >= 1000) {
       lastHeartbeat = now;
       for (const p of peers) p.heartbeat(now);
     }

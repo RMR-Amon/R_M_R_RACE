@@ -51,10 +51,61 @@ export interface Barrier {
 export interface Projection {
   index: number;
   d: number;
+  /** lateral offset: from the main road's centre line, or from the shortcut's when `sc` >= 0 */
   lat: number;
+  /** index of the shortcut the point is on (outside the main road), -1 = main road */
+  sc: number;
+  /** distance along that shortcut (0 on the main road) */
+  s: number;
+}
+
+/** a small launch ramp on part of the road width */
+export interface Kicker {
+  d: number;
+  len: number;
+  lat: number;
+  width: number;
+  height: number;
+}
+
+export interface ShortcutPoint {
+  x: number;
+  z: number;
+  tx: number;
+  tz: number;
+  nx: number;
+  nz: number;
+  /** distance along the shortcut */
+  s: number;
+}
+
+/**
+ * A short side road across the inside of a long bend. It leaves the main road at `sOut` (main-road
+ * distance `dOut`) and rejoins it at `sIn` (`dIn`); its entrance is closed by a thin wall (`gate`)
+ * that breaks on contact and costs the car 10 km/h.
+ */
+export interface Shortcut {
+  pts: ShortcutPoint[];
+  length: number;
+  halfWidth: number;
+  side: 1 | -1;
+  sOut: number;
+  sIn: number;
+  dOut: number;
+  dIn: number;
+  /** main-road metres the shortcut skips */
+  saves: number;
+  gate: { x: number; z: number; tx: number; tz: number; width: number; s: number; brokenT: number };
 }
 
 export const STEP = 2;
+/** painted curb strip along both road edges */
+export const CURB_W = 1.8;
+/** shortcut road: half width and curb */
+export const SC_HALF = 6.5;
+export const SC_CURB = 1.2;
+/** widest apex curb (extra drivable width on the inside of a tight corner) */
+const APEX_MAX = 4.6;
 const TRACK_SCALE = 0.82;
 const SMOOTH_ITER = 500;
 
@@ -71,6 +122,11 @@ export class Track {
   boosts: BoostPad[] = [];
   itemRows: number[] = [];
   barriers: Barrier[] = [];
+  kickers: Kicker[] = [];
+  shortcuts: Shortcut[] = [];
+  /** extra drivable width per sample on the left (lat < 0) and right (lat > 0) edge: apex curbs */
+  extraL: Float32Array = new Float32Array(0);
+  extraR: Float32Array = new Float32Array(0);
   private grid = new Map<string, number[]>();
   private readonly cell = 24;
 
@@ -169,7 +225,7 @@ export class Track {
       else this.grid.set(k, [i]);
     });
 
-    this.placeFeatures(map.seed);
+    this.placeFeatures(map.seed, map.shortcuts ?? []);
   }
 
   private key(cx: number, cz: number) {
@@ -206,7 +262,90 @@ export class Track {
     return { x: x + nx * lat, z: z + nz * lat, heading: Math.atan2(a.tx + (b.tx - a.tx) * t, a.tz + (b.tz - a.tz) * t) };
   }
 
+  /**
+   * Track position of a world point: distance along the race and lateral offset. A point on a
+   * shortcut (outside the main road) gets the shortcut's own lateral offset and `sc` >= 0, and a
+   * distance that runs smoothly from where the shortcut leaves the road to where it rejoins it.
+   */
   project(x: number, z: number, hint = -1): Projection {
+    const main = this.projectMain(x, z, hint);
+    if (this.shortcuts.length && Math.abs(main.lat) > this.halfWidth + CURB_W - 1.25 + this.extraAt(main.index, main.lat)) {
+      const sp = this.onShortcut(x, z);
+      if (sp) return sp;
+    }
+    return main;
+  }
+
+  /** extra (apex curb) width at a sample on the side of `lat` */
+  extraAt(index: number, lat: number) {
+    const a = lat < 0 ? this.extraL : this.extraR;
+    return a.length ? a[index] : 0;
+  }
+
+  /** the point on a shortcut, or null when it is not inside any shortcut corridor */
+  onShortcut(x: number, z: number, margin = 2): Projection | null {
+    let best: Projection | null = null;
+    let bestLat = Infinity;
+    for (let k = 0; k < this.shortcuts.length; k++) {
+      const sc = this.shortcuts[k];
+      let bi = -1;
+      let bd = Infinity;
+      for (let i = 0; i < sc.pts.length; i++) {
+        const p = sc.pts[i];
+        const dd = (p.x - x) ** 2 + (p.z - z) ** 2;
+        if (dd < bd) {
+          bd = dd;
+          bi = i;
+        }
+      }
+      if (bd > (sc.halfWidth + SC_CURB + margin + STEP) ** 2) continue;
+      const p = sc.pts[bi];
+      const dx = x - p.x;
+      const dz = z - p.z;
+      const lat = dx * p.nx + dz * p.nz;
+      const s = p.s + dx * p.tx + dz * p.tz;
+      if (s < 0 || s > sc.length || Math.abs(lat) > sc.halfWidth + SC_CURB + margin) continue;
+      if (Math.abs(lat) >= bestLat) continue;
+      bestLat = Math.abs(lat);
+      const d = this.scToD(sc, s);
+      best = { index: Math.round(d / STEP) % this.samples.length, d, lat, sc: k, s };
+    }
+    return best;
+  }
+
+  /** race distance of a point `s` metres along a shortcut */
+  scToD(sc: Shortcut, s: number) {
+    if (s <= sc.sOut) return this.wrapD(sc.dOut - (sc.sOut - s));
+    if (s >= sc.sIn) return this.wrapD(sc.dIn + (s - sc.sIn));
+    const k = (s - sc.sOut) / (sc.sIn - sc.sOut || 1);
+    return this.wrapD(sc.dOut + this.ahead(sc.dOut, sc.dIn) * k);
+  }
+
+  /** the shortcut point nearest to distance `s` along it */
+  scPoint(sc: Shortcut, s: number): ShortcutPoint {
+    const i = Math.max(0, Math.min(sc.pts.length - 1, Math.round(s / STEP)));
+    return sc.pts[i];
+  }
+
+  /** driving direction (heading) at a projected position: the shortcut's own on a shortcut */
+  roadHeading(pr: Pick<Projection, 'index' | 'sc' | 's'>) {
+    if (pr.sc >= 0) {
+      const p = this.scPoint(this.shortcuts[pr.sc], pr.s);
+      return Math.atan2(p.tx, p.tz);
+    }
+    const s = this.samples[pr.index];
+    return Math.atan2(s.tx, s.tz);
+  }
+
+  /** inverse of scToD inside the shortcut (approximate outside it) */
+  dToSc(sc: Shortcut, d: number) {
+    const span = this.ahead(sc.dOut, sc.dIn) || 1;
+    const k = this.ahead(sc.dOut, d) / span;
+    return sc.sOut + Math.min(1, k) * (sc.sIn - sc.sOut);
+  }
+
+  /** like project(), but always onto the main road */
+  projectMain(x: number, z: number, hint = -1): Projection {
     const n = this.samples.length;
     let best = -1;
     let bestD = Infinity;
@@ -238,6 +377,8 @@ export class Track {
       index: best,
       d: this.wrapD(s.d + dx * s.tx + dz * s.tz),
       lat: dx * s.nx + dz * s.nz,
+      sc: -1,
+      s: 0,
     };
   }
 
@@ -258,14 +399,30 @@ export class Track {
       const r = Math.hypot(x, z);
       return Math.min(maxR, this.halfWidth + r * (1 - 1 / k));
     }
-    return this.ringDist(x, z, maxR);
+    const near = this.ringNearest(x, z, maxR);
+    let best = near.dist;
+    // a widened (apex curb) edge counts as road
+    if (near.index >= 0 && this.extraL.length) {
+      const sm = this.samples[near.index];
+      const lat = (x - sm.x) * sm.nx + (z - sm.z) * sm.nz;
+      best = Math.max(0, best - this.extraAt(near.index, lat));
+    }
+    // shortcut roads count as road too (measured as if they were as wide as the main road)
+    for (const sc of this.shortcuts) {
+      for (const p of sc.pts) {
+        const dd = Math.hypot(p.x - x, p.z - z) - (sc.halfWidth - this.halfWidth);
+        if (dd < best) best = Math.max(0, dd);
+      }
+    }
+    return Math.min(best, maxR);
   }
 
-  private ringDist(x: number, z: number, maxR: number): number {
+  private ringNearest(x: number, z: number, maxR: number): { dist: number; index: number } {
     const cx = Math.floor(x / this.cell);
     const cz = Math.floor(z / this.cell);
     const r = Math.ceil(maxR / this.cell);
     let best = maxR * maxR;
+    let index = -1;
     for (let i = -r; i <= r; i++) {
       for (let k = -r; k <= r; k++) {
         const arr = this.grid.get(this.key(cx + i, cz + k));
@@ -273,11 +430,14 @@ export class Track {
         for (const idx of arr) {
           const s = this.samples[idx];
           const dd = (s.x - x) ** 2 + (s.z - z) ** 2;
-          if (dd < best) best = dd;
+          if (dd < best) {
+            best = dd;
+            index = idx;
+          }
         }
       }
     }
-    return Math.sqrt(best);
+    return { dist: Math.sqrt(best), index };
   }
 
   inGap(d: number) {
@@ -297,10 +457,22 @@ export class Track {
     return 0;
   }
 
-  /** ground height for physics (pit inside the gap) */
-  groundAt(d: number) {
+  /** ground height for physics (pit inside the gap); with `lat` the small launch ramps count too */
+  groundAt(d: number, lat?: number) {
     if (this.inGap(d)) return -80;
-    return this.heightAt(d);
+    const h = this.heightAt(d);
+    return lat === undefined ? h : Math.max(h, this.kickerAt(d, lat));
+  }
+
+  /** height of a launch ramp under a point (0 = none) */
+  kickerAt(d: number, lat: number) {
+    for (const k of this.kickers) {
+      const t = this.ahead(k.d, d);
+      if (t > k.len || Math.abs(lat - k.lat) > k.width / 2) continue;
+      const u = t / k.len;
+      return k.height * (u * 0.5 + u * u * 0.5);
+    }
+    return 0;
   }
 
   /** World-space rectangle of the chasm, used to cut the ground and keep decor out */
@@ -331,7 +503,7 @@ export class Track {
     return Math.abs(a) < c.halfLen + margin && Math.abs(b) < c.halfWide + margin;
   }
 
-  private placeFeatures(seed: number) {
+  private placeFeatures(seed: number, shortcutHints: [number, number][]) {
     const rng = makeRng(seed);
     if (this.oval) {
       this.placeArenaFeatures(rng);
@@ -370,6 +542,30 @@ export class Track {
       occupy(rampStart - 45, rampStart + rampLen + gapLen + 35);
       // boost pad right before the ramp to help clear the cliff
       this.boosts.push({ d: rampStart - 34, lat: 0, len: 14, width: hw * 1.1 });
+    }
+
+    if (!this.arena) {
+      // ---- shortcuts (their entry / exit zones stay clear of everything else)
+      for (const [d0, d1] of shortcutHints) {
+        if (!free(d0 - 30, d0 + 20) || !free(d1 - 20, d1 + 30)) continue;
+        const sc = this.buildShortcut(d0, d1);
+        if (!sc) continue;
+        this.shortcuts.push(sc);
+        occupy(sc.dOut - 45, sc.dOut + 25);
+        occupy(sc.dIn - 25, sc.dIn + 40);
+      }
+
+      // ---- launch ramps on straights: a fun jump with a little boost on landing
+      const want = 3;
+      for (let d = 160 + rng.range(0, 120); d < L - 160 && this.kickers.length < want; d += rng.range(260, 420)) {
+        // straight from the ramp to well past the landing
+        let straight = true;
+        for (let k = -10; k <= 70; k += STEP * 2) if (Math.abs(this.sampleAt(d + k).curv) > 0.006) straight = false;
+        if (!straight || !free(d - 20, d + 60)) continue;
+        const side = this.kickers.length % 2 ? 1 : -1;
+        this.kickers.push({ d, len: 9, lat: side * hw * 0.42, width: hw * 0.78, height: 1.7 });
+        occupy(d - 25, d + 70);
+      }
     }
 
     // ---- item box rows
@@ -419,6 +615,242 @@ export class Track {
       occupy(d - 30, d + 30);
     }
     this.boosts.sort((a, b) => a.d - b.d);
+    if (!this.arena) this.placeApexCurbs();
+  }
+
+  /**
+   * Wide curbs on the inside of tight corners: the wall there moves out by up to APEX_MAX metres,
+   * so a brave driver can cut the corner over the rumble strip (it shakes and costs a little speed).
+   */
+  private placeApexCurbs() {
+    const n = this.samples.length;
+    const raw = new Float32Array(n);
+    const side = new Int8Array(n);
+    for (let i = 0; i < n; i++) {
+      const a = this.samples[(i - 4 + n) % n];
+      const b = this.samples[(i + 4) % n];
+      const s = this.samples[i];
+      // the tangent turns towards the inside of the corner
+      const turn = (b.tx - a.tx) * s.nx + (b.tz - a.tz) * s.nz;
+      side[i] = turn > 0 ? 1 : -1;
+      raw[i] = Math.max(0, Math.min(1, (Math.abs(s.curv) - 0.0085) / 0.011)) * APEX_MAX;
+    }
+    const blocked = (d: number) => {
+      if (d < 50 || d > this.length - 70) return true;
+      const g = this.gap;
+      if (g && d > g.rampStart - 30 && d < g.gapEnd + 30) return true;
+      for (const sc of this.shortcuts) {
+        if (this.ahead(sc.dOut - 45, d) < 75 || this.ahead(sc.dIn - 35, d) < 75) return true;
+      }
+      return false;
+    };
+    // smooth along the road: a curb grows and shrinks gently over ~30 m
+    this.extraL = new Float32Array(n);
+    this.extraR = new Float32Array(n);
+    const W = 12;
+    for (let i = 0; i < n; i++) {
+      if (blocked(this.samples[i].d)) continue;
+      let sumL = 0;
+      let sumR = 0;
+      for (let k = -W; k <= W; k++) {
+        const j = (i + k + n) % n;
+        const w = 1 - Math.abs(k) / (W + 1);
+        if (side[j] > 0) sumR += raw[j] * w;
+        else sumL += raw[j] * w;
+      }
+      const norm = W + 1;
+      this.extraL[i] = Math.min(APEX_MAX, sumL / norm);
+      this.extraR[i] = Math.min(APEX_MAX, sumR / norm);
+      if (this.extraL[i] < 0.35) this.extraL[i] = 0;
+      if (this.extraR[i] < 0.35) this.extraR[i] = 0;
+    }
+  }
+
+  /** nearest main-road sample to a point (any part of the track) */
+  private nearestSample(x: number, z: number): number {
+    const cx = Math.floor(x / this.cell);
+    const cz = Math.floor(z / this.cell);
+    let best = -1;
+    let bd = Infinity;
+    for (let r = 1; r <= 6 && best < 0; r += 2) {
+      for (let i = -r; i <= r; i++) {
+        for (let k = -r; k <= r; k++) {
+          const arr = this.grid.get(this.key(cx + i, cz + k));
+          if (!arr) continue;
+          for (const idx of arr) {
+            const s = this.samples[idx];
+            const dd = (s.x - x) ** 2 + (s.z - z) ** 2;
+            if (dd < bd) {
+              bd = dd;
+              best = idx;
+            }
+          }
+        }
+      }
+    }
+    if (best < 0) {
+      for (let i = 0; i < this.samples.length; i++) {
+        const s = this.samples[i];
+        const dd = (s.x - x) ** 2 + (s.z - z) ** 2;
+        if (dd < bd) {
+          bd = dd;
+          best = i;
+        }
+      }
+    }
+    return best;
+  }
+
+  /**
+   * A smooth side road from main-road distance d0 to d1 across the inside of the bend between them,
+   * or null when it would not be a good one (too tight, not shorter, or too close to another part
+   * of the track).
+   */
+  buildShortcut(d0: number, d1: number): Shortcut | null {
+    const hw = this.halfWidth;
+    const a = this.sampleAt(d0);
+    const b = this.sampleAt(d1);
+    const h0 = Math.atan2(a.tx, a.tz);
+    const h1 = Math.atan2(b.tx, b.tz);
+    let turn = h1 - h0;
+    while (turn > Math.PI) turn -= Math.PI * 2;
+    while (turn < -Math.PI) turn += Math.PI * 2;
+    if (Math.abs(turn) < 0.8 || Math.abs(turn) > 2.9) return null;
+    // the bend turns towards -normal when the heading angle grows
+    const side: 1 | -1 = turn > 0 ? -1 : 1;
+    const A = this.pointAt(d0, side * hw * 0.3);
+    const B = this.pointAt(d1, side * hw * 0.3);
+    const chord = Math.hypot(B.x - A.x, B.z - A.z);
+    const span = this.ahead(d0, d1);
+    if (chord > span * 0.8 || chord < 50) return null;
+    const k = chord * 0.36;
+    const P0 = [A.x, A.z];
+    const P1 = [A.x + a.tx * k, A.z + a.tz * k];
+    const P2 = [B.x - b.tx * k, B.z - b.tz * k];
+    const P3 = [B.x, B.z];
+    // dense Bézier, then resampled every STEP metres
+    const dense: [number, number][] = [];
+    const N = 240;
+    for (let i = 0; i <= N; i++) {
+      const t = i / N;
+      const u = 1 - t;
+      dense.push([
+        u * u * u * P0[0] + 3 * u * u * t * P1[0] + 3 * u * t * t * P2[0] + t * t * t * P3[0],
+        u * u * u * P0[1] + 3 * u * u * t * P1[1] + 3 * u * t * t * P2[1] + t * t * t * P3[1],
+      ]);
+    }
+    const cum = [0];
+    for (let i = 1; i < dense.length; i++) cum.push(cum[i - 1] + Math.hypot(dense[i][0] - dense[i - 1][0], dense[i][1] - dense[i - 1][1]));
+    const length = cum[cum.length - 1];
+    if (length > span * 0.82 || span - length < 35) return null;
+    const pts: ShortcutPoint[] = [];
+    let j = 0;
+    for (let s = 0; s <= length + 1e-6; s += STEP) {
+      while (j < cum.length - 2 && cum[j + 1] < s) j++;
+      const t = (s - cum[j]) / (cum[j + 1] - cum[j] || 1);
+      const x = dense[j][0] + (dense[j + 1][0] - dense[j][0]) * t;
+      const z = dense[j][1] + (dense[j + 1][1] - dense[j][1]) * t;
+      pts.push({ x, z, tx: 0, tz: 0, nx: 0, nz: 0, s });
+    }
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[Math.max(0, i - 1)];
+      const q = pts[Math.min(pts.length - 1, i + 1)];
+      let tx = q.x - p.x;
+      let tz = q.z - p.z;
+      const l = Math.hypot(tx, tz) || 1;
+      tx /= l;
+      tz /= l;
+      pts[i].tx = tx;
+      pts[i].tz = tz;
+      pts[i].nx = -tz;
+      pts[i].nz = tx;
+    }
+    // no hairpins on the side road itself
+    for (let i = 3; i < pts.length - 3; i++) {
+      const p = pts[i - 3];
+      const q = pts[i + 3];
+      let da = Math.atan2(q.tx, q.tz) - Math.atan2(p.tx, p.tz);
+      while (da > Math.PI) da -= Math.PI * 2;
+      while (da < -Math.PI) da += Math.PI * 2;
+      if (Math.abs(da) / (6 * STEP) > 1 / 32) return null;
+    }
+    // where it leaves and rejoins the main road; in between it must keep clear of every part of the track
+    const band = hw + CURB_W + 0.5;
+    const clear = hw + CURB_W + SC_HALF + SC_CURB + 4;
+    let sOut = -1;
+    let sIn = -1;
+    let dOut = 0;
+    let dIn = 0;
+    for (const p of pts) {
+      const i = this.nearestSample(p.x, p.z);
+      const sm = this.samples[i];
+      const lat = (p.x - sm.x) * sm.nx + (p.z - sm.z) * sm.nz;
+      const dist = Math.hypot(p.x - sm.x, p.z - sm.z);
+      const inBand = Math.abs(lat) < band && dist < band + 2;
+      if (!inBand) {
+        if (sOut < 0) {
+          sOut = p.s;
+          dOut = this.wrapD(sm.d + (p.x - sm.x) * sm.tx + (p.z - sm.z) * sm.tz);
+        }
+        sIn = p.s;
+        dIn = this.wrapD(sm.d + (p.x - sm.x) * sm.tx + (p.z - sm.z) * sm.tz);
+      } else if (sOut >= 0 && p.s < length - 40) {
+        // came back onto the road in the middle: not a clean shortcut
+        return null;
+      }
+    }
+    if (sOut < 0 || sIn - sOut < 30) return null;
+    for (const p of pts) {
+      if (p.s < sOut + 26 || p.s > sIn - 26) continue;
+      const i = this.nearestSample(p.x, p.z);
+      const sm = this.samples[i];
+      if (Math.hypot(p.x - sm.x, p.z - sm.z) < clear) return null;
+    }
+    // the merge zones must touch the road near d0 / d1, not some other part of the track
+    if (this.ahead(d0 - 30, dOut) > 120 || this.ahead(dIn, d1 + 30) > 120) return null;
+    // the thin wall closes the entrance right behind the main road's wall line
+    const g = this.scPointAt(pts, sOut + 3);
+    const sc: Shortcut = {
+      pts,
+      length,
+      halfWidth: SC_HALF,
+      side,
+      sOut,
+      sIn,
+      dOut,
+      dIn,
+      saves: span - length,
+      gate: { x: g.x, z: g.z, tx: g.tx, tz: g.tz, width: (SC_HALF + SC_CURB) * 2, s: sOut + 3, brokenT: 0 },
+    };
+    return sc;
+  }
+
+  private scPointAt(pts: ShortcutPoint[], s: number) {
+    return pts[Math.max(0, Math.min(pts.length - 1, Math.round(s / STEP)))];
+  }
+
+  /** searches the bends for good shortcuts (offline tool: the results are stored in the map data) */
+  findShortcuts(max = 2): [number, number][] {
+    const L = this.length;
+    const found: [number, number, number][] = [];
+    for (let d0 = 140; d0 < L - 220; d0 += 10) {
+      for (let span = 150; span <= 460; span += 10) {
+        const d1 = d0 + span;
+        if (d1 > L - 90) break;
+        const sc = this.buildShortcut(d0, d1);
+        if (sc) found.push([d0, d1, sc.saves]);
+      }
+    }
+    found.sort((p, q) => q[2] - p[2]);
+    const out: [number, number][] = [];
+    for (const [d0, d1] of found) {
+      if (out.length >= max) break;
+      if (out.some(([a, b]) => !(d1 + 80 < a || d0 - 80 > b))) continue;
+      const g = this.gap;
+      if (g && !(d1 + 60 < g.rampStart || d0 - 40 > g.gapEnd)) continue;
+      out.push([d0, d1]);
+    }
+    return out.sort((p, q) => p[0] - q[0]);
   }
 
   /** Oval arena: boxes, pads and barricades scattered over the whole floor */

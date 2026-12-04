@@ -100,6 +100,7 @@ export function roadTexture(theme: ThemeId) {
     // dashed lane lines
     ctx.fillStyle = st.roadLine;
     for (const u of [1 / 3, 2 / 3]) ctx.fillRect(w * u - 3, 0, 6, h * 0.5);
+    if (theme === 'snow') noise(ctx, w, h, 2500, 0.22, 17, true);
     if (theme === 'ocean') {
       ctx.globalAlpha = 0.25;
       ctx.fillStyle = '#67e8f9';
@@ -167,6 +168,59 @@ export function groundTexture(theme: ThemeId) {
     if (theme === 'city') {
       noise(ctx, w, h, 3000, 0.15, 21);
     }
+    if (theme === 'snow') {
+      // glittering snow with soft blue drifts
+      ctx.strokeStyle = 'rgba(120,150,185,0.18)';
+      ctx.lineWidth = 3;
+      for (let y = 8; y < h; y += 22) {
+        ctx.beginPath();
+        for (let x = 0; x <= w; x += 8) ctx.lineTo(x, y + Math.sin((x / w) * Math.PI * 2 + y * 0.3) * 6);
+        ctx.stroke();
+      }
+      noise(ctx, w, h, 2500, 0.6, 31, true);
+    }
+    if (theme === 'jungle' || theme === 'autumn') {
+      // fallen leaves
+      const cols = theme === 'jungle' ? ['#2f5a22', '#5a7a2a', '#6b5a2a', '#3a6a2a'] : ['#d9622b', '#e0a030', '#b83a2a', '#c98a2a', '#8a5a2a'];
+      for (let i = 0; i < 260; i++) {
+        ctx.fillStyle = rng.pick(cols);
+        ctx.globalAlpha = rng.range(0.5, 0.95);
+        ctx.save();
+        ctx.translate(rng.range(0, w), rng.range(0, h));
+        ctx.rotate(rng.range(0, Math.PI));
+        ctx.beginPath();
+        ctx.ellipse(0, 0, rng.range(2.5, 5), rng.range(1.2, 2.4), 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.globalAlpha = 1;
+    }
+    if (theme === 'volcano') {
+      // cooled lava: dark cracks with an ember glow
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 26; i++) {
+        ctx.strokeStyle = rng.chance(0.3) ? 'rgba(220,90,30,0.35)' : 'rgba(0,0,0,0.35)';
+        ctx.beginPath();
+        let x = rng.range(0, w);
+        let y = rng.range(0, h);
+        ctx.moveTo(x, y);
+        for (let k = 0; k < 6; k++) {
+          x += rng.range(-18, 18);
+          y += rng.range(-18, 18);
+          ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+    }
+    if (theme === 'harbor') {
+      // concrete slabs
+      noise(ctx, w, h, 3000, 0.18, 23);
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
+      for (let k = 0; k <= w; k += 64) {
+        ctx.fillRect(k, 0, 2, h);
+        ctx.fillRect(0, k, w, 2);
+      }
+    }
   }, { pixel });
 }
 
@@ -186,7 +240,7 @@ export function wallTexture(theme: ThemeId) {
       }
       return;
     }
-    if (theme === 'city' || theme === 'candy') {
+    if (theme === 'city' || theme === 'candy' || theme === 'harbor') {
       ctx.fillStyle = st.wallB;
       for (let x = -h; x < w; x += 32) {
         ctx.beginPath();
@@ -196,7 +250,7 @@ export function wallTexture(theme: ThemeId) {
         ctx.lineTo(x + h, 0);
         ctx.fill();
       }
-    } else if (theme === 'desert') {
+    } else if (theme === 'desert' || theme === 'jungle' || theme === 'autumn') {
       ctx.fillStyle = st.wallB;
       for (let x = 0; x < w; x += 16) ctx.fillRect(x, 0, 3, h);
       ctx.fillStyle = 'rgba(0,0,0,0.25)';

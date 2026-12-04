@@ -180,8 +180,10 @@ export interface ItemEvent {
   z: number;
   heading: number;
   speed: number;
-  /** id of the targeted player for missiles, -1 = none */
+  /** id of the targeted player for missiles (and ice fired backwards), -1 = none */
   target: number;
+  /** 1 = fired forward, -1 = fired backward (at the nearest rival behind) */
+  dir: 1 | -1;
 }
 
 // ============================================================================ control messages
@@ -479,7 +481,7 @@ export function decodeSnapshot(v: DataView, scratch: CarState, each: (id: number
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
 const ACCESSORIES: readonly Accessory[] = ['glasses', 'shades', 'cap', 'crown', 'headphones', 'scarf', 'chain', 'mohawk', 'cape'];
-const THEMES: readonly ThemeId[] = ['city', 'desert', 'ocean', 'pixel', 'candy'];
+const THEMES: readonly ThemeId[] = ['city', 'desert', 'ocean', 'pixel', 'candy', 'snow', 'jungle', 'volcano', 'harbor', 'autumn'];
 
 export const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 export const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -555,6 +557,7 @@ export function cleanItemEvent(v: unknown): ItemEvent | null {
     heading: v.heading as number,
     speed: v.speed as number,
     target: v.target,
+    dir: v.dir === -1 ? -1 : 1,
   };
 }
 

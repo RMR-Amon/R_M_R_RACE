@@ -7,6 +7,9 @@ import type { SaveData } from '../store/save';
 import type { Difficulty, RaceConfig, ThemeId } from '../game/types';
 
 /** what the player chooses here; App adds car paint, driver and settings */
+/** bots to race against (the grid holds 15 cars) */
+const OPPONENTS = [1, 3, 5, 7, 9, 11, 14];
+
 export type RaceSetup = Pick<RaceConfig, 'mapId' | 'theme' | 'mode' | 'difficulty' | 'opponents' | 'items'>;
 
 interface Props {
@@ -139,7 +142,7 @@ export default function Setup({ save, onBack, onGarage, onDifficulty, onStart }:
               </section>
               <section>
                 <h2 className="mb-3 font-display text-lg uppercase tracking-wider text-white/80">{t('setup.opponents')}</h2>
-                <Choice value={opponents} onPick={setOpponents} options={[1, 3, 5, 7].map((n) => ({ id: n, label: n }))} />
+                <Choice value={opponents} onPick={setOpponents} options={OPPONENTS.map((n) => ({ id: n, label: n }))} />
               </section>
               <section>
                 <h2 className="mb-3 font-display text-lg uppercase tracking-wider text-white/80">{t('setup.items')}</h2>
@@ -208,7 +211,7 @@ export default function Setup({ save, onBack, onGarage, onDifficulty, onStart }:
               </section>
               <section>
                 <h2 className="mb-3 font-display text-lg uppercase tracking-wider text-white/80">{t('setup.opponents')}</h2>
-                <Choice value={opponents} onPick={setOpponents} options={[1, 3, 5, 7].map((n) => ({ id: n, label: n }))} />
+                <Choice value={opponents} onPick={setOpponents} options={OPPONENTS.map((n) => ({ id: n, label: n }))} />
               </section>
             </div>
           </>

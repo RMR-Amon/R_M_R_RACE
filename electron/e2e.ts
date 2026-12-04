@@ -154,7 +154,7 @@ export async function runE2E(origin: string): Promise<number> {
     const ra = (await racers(A))!;
     check('each game has both cars, the other one network-driven', ra.length === 2 && ra.filter((r) => r.remote).length === 1);
 
-    await B.key('keydown', 'ArrowUp');
+    await B.key('keydown', 'KeyW');
     await sleep(4000);
     await A.shot('04-race-host-view.png');
     await B.shot('05-race-guest-view.png');
@@ -174,7 +174,7 @@ export async function runE2E(origin: string): Promise<number> {
     check('car states / snapshots flow at the network tick rate', net.rxHz >= 15 && tx.txHz >= 17, `B sends ${tx.txHz}/s at ${tx.fps} fps, A receives ${net.rxHz} snapshots/s`);
 
     // ---- finish (the AI drives both cars for the rest of the lap)
-    await B.key('keyup', 'ArrowUp');
+    await B.key('keyup', 'KeyW');
     await A.eval('window.__game.autopilot = true');
     await B.eval('window.__game.autopilot = true');
     log('autopilot is driving both cars to the finish…');

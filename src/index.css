@@ -87,16 +87,28 @@ body {
 }
 
 /* ---------- race HUD sizing: scales with the short side of the screen, works in both orientations */
-.tc-lg { width: clamp(56px, 15vmin, 82px); height: clamp(56px, 15vmin, 82px); }
-.tc-md { width: clamp(46px, 12.5vmin, 66px); height: clamp(46px, 12.5vmin, 66px); }
-.tc-sm { width: clamp(38px, 10vmin, 54px); height: clamp(38px, 10vmin, 54px); }
+:root {
+  /* touch controls: big enough to hit without looking */
+  --tc-pedal: clamp(76px, 21vmin, 118px);
+  --tc-arrow: clamp(72px, 19.5vmin, 112px);
+  --tc-fire-h: clamp(54px, 14vmin, 80px);
+  --tc-wheel: clamp(150px, 40vmin, 236px);
+  --tc-gap: clamp(8px, 2.2vmin, 14px);
+}
+.tc-pedal { width: var(--tc-pedal); height: var(--tc-pedal); }
+.tc-arrow { width: var(--tc-arrow); height: var(--tc-arrow); }
+.tc-fire { width: var(--tc-arrow); height: var(--tc-fire-h); }
+/* above the wheel the two weapon buttons share its width */
+.tc-fire-row-wheel .tc-fire { width: calc((var(--tc-wheel) - var(--tc-gap)) / 2); }
+.tc-wheel { width: var(--tc-wheel); height: var(--tc-wheel); will-change: transform; }
+.tc-pause { width: clamp(44px, 11vmin, 56px); height: clamp(44px, 11vmin, 56px); font-size: clamp(14px, 3.6vmin, 18px); }
 .hud-btn { width: clamp(30px, 8vmin, 40px); height: clamp(30px, 8vmin, 40px); }
 .mirror-rear { width: min(34vw, 56vh, 400px); aspect-ratio: 3.4 / 1; }
 .mirror-side { width: min(10.5vw, 17vh, 140px); aspect-ratio: 1.55 / 1; }
 .minimap { width: clamp(76px, 20vmin, 144px); height: clamp(76px, 20vmin, 144px); }
 .item-slot { width: clamp(52px, 13vmin, 92px); height: clamp(52px, 13vmin, 92px); font-size: clamp(28px, 7.5vmin, 56px); }
-/* on touch screens in portrait the speedometer sits above the control cluster */
-.speedo-touch { bottom: calc(clamp(56px, 15vmin, 82px) + 1.75rem + env(safe-area-inset-bottom)); }
+/* on touch screens in portrait the speedometer sits above the control clusters */
+.speedo-touch { bottom: calc(var(--tc-pedal) * 2 + var(--tc-gap) + 1.75rem + env(safe-area-inset-bottom)); }
 @media (orientation: landscape) {
   .speedo-touch { bottom: max(0.75rem, env(safe-area-inset-bottom)); }
 }
