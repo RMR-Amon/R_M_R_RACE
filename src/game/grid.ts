@@ -29,9 +29,9 @@ export function gridSpot(track: Track, k: number, total: number, battle: boolean
     const p = track.pointAt(d, 0);
     return { ...p, d, lat: 0 };
   }
-  // a full grid of 15 cars packs the rows a little tighter so it fits on the start straight
+  // big grids (up to 20 cars) pack the rows tighter so they fit on the start straight
   const row = Math.floor(k / 2);
-  const d = L - 12 - row * (total > 8 ? 9.5 : 11);
+  const d = L - 12 - row * (total > 15 ? 8.5 : total > 8 ? 9.5 : 11);
   const lat = k % 2 ? 7 : -7;
   const p = track.pointAt(d, lat);
   return { ...p, d, lat };

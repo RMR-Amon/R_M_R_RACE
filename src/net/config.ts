@@ -73,7 +73,7 @@ export const NET = {
   RATE_BINARY: 70,
 
   MIN_PLAYERS: 2,
-  MAX_PLAYERS: 15,
+  MAX_PLAYERS: 20,
   /** the match does not start while somebody's ping is above this (ms) */
   MAX_START_PING: 300,
   /** every client must build the 3D scene within this time */

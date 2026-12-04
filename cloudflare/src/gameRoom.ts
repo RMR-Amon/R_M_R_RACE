@@ -44,7 +44,7 @@ const HIT_KINDS: readonly HitKind[] = ['missile', 'ice', 'bomb', 'oil'];
 const CHECKPOINT_MS = 3000;
 /** a socket must say hello within this time */
 const HELLO_MS = 8000;
-const MAX_SOCKETS = 24;
+const MAX_SOCKETS = 30;
 const BAN_MS = 60_000;
 /** silent players are looked for at least this often while a race runs */
 const SWEEP_MS = 15_000;

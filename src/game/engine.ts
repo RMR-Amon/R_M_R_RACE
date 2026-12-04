@@ -3031,7 +3031,7 @@ export class Game {
   private finishGame() {
     this.ended = true;
     this.rank();
-    const placeReward = [500, 350, 250, 160, 110, 70, 50, 40, 35, 30, 26, 22, 18, 15, 12];
+    const placeReward = [500, 350, 250, 160, 110, 70, 50, 40, 35, 30, 26, 22, 18, 15, 12, 11, 10, 9, 8, 7];
     const lapMul = 0.5 + this.laps * 0.25;
     const rows: ResultRow[] = [...this.racers]
       .sort((a, b) => a.place - b.place)

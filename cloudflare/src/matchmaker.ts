@@ -18,8 +18,8 @@ import { Bucket, closeSocket, errorCode, isLimitError, isPid, randomHex, sendTex
 import type { Seat } from './gameRoom';
 
 const MAX_SOCKETS = 800;
-/** sockets from one address: a whole race (15 players) behind one router, with spare tabs and reconnects */
-const MAX_PER_IP = 32;
+/** sockets from one address: a whole race (20 players) behind one router, with spare tabs and reconnects */
+const MAX_PER_IP = 44;
 /** a menu that stopped answering pings is gone (browsers slow timers of hidden tabs to one a minute) */
 const STALE_MS = 80_000;
 /** assignments older than this are forgotten even if the room never reported back */

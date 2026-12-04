@@ -36,7 +36,7 @@ import { log } from './log';
 const ROAD_SLACK = 1.8 + 2.5;
 const SHOT_TTL_PROJECTILE = 15000;
 const SHOT_TTL_HAZARD = 120000;
-const PLACE_REWARD = [500, 350, 250, 160, 110, 70, 50, 40, 35, 30, 26, 22, 18, 15, 12];
+const PLACE_REWARD = [500, 350, 250, 160, 110, 70, 50, 40, 35, 30, 26, 22, 18, 15, 12, 11, 10, 9, 8, 7];
 
 export interface MatchHost {
   broadcast(msg: ServerMsg, exceptId?: number): void;
@@ -636,7 +636,7 @@ export class Match {
     const rows: ResultInfo[] = [...this.cars.values()]
       .sort((a, b) => a.place - b.place)
       .map((c) => {
-        const base = PLACE_REWARD[c.place - 1] ?? 12;
+        const base = PLACE_REWARD[c.place - 1] ?? 7;
         const coins = this.battle
           ? Math.round(c.points * 40 + base * 0.6 * (this.durationMs / 120000))
           : Math.round((c.finished ? base * lapMul : base * 0.4) + c.hits * 15);
