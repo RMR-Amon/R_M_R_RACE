@@ -5,6 +5,7 @@ import { t, useLang } from '../i18n';
 import type { HudState, ItemType, RaceConfig, RaceResult } from '../game/types';
 import type { FireDir, Input } from '../game/input';
 import type { TouchControlsMode } from '../store/save';
+import { standingsWindow } from '../game/standingsWindow';
 import { FullscreenButton } from './ui';
 
 interface Props {
@@ -357,20 +358,35 @@ function MissileWarning({ time, dist, touch }: { time: number; dist: number; tou
 }
 
 function Standings({ hud, battle }: { hud: HudState; battle: boolean }) {
+  const rows = hud.standings;
+  const shown = standingsWindow(
+    rows.length,
+    rows.findIndex((r) => r.isPlayer),
+  );
   return (
     <div className="hidden w-44 overflow-hidden rounded-2xl bg-black/40 ring-1 ring-white/10 backdrop-blur sm:block short:hidden">
-      {hud.standings.map((s) => (
+      {shown.map((i, k) => {
+        if (i < 0) {
+          return (
+            <div key={`gap${k}`} className="px-3 text-center text-xs leading-3 text-white/40">
+              ⋯
+            </div>
+          );
+        }
+        const s = rows[i];
+        return (
         <div
           key={s.id}
           className={`flex items-center gap-2 px-3 py-1 text-sm ${s.isPlayer ? 'bg-white/20 font-black' : 'text-white/80'}`}
         >
-          <span className="w-4 font-display text-white/60">{s.place}</span>
+          <span className="w-5 font-display tabular-nums text-white/60">{s.place}</span>
           <span className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/50" style={{ background: s.color }} />
           <span className="flex-1 truncate">{s.name}</span>
           {s.offline && <span title={t('hud.offline')}>📡</span>}
           {battle ? <span className="font-display text-amber-300">{s.points}</span> : s.finished ? <span>🏁</span> : null}
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

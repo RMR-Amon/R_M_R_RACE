@@ -34,8 +34,16 @@ import { RoomManager } from './roomManager';
 import { serveStatic } from './static';
 
 const MAX_CONNECTIONS = 96;
-const MAX_PER_IP = 20;
+/**
+ * Sockets from one address. On a LAN every device has its own address, so this only stops one
+ * device from exhausting the server; it must still let a whole room's worth of tabs on one computer
+ * (tests, a classroom demo) reach the room and get a clear "room full" instead of a refused socket,
+ * plus their menu sockets and the brief overlap of an old and a new socket while reconnecting.
+ */
+const MAX_PER_IP = NET.MAX_PLAYERS + 8;
 const MAX_ROOMS_PER_IP = 3;
+/** a main-loop pause longer than this is treated as the server being frozen, not as silent players */
+const STALL_MS = 1000;
 
 export interface ServerOptions {
   port?: number;
@@ -178,8 +186,8 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
     ws.on('error', (e) => log.debug(`socket error ${ip}: ${e.message}`));
   }
 
-  function fail(peer: Peer, code: ErrorCode) {
-    peer.send({ t: 'error', code });
+  function fail(peer: Peer, code: ErrorCode, detail?: string) {
+    peer.send({ t: 'error', code, detail });
     peer.close(4002, code);
   }
 
@@ -206,7 +214,7 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
       const profile = cleanProfile(msg.profile, CAR_IDS, DEFAULT_LOOK);
       if (!profile) return fail(peer, 'badMessage');
       const err = room.joinError(peer, typeof msg.code === 'string' ? msg.code : undefined, now);
-      if (err) return fail(peer, err);
+      if (err) return fail(peer, err, err === 'roomFull' ? `${room.players.size}/${room.settings.maxPlayers}` : undefined);
       bindings.set(peer, { room, player: room.addPlayer(peer, profile, now) });
       return;
     }
@@ -271,8 +279,20 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
       schedule();
     }, Math.max(0, nextAt - now));
   };
+  let lastTick = performance.now();
   const tick = () => {
     const now = performance.now();
+    // The process itself was frozen (antivirus scan, swapping, a laptop lid, a long GC). Timers run
+    // before socket reads after such a pause, so the heartbeat would see every player as silent and
+    // disconnect the whole server although their messages are waiting unread. Nobody could be heard
+    // while we were frozen: that time does not count as their silence.
+    const stall = now - lastTick - period;
+    lastTick = now;
+    if (stall > STALL_MS) {
+      for (const p of peers) p.lastHeard += stall;
+      manager.onStall(stall);
+      log.warn(`server was unresponsive for ${(stall / 1000).toFixed(1)} s — connection timers extended`);
+    }
     manager.tick(now);
     discovery.tick(now);
     if (now - lastHeartbeat >= 1000) {

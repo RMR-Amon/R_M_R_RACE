@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { CARS, carParams, getCar, paintedCar } from '../data/cars';
+import { CARS, KMH_PER_MS, MAX_MS, TOP_KMH, carParams, getCar, paintedCar } from '../data/cars';
 import { getMap, mapName } from '../data/maps';
 import { randomLook } from '../data/cosmetics';
 import { t } from '../i18n';
@@ -30,7 +30,7 @@ import { Particles } from './particles';
 import { clamp, damp, makeRng, wrapAngle } from './rng';
 import { THEME_STYLES } from './themes';
 import { disposeTextureCache } from './textures';
-import { SC_CURB, SC_HALF, Track, type Projection, type Shortcut } from './track';
+import { CAR_SCALE, CURB_W, SC_CURB, SC_HALF, SC_NOSE, Track, WALL_GAP, type Projection, type Shortcut } from './track';
 import { buildTrackVisuals, type TrackVisuals } from './trackMesh';
 import { gridSpot, startProgress as gridStartProgress } from './grid';
 import type { RaceEvent, RaceLink } from '../net/raceLink';
@@ -68,8 +68,10 @@ import type {
 const t_ = t;
 
 const GRAV = 24;
-const CAR_R = 1.25;
-const CURB_W = 1.8;
+/** the chase camera moves back only part of CAR_SCALE, so the bigger car also looks bigger on screen */
+const CHASE = 1.15;
+/** collision radius of a car (cars are drawn CAR_SCALE times real size, see track.ts) */
+const CAR_R = 1.25 * CAR_SCALE;
 /** a car that smashes a barricade keeps rolling at this speed (km/h) */
 const BARRIER_SLOW_KMH = 10;
 const BARRIER_REBUILD = 5;
@@ -119,6 +121,18 @@ const DIFF: Record<Difficulty, DiffTuning> = {
 };
 
 /** intro timeline (seconds, per driver before their stagger delay) */
+/**
+ * Big fields (up to 20 cars online / on a LAN, 15 in single player): detail that is only a few
+ * pixels on screen is not drawn. Measured with 20 cars: each car costs ~26 draw calls per view, and
+ * the three mirror views drew the whole field again (two thirds of all draw calls).
+ */
+const CROWD = 8;
+/** main view: a seated driver this far from the camera is ~3 px tall */
+const FAR_DRIVER_M = 120;
+/** mirrors (≤ 118 px tall): a car this far behind is under 2 px tall */
+const MIRROR_CAR_M = 90;
+const MIRROR_DRIVER_M = 25;
+
 const INTRO_WAVE = 1.3;
 const INTRO_WALK = 1.9;
 const INTRO_ENTER = 0.6;
@@ -138,6 +152,9 @@ interface AiState {
   holdT: number;
   skill: number;
   stuckT: number;
+  /** best race progress so far and when it was reached (a bot that makes no headway is put back) */
+  bestProg: number;
+  bestT: number;
   /** missile the AI already decided how to react to */
   dodgeFor: Projectile | null;
   willDodge: boolean;
@@ -370,6 +387,8 @@ export class Game {
   private fastT = 0;
   /** mirror rectangles in canvas pixels, refreshed on layout changes (no per-frame DOM reads) */
   private mirrorRects: { cam: THREE.PerspectiveCamera; x: number; y: number; w: number; h: number }[] = [];
+  /** objects hidden for the mirror views only (restored right after them) */
+  private readonly mirrorHidden: THREE.Object3D[] = [];
   private orientTimer = 0;
   private minimapT = 0;
   private time = 0;
@@ -571,7 +590,12 @@ export class Game {
     }
     const playerDef = paintedCar(getCar(this.cfg.carId), this.cfg.paint);
     const rival = this.cfg.rival;
-    let others = CARS.filter((c) => c.id !== playerDef.id && c.id !== rival?.carId);
+    // the opponents drive cars of the player's class: the cars next to the player's one in the garage
+    // (which is sorted by price), so a starter car races starter cars and an F1 car the fastest ones
+    const mine = CARS.findIndex((c) => c.id === playerDef.id);
+    let others = CARS.filter((c) => c.id !== playerDef.id && c.id !== rival?.carId)
+      .sort((a, b) => Math.abs(CARS.indexOf(a) - mine) - Math.abs(CARS.indexOf(b) - mine))
+      .slice(0, Math.max(8, this.cfg.opponents + 2));
     // shuffle
     for (let i = others.length - 1; i > 0; i--) {
       const j = Math.floor(this.rng.next() * (i + 1));
@@ -642,6 +666,7 @@ export class Game {
     netId: number,
   ): Racer {
     const model = buildCar(def, this.cfg.quality);
+    model.root.scale.setScalar(CAR_SCALE);
     this.scene.add(model.root);
     const shieldMesh = makeShieldBubble();
     shieldMesh.position.y = 1.0;
@@ -657,16 +682,18 @@ export class Game {
     model.body.add(wings);
     const warnLabel = makeLabel(150, 64);
     warnLabel.draw('🚀 !', '#dc2626');
-    warnLabel.sprite.scale.set(2.3, 1, 1);
-    warnLabel.sprite.position.y = 4.5;
+    // labels hang on the scaled car root: keep their on-screen size and sit them just above the roof
+    warnLabel.sprite.scale.set(2.3 / CAR_SCALE, 1 / CAR_SCALE, 1);
+    warnLabel.sprite.position.y = 3.6;
     warnLabel.sprite.visible = false;
     model.root.add(warnLabel.sprite);
     const driver = buildDriver(look);
-    driver.root.scale.setScalar(model.driverScale);
+    driver.root.scale.setScalar(model.driverScale * CAR_SCALE);
     let tag: THREE.Sprite | null = null;
     if (!isPlayer) {
       tag = makeNameTag(name, def.color);
-      tag.position.y = 3.4;
+      tag.scale.divideScalar(CAR_SCALE);
+      tag.position.y = 2.75;
       model.root.add(tag);
     }
     const proj = this.track.project(pos.x, pos.z);
@@ -736,6 +763,8 @@ export class Game {
         holdT: 0,
         skill,
         stuckT: 0,
+        bestProg: -Infinity,
+        bestT: 0,
         dodgeFor: null,
         willDodge: false,
         slipT: 0,
@@ -956,6 +985,7 @@ export class Game {
       if (this.net && this.phase !== 'intro') this.sendNetState();
       this.updateVisuals(dt);
     }
+    this.crowdDetail();
     this.renderer.shadowMap.needsUpdate = true;
     if (this.post) this.post.render(dt);
     else this.renderer.render(this.scene, this.camera);
@@ -963,9 +993,33 @@ export class Game {
   };
 
   /** Rear-view camera + both side mirrors, rendered into the frames at the top of the HUD */
+  /** big fields: drivers of far-away cars are not drawn (decided every frame, so nothing stays hidden) */
+  private crowdDetail() {
+    const crowd = this.racers.length > CROWD;
+    const c = this.camera.position;
+    for (const r of this.racers) {
+      if (!r.seated) continue;
+      r.driver.root.visible = !crowd || r === this.player || (r.x - c.x) ** 2 + (r.z - c.z) ** 2 < FAR_DRIVER_M * FAR_DRIVER_M;
+    }
+  }
+
   private renderMirrors() {
     if (!this.mirrorRects.length) return;
     const p = this.player;
+    // big fields: the small mirror views skip cars that would be specks and drivers that would be dots
+    const hidden = this.mirrorHidden;
+    hidden.length = 0;
+    if (this.racers.length > CROWD) {
+      for (const r of this.racers) {
+        if (r === p) continue;
+        const d2 = (r.x - p.x) ** 2 + (r.z - p.z) ** 2;
+        const obj = d2 > MIRROR_CAR_M * MIRROR_CAR_M ? r.model.root : r.seated && d2 > MIRROR_DRIVER_M * MIRROR_DRIVER_M ? r.driver.root : null;
+        if (obj?.visible) {
+          obj.visible = false;
+          hidden.push(obj);
+        }
+      }
+    }
     const fx = Math.sin(p.heading);
     const fz = Math.cos(p.heading);
     // driver's right-hand side
@@ -975,14 +1029,14 @@ export class Game {
     const cams = this.mirrorCams;
     const r = this.renderer;
     // rear window camera: above the boot, looking straight back
-    cams.rear.position.set(p.x - fx * 2.5, y + 1.75, p.z - fz * 2.5);
+    cams.rear.position.set(p.x - fx * 2.5 * CAR_SCALE, y + 1.75 * CAR_SCALE, p.z - fz * 2.5 * CAR_SCALE);
     cams.rear.lookAt(p.x - fx * 40, y + 0.6, p.z - fz * 40);
     // side mirrors sit at the doors and look back and slightly outward
     for (const side of [-1, 1]) {
       const cam = side < 0 ? cams.left : cams.right;
-      const px = p.x + rx * side * 1.25 + fx * 0.6;
-      const pz = p.z + rz * side * 1.25 + fz * 0.6;
-      cam.position.set(px, y + 1.15, pz);
+      const px = p.x + (rx * side * 1.25 + fx * 0.6) * CAR_SCALE;
+      const pz = p.z + (rz * side * 1.25 + fz * 0.6) * CAR_SCALE;
+      cam.position.set(px, y + 1.15 * CAR_SCALE, pz);
       cam.lookAt(px - fx * 30 + rx * side * 6, y + 0.5, pz - fz * 30 + rz * side * 6);
     }
     // point sprites are sized for the full screen and would look huge in the small mirrors
@@ -999,6 +1053,8 @@ export class Game {
     r.setViewport(0, 0, size.x, size.y);
     this.particles.points.visible = true;
     this.smoke.points.visible = true;
+    for (const o of hidden) o.visible = true;
+    hidden.length = 0;
   }
 
   private step(dt: number) {
@@ -1143,8 +1199,11 @@ export class Game {
       const drag = (2.2 + Math.abs(r.speed) * 0.04) * dt;
       r.speed -= Math.sign(r.speed) * Math.min(Math.abs(r.speed), drag);
     }
-    if (boosting && r.frozenT <= 0) r.speed = Math.min(maxS, r.speed + p.accel * 1.6 * dt);
+    // braking beats the boost (it used to push the car on into the next bend whatever the driver did)
+    if (boosting && r.frozenT <= 0 && brake <= 0) r.speed = Math.min(maxS, r.speed + p.accel * 1.6 * dt);
     if (r.speed > maxS) r.speed -= (r.speed - maxS) * damp(1.2, dt);
+    // nothing (nitro, jumps, pads, being shoved) takes a car past 300 km/h
+    if (r.speed > MAX_MS) r.speed = MAX_MS;
 
     // steering: gentle at low and high speed
     const absS = Math.abs(r.speed);
@@ -1153,6 +1212,21 @@ export class Game {
     const air = r.airborne ? 0.25 : 1;
     const dir = r.speed >= 0 ? 1 : -1;
     r.heading -= r.steer * p.turnRate * low * high * air * dir * (drifting ? 1.35 : 1) * dt;
+
+    // in the air the car turns with the road below it (arcade help: it can hardly steer up there,
+    // and flying straight on over a bending road ended every jump in the wall)
+    if (r.airborne && !tr.oval) {
+      const ahead = Math.max(0, r.vx * Math.sin(r.heading) + r.vz * Math.cos(r.heading));
+      const turn = this.roadCurv(r) * ahead * dt;
+      if (turn) {
+        const c = Math.cos(turn);
+        const sn = Math.sin(turn);
+        const vx = r.vx * c + r.vz * sn;
+        r.vz = -r.vx * sn + r.vz * c;
+        r.vx = vx;
+        r.heading += turn;
+      }
+    }
 
     // velocity follows heading with limited grip (slight drift feel)
     const fx = Math.sin(r.heading);
@@ -1189,7 +1263,7 @@ export class Game {
     if (tr.oval) this.ovalWall(r);
     else if (pr.sc >= 0) this.shortcutWall(r, pr);
     else {
-      const limit = tr.halfWidth + CURB_W - 1.05 + tr.extraAt(pr.index, pr.lat);
+      const limit = tr.halfWidth + CURB_W - WALL_GAP + tr.extraAt(pr.index, pr.lat);
       if (Math.abs(pr.lat) > limit) {
         const s = tr.samples[pr.index];
         const side = Math.sign(pr.lat);
@@ -1216,7 +1290,32 @@ export class Game {
       if (this.phase !== 'countdown' && absS < 2.5 && r.frozenT <= 0 && r.spinT <= 0) r.ai.stuckT += dt;
       else r.ai.stuckT = Math.max(0, r.ai.stuckT - dt * 2);
       if (r.ai.stuckT > 4) this.respawnAt(r, r.lastD, 0);
+      // a bot that has made no headway for a long time (circling, or wedged so that it never stands
+      // still long enough to count as stuck) is put back on the road where it is
+      if (!this.battle && !r.finished && (this.phase === 'racing' || this.phase === 'finished')) {
+        if (r.progress > r.ai.bestProg + 25) {
+          r.ai.bestProg = r.progress;
+          r.ai.bestT = this.time;
+        } else if (this.time - r.ai.bestT > 15) {
+          this.respawnAt(r, r.lastD, 0);
+          r.ai.bestT = this.time;
+        }
+      }
     }
+  }
+
+  /** signed curvature of the road under a car (its heading angle grows by this per metre) */
+  private roadCurv(r: Racer) {
+    const tr = this.track;
+    if (r.sc >= 0) {
+      const sc = tr.shortcuts[r.sc];
+      if (r.scS >= 0 && r.scS <= sc.length - 4) {
+        const a = tr.scPoint(sc, r.scS);
+        const b = tr.scPoint(sc, r.scS + 4);
+        return wrapAngle(Math.atan2(b.tx, b.tz) - Math.atan2(a.tx, a.tz)) / 4;
+      }
+    }
+    return tr.sampleAt(r.lastD).curv;
   }
 
   /** `lat` is given on the main road, where the launch ramps are */
@@ -1300,23 +1399,37 @@ export class Game {
 
   /**
    * Walls of a shortcut. Where it leaves or joins the main road a car may be on either of them, so
-   * it only hits a wall when it is outside both, and then the nearer one pushes it back.
+   * it only hits a wall when it is outside both, and then it is pushed back into one of them.
+   * Near the ends the island between the two roads starts with a blunt nose (SC_NOSE): where it is
+   * thinner the car drives on, and at the nose it glances off into the road it is heading along.
    */
   private shortcutWall(r: Racer, pr: Projection) {
     const tr = this.track;
-    const over = Math.abs(pr.lat) - (SC_HALF + SC_CURB - 1.05);
+    const sc = tr.shortcuts[pr.sc];
+    const over = Math.abs(pr.lat) - (SC_HALF + SC_CURB - WALL_GAP);
     if (over <= 0) return;
     const m = tr.projectMain(r.x, r.z, r.trackIndex);
-    const mOver = Math.abs(m.lat) - (tr.halfWidth + CURB_W - 1.05 + tr.extraAt(m.index, m.lat));
+    const mOver = Math.abs(m.lat) - (tr.halfWidth + CURB_W - WALL_GAP + tr.extraAt(m.index, m.lat));
     if (mOver <= 0) return;
-    if (mOver < over) {
-      const s = tr.samples[m.index];
+    // how far into the island the car is, seen from each road (the open nose counts as road)
+    const nose = tr.noseSide(sc, pr.s) === Math.sign(pr.lat) ? SC_NOSE + WALL_GAP : 0;
+    const a = over - Math.max(0, nose - mOver);
+    const b = mOver - Math.max(0, nose - over);
+    if (a <= 0 || b <= 0) return;
+    const s = tr.samples[m.index];
+    const p = tr.scPoint(sc, pr.s);
+    let toMain = b < a;
+    if (Math.abs(a - b) < 0.05) {
+      // on the face of the nose: into the road the car is heading along
+      const v = Math.hypot(r.vx, r.vz) || 1;
+      toMain = Math.abs(r.vx * s.tx + r.vz * s.tz) / v > Math.abs(r.vx * p.tx + r.vz * p.tz) / v;
+    }
+    if (toMain) {
       const side = Math.sign(m.lat);
-      this.wallHit(r, s.nx * side, s.nz * side, mOver, Math.atan2(s.tx, s.tz));
+      this.wallHit(r, s.nx * side, s.nz * side, b, Math.atan2(s.tx, s.tz));
     } else {
-      const p = tr.scPoint(tr.shortcuts[pr.sc], pr.s);
       const side = Math.sign(pr.lat);
-      this.wallHit(r, p.nx * side, p.nz * side, over, Math.atan2(p.tx, p.tz));
+      this.wallHit(r, p.nx * side, p.nz * side, a, Math.atan2(p.tx, p.tz));
     }
   }
 
@@ -1421,7 +1534,7 @@ export class Game {
         // climb in: rise over the sill and drop into the seat
         const k = (tt - INTRO_WAVE - INTRO_WALK) / INTRO_ENTER;
         const seat = r.model.body.localToWorld(r.model.seat.clone());
-        seat.y -= HIP_H * r.model.driverScale;
+        seat.y -= HIP_H * r.model.driverScale * CAR_SCALE;
         tmp.lerpVectors(u.door, seat, k);
         tmp.y += Math.sin(k * Math.PI) * 0.6;
         d.root.position.copy(tmp);
@@ -1448,6 +1561,8 @@ export class Game {
     d.setHelmet(true);
     d.sit();
     r.model.body.add(d.root);
+    // the body group is already scaled by CAR_SCALE
+    d.root.scale.setScalar(r.model.driverScale);
     const s = r.model.seat;
     d.root.position.set(s.x, s.y - HIP_H * r.model.driverScale, s.z);
     d.root.rotation.set(0, 0, 0);
@@ -1535,7 +1650,9 @@ export class Game {
           const h = b.heading!;
           on = Math.abs(dx * Math.sin(h) + dz * Math.cos(h)) < b.len / 2 && Math.abs(dx * Math.cos(h) - dz * Math.sin(h)) < b.width / 2 + 0.6;
         } else on = tr.ahead(b.d, r.lastD) < b.len && Math.abs(r.lat - b.lat) < b.width / 2 + 0.6;
-        if (on) {
+        // a car backing out over a pad is not thrown forward again (bots reversing out of a jam
+        // got a push every 0.6 s and never got off the pad)
+        if (on && r.speed >= 0) {
           r.boostT = Math.max(r.boostT, 1.8);
           r.speed += 3;
           r.padCooldown = 0.6;
@@ -1873,7 +1990,8 @@ export class Game {
 
   /**
    * Uses the held item. `dir` only matters for the missile and the ice shots: 1 fires them forward,
-   * -1 backwards at the nearest rival behind. Everything else works the same either way.
+   * -1 backwards (the missile hunts the nearest rival behind, ice flies straight out of the tail).
+   * Everything else works the same either way.
    */
   private useItem(r: Racer, dir: FireDir = 1) {
     if (!r.item || r.rouletteT > 0 || r.fallingT > 0 || r.frozenT > 0) return;
@@ -1908,17 +2026,12 @@ export class Game {
       case 'ice': {
         const x = r.x + fx * 3 * dir;
         const z = r.z + fz * 3 * dir;
-        let heading = r.heading;
-        let speed = Math.max(80, r.speed + 40);
-        let target: Racer | null = null;
-        if (dir < 0) {
-          // backwards: aimed at the nearest rival behind, flying towards it over the ground
-          speed = 62;
-          target = this.findMissileTarget(r, { dir: -1, minLead: 3, range: 140 });
-          heading = target ? this.aimAt(x, z, target, speed) : wrapAngle(this.roadHeading(x, z, r.trackIndex, r.heading) + Math.PI);
-        }
-        this.launchIce(r, x, r.y + 1.2, z, heading, speed, shot, dir, target);
-        ev = { ...ev, x, y: r.y + 1.2, z, heading, speed, target: target?.netId ?? -1, dir };
+        // ice is not guided: it flies straight out of the nose, or straight out of the tail
+        // (the way the car points), and hits whatever is in its way
+        const heading = dir > 0 ? r.heading : wrapAngle(r.heading + Math.PI);
+        const speed = dir > 0 ? Math.max(80, r.speed + 40) : 62;
+        this.launchIce(r, x, r.y + 1.2, z, heading, speed, shot, dir);
+        ev = { ...ev, x, y: r.y + 1.2, z, heading, speed, dir };
         r.itemCharges--;
         consumed = r.itemCharges <= 0;
         break;
@@ -1961,24 +2074,6 @@ export class Game {
     }
   }
 
-  /** direction of the road (the way the race goes) near a point; in the arena: the fallback */
-  private roadHeading(x: number, z: number, hint: number, fallback: number) {
-    if (this.track.oval) return fallback;
-    return this.track.roadHeading(this.track.project(x, z, hint));
-  }
-
-  /** heading that makes a shot fired from (x, z) at `speed` meet a moving car (simple lead) */
-  private aimAt(x: number, z: number, t: Racer, speed: number) {
-    let tx = t.x;
-    let tz = t.z;
-    for (let k = 0; k < 3; k++) {
-      const time = Math.hypot(tx - x, tz - z) / speed;
-      tx = t.x + t.vx * time;
-      tz = t.z + t.vz * time;
-    }
-    return Math.atan2(tx - x, tz - z);
-  }
-
   private launchMissile(
     owner: Racer,
     x: number,
@@ -2016,13 +2111,12 @@ export class Game {
     speed: number,
     shot: number,
     dir: FireDir = 1,
-    target: Racer | null = null,
   ) {
     const mesh = makeIceShot();
     this.scene.add(mesh);
     const pr = this.track.project(x, z, owner.trackIndex);
     this.projectiles.push({
-      kind: 'ice', owner, target,
+      kind: 'ice', owner, target: null,
       x, y, z, heading, speed, life: dir > 0 ? 1.5 : 1.9,
       index: pr.index, mesh, d: pr.d, lat: pr.lat, dodged: null, label: null, retargetT: 0, shot, dir, sc: pr.sc, s: pr.s,
     });
@@ -2165,7 +2259,7 @@ export class Game {
         this.launchMissile(owner, e.x, e.y, e.z, e.heading, e.speed, e.target >= 0 ? this.byNetId(e.target) ?? null : null, e.shot, e.dir);
         break;
       case 'ice':
-        this.launchIce(owner, e.x, e.y, e.z, e.heading, e.speed, e.shot, e.dir, e.target >= 0 ? this.byNetId(e.target) ?? null : null);
+        this.launchIce(owner, e.x, e.y, e.z, e.heading, e.speed, e.shot, e.dir);
         break;
       case 'bomb':
       case 'oil':
@@ -2329,12 +2423,8 @@ export class Game {
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
       p.life -= dt;
+      // only the missile steers; ice keeps the heading it was fired with
       if (p.kind === 'missile') this.steerMissile(p, dt);
-      else if (p.target && p.target.fallingT <= 0 && p.target.flyT <= 0) {
-        // ice fired backwards bends gently towards the car it was aimed at
-        const want = this.aimAt(p.x, p.z, p.target, p.speed);
-        p.heading += clamp(wrapAngle(want - p.heading), -1.6 * dt, 1.6 * dt);
-      }
       p.x += Math.sin(p.heading) * p.speed * dt;
       p.z += Math.cos(p.heading) * p.speed * dt;
       const pr = tr.project(p.x, p.z, p.index);
@@ -2376,7 +2466,8 @@ export class Game {
 
       let dead = p.life <= 0;
       if (p.kind === 'ice') {
-        const edge = pr.sc >= 0 ? SC_HALF + SC_CURB : tr.halfWidth + CURB_W + tr.extraAt(pr.index, pr.lat);
+        const nose = pr.sc >= 0 && tr.noseSide(tr.shortcuts[pr.sc], pr.s) === Math.sign(pr.lat) ? SC_NOSE : 0;
+        const edge = pr.sc >= 0 ? SC_HALF + SC_CURB + nose : tr.halfWidth + CURB_W + tr.extraAt(pr.index, pr.lat);
         if (tr.oval ? tr.ovalValue(p.x, p.z) > 1 : Math.abs(pr.lat) > edge) dead = true;
       }
       if (!dead) {
@@ -2522,6 +2613,34 @@ export class Game {
     return tr.pointAt(tr.scToD(sc, s), sc.side * tr.halfWidth * 0.3);
   }
 
+  /**
+   * A bot heading for a point beyond an island nose of its shortcut would cut the corner through the
+   * nose when the straight line to that point passes on the island's side of it: until the bot is
+   * past the nose it aims just beside it instead.
+   */
+  private passNoses(r: Racer, sc: Shortcut, tp: { x: number; z: number }) {
+    const tr = this.track;
+    for (const end of ['out', 'in'] as const) {
+      const n = tr.nose(sc, end);
+      if (!n) continue;
+      const q = tr.scPoint(sc, n.s);
+      const a = n.rows[n.rows.length - 1].p;
+      // the point to pass the nose at, a little inside the shortcut
+      const kx = a.x - q.nx * n.side * (CAR_R + 1.2);
+      const kz = a.z - q.nz * n.side * (CAR_R + 1.2);
+      const cx = kx - r.x;
+      const cz = kz - r.z;
+      const along = cx * q.tx + cz * q.tz;
+      if (along <= 0 || cx * cx + cz * cz > 90 * 90) continue;
+      const tx = tp.x - r.x;
+      const tz = tp.z - r.z;
+      if (tx * q.tx + tz * q.tz <= along) continue;
+      const island = Math.sign(cx * (a.z - r.z) - cz * (a.x - r.x));
+      if (Math.sign(cx * tz - cz * tx) === island) return { x: kx, z: kz };
+    }
+    return tp;
+  }
+
   /** how sharply a shortcut bends `s` metres along it (1 / radius) */
   private shortcutCurv(sc: Shortcut, s: number) {
     const tr = this.track;
@@ -2555,6 +2674,8 @@ export class Game {
     const sc = tr.shortcuts[ai.scTake];
     const start = tr.wrapD(sc.dOut - sc.sOut);
     if (tr.ahead(d, start) < 150 || tr.ahead(start, d) < sc.sOut + 12) return ai.scTake;
+    // counted on the main road for a moment where the two overlap: still on its way
+    if (tr.ahead(start, d) < sc.sIn && tr.onShortcut(r.x, r.z, 0, false)?.sc === ai.scTake) return ai.scTake;
     // driven through (or missed)
     ai.scTake = -1;
     return -1;
@@ -2698,11 +2819,13 @@ export class Game {
     };
     // a bot heading for a shortcut lines up with its entrance (still dodging what is in the way)
     const plan = this.aiShortcutPlan(r);
-    let pathS = -1;
+    // how far along that shortcut the bot is (negative: still on its way to where it starts)
+    let pathS: number | null = null;
     if (plan >= 0) {
       const sc = tr.shortcuts[plan];
-      const since = tr.ahead(tr.wrapD(sc.dOut - sc.sOut), d);
-      pathS = r.sc === plan ? r.scS : since < sc.sOut + 12 ? since : -1;
+      const start = tr.wrapD(sc.dOut - sc.sOut);
+      const since = tr.ahead(start, d);
+      pathS = r.sc === plan ? r.scS : since < sc.sOut + 12 ? since : -tr.ahead(d, start);
       lane = sc.side * hw * 0.3;
     }
     for (const b of tr.barriers) {
@@ -2722,11 +2845,18 @@ export class Game {
     const look = 9 + absS * 0.55;
     const horizon = Math.max(20, absS * 1.7);
     let tp: { x: number; z: number };
+    // sharpest bend ahead on the main road and on the shortcut the bot is heading for
     let maxCurv = 0;
-    if (pathS >= 0) {
+    let scCurv = 0;
+    if (pathS !== null) {
       const sc = tr.shortcuts[plan];
-      tp = this.shortcutPoint(sc, pathS + look);
-      for (let k = 0; k < horizon; k += 4) maxCurv = Math.max(maxCurv, this.shortcutCurv(sc, pathS + k));
+      tp = pathS + look >= 0 ? this.passNoses(r, sc, this.shortcutPoint(sc, pathS + look)) : tr.pointAt(d + look, ai.lane);
+      for (let k = 0; k < horizon; k += 4) {
+        const s = pathS + k;
+        const c = this.shortcutCurv(sc, s);
+        if (s >= 0 && s <= sc.length - 4) scCurv = Math.max(scCurv, c);
+        else maxCurv = Math.max(maxCurv, c);
+      }
     } else {
       tp = tr.pointAt(d + look, ai.lane);
       for (let k = 0; k < horizon; k += 4) maxCurv = Math.max(maxCurv, Math.abs(tr.sampleAt(d + k).curv));
@@ -2734,9 +2864,16 @@ export class Game {
     const desired = Math.atan2(tp.x - r.x, tp.z - r.z);
     const diff = wrapAngle(desired - r.heading);
     let steer = clamp(-diff * 2.6, -1, 1);
-    const tRate = p.turnRate;
-    const safe = maxCurv > 0.0005 ? (tRate / (maxCurv + (0.32 * tRate) / p.maxSpeed)) * df.corner : 999;
+    // the fastest speed a bend can be taken at with this much of the steering lock
+    const cornerSpeed = (curv: number, rate: number) => (curv > 0.0005 ? (rate / (curv + (0.32 * rate) / p.maxSpeed)) * df.corner : 999);
+    // a shortcut is narrow, so there the bot keeps some lock in hand: fast cars that steer badly
+    // ran wide off a shortcut's entry curve into the island
+    const safe = Math.min(cornerSpeed(maxCurv, p.turnRate), cornerSpeed(scCurv, p.turnRate * 0.7));
     let targetSpeed = Math.min(p.maxSpeed * 1.5, safe) * ai.skill;
+    // boost speed is shed before a real bend and before a shortcut's narrow entrance: at that speed
+    // the bot steers too late and ran into the wall on the outside
+    if (Math.max(maxCurv, scCurv) > 0.006 || (pathS !== null && pathS > -80 && pathS < tr.shortcuts[plan].sOut + 10))
+      targetSpeed = Math.min(targetSpeed, p.maxSpeed);
     if (fullThrottle) targetSpeed = 999;
 
     let throttle = absS < targetSpeed ? 1 : 0;
@@ -2749,11 +2886,7 @@ export class Game {
       steer = clamp(steer + Math.sin(this.time * 7 + r.id) * 0.6, -1, 1);
     } else if (!fullThrottle && this.rng.chance(df.slips * dt)) ai.slipT = this.rng.range(0.5, 1.1);
 
-    if (ai.stuckT > 1.5) {
-      throttle = 0;
-      brake = 1;
-      steer = -steer;
-    }
+    if (ai.stuckT > 1.5) ({ throttle, brake, steer } = this.unstick(r, steer));
 
     // a missile is coming: some bots try to shake it off with a drift
     let drift = false;
@@ -2773,7 +2906,7 @@ export class Game {
     }
 
     if (!this.battle && !r.isPlayer) r.rubber += (this.rubberTarget(r) - r.rubber) * damp(0.5, dt);
-    this.aiItems(r, dt, maxCurv);
+    this.aiItems(r, dt, Math.max(maxCurv, scCurv));
     return { throttle, brake, steer, drift };
   }
 
@@ -2831,12 +2964,13 @@ export class Game {
         }
       }
     } else if (r.item === 'missile' || r.item === 'ice') {
-      // hunt the closest rival
+      // hunt the closest rival, but never ram one: two hunters used to push nose to nose until
+      // they were both put back
       let best = Infinity;
       for (const t2 of this.racers) {
         if (t2 === r || t2.fallingT > 0) continue;
         const dist = Math.hypot(t2.x - r.x, t2.z - r.z);
-        if (dist < best) {
+        if (dist < best && dist > 10) {
           best = dist;
           tx = t2.x + t2.vx * 0.4;
           tz = t2.z + t2.vz * 0.4;
@@ -2883,11 +3017,7 @@ export class Game {
     const targetSpeed = p.maxSpeed * ai.skill * (1 - Math.min(0.6, Math.abs(diff) * 0.45));
     let throttle = absS < targetSpeed ? 1 : 0;
     let brake = r.speed > targetSpeed + 5 ? 1 : 0;
-    if (ai.stuckT > 1.5) {
-      throttle = 0;
-      brake = 1;
-      steer = -steer;
-    }
+    if (ai.stuckT > 1.5) ({ throttle, brake, steer } = this.unstick(r, steer));
     let drift = false;
     for (const pj of this.projectiles) {
       if (pj.kind !== 'missile' || pj.target !== r) continue;
@@ -2905,6 +3035,36 @@ export class Game {
     }
     this.aiItems(r, dt, 0);
     return { throttle, brake, steer, drift };
+  }
+
+  /**
+   * A stuck bot backs out with the wheel turned the other way; but when the car it is jammed against
+   * sits behind it, backing up only pushes into that car, so it pulls away forwards instead.
+   */
+  private unstick(r: Racer, steer: number): { throttle: number; brake: number; steer: number } {
+    const fx = Math.sin(r.heading);
+    const fz = Math.cos(r.heading);
+    let near: Racer | null = null;
+    let best = (CAR_R * 2.5) ** 2;
+    for (const o of this.racers) {
+      if (o === r || o.fallingT > 0) continue;
+      const d2 = (o.x - r.x) ** 2 + (o.z - r.z) ** 2;
+      if (d2 < best) {
+        best = d2;
+        near = o;
+      }
+    }
+    if (near) {
+      const dx = near.x - r.x;
+      const dz = near.z - r.z;
+      const ahead = (dx * fx + dz * fz) / (Math.sqrt(best) || 1);
+      if (ahead < -0.2) {
+        // the jam is behind: drive off, turning away from it
+        const side = dx * fz - dz * fx;
+        return { throttle: 1, brake: 0, steer: side > 0 ? 1 : -1 };
+      }
+    }
+    return { throttle: 0, brake: 1, steer: -steer };
   }
 
   /** 0 = keep the item for now; otherwise the direction to use it in (1 forward, -1 backwards) */
@@ -2929,9 +3089,9 @@ export class Game {
           const dist = Math.hypot(dx, dz);
           if (dist > 75 || dist < 3) continue;
           const dot = (dx * fx + dz * fz) / dist;
+          // the shot flies straight, so only a rival right in line is worth it
           if (dot > 0.985) return 1;
-          // a rival right on our tail: freeze it
-          if (dot < -0.9 && dist < 45) return -1;
+          if (dot < -0.985 && dist < 45) return -1;
         }
         return yes(r.ai.holdT > 9);
       }
@@ -2945,8 +3105,14 @@ export class Game {
           if (dist < 35 && dx * fx + dz * fz < 0) return 1;
         }
         return yes(r.ai.holdT > 7);
-      case 'boost':
-        return yes(curv < 0.008 || r.ai.holdT > 5);
+      case 'boost': {
+        // three seconds of boost: only with a long straight ahead, and not into a shortcut's narrow entrance
+        if (r.ai.scTake >= 0) return 0;
+        const tr = this.track;
+        let c = curv;
+        if (!tr.oval) for (let k = 0; k < 150 && c < 0.012; k += 6) c = Math.max(c, Math.abs(tr.sampleAt(r.lastD + k).curv));
+        return yes(c < 0.012 || r.ai.holdT > 9);
+      }
       case 'fly': {
         const tr = this.track;
         if (tr.gap && tr.ahead(r.lastD, tr.gap.rampStart) < 60) return 1;
@@ -3100,7 +3266,7 @@ export class Game {
     this.cb.onHud({
       phase: this.phase,
       countdown: this.phase === 'intro' ? 0 : Math.max(0, Math.ceil(this.countdown - 1)),
-      speedKmh: Math.round(Math.abs(p.speed) * 3.6),
+      speedKmh: Math.min(TOP_KMH, Math.round(Math.abs(p.speed) * KMH_PER_MS)),
       gear: p.gearbox.gear,
       place: p.place,
       total: this.racers.length,
@@ -3143,7 +3309,7 @@ export class Game {
     r.pitchVis += (pitchTarget - r.pitchVis) * damp(5, dt || 1);
     m.body.rotation.set(r.pitchVis, r.spinVis, r.rollVis, 'YXZ');
     if (r.fallingT > 0) m.body.rotation.x = Math.min(0.9, (1.6 - r.fallingT) * 0.8);
-    const spin = (r.speed * dt) / m.wheelRadius;
+    const spin = (r.speed * dt) / (m.wheelRadius * CAR_SCALE);
     for (const w of m.wheels) w.rotation.x += spin;
     for (const fp of m.frontPivots) fp.rotation.y = -r.steer * 0.45;
     r.shieldMesh.visible = r.shieldT > 0 && (r.shieldT > 1.2 || Math.sin(this.time * 20) > 0);
@@ -3381,7 +3547,7 @@ export class Game {
       const k = clamp(this.introT / this.introLen, 0, 1);
       const e = k * k * (3 - 2 * k);
       const a = r.heading + Math.PI * 0.3 + Math.PI * 0.7 * e;
-      const dist = 17 - 6.5 * e;
+      const dist = (17 - 6.5 * e) * CHASE;
       this.camPos.set(r.x + Math.sin(a) * dist, 5.5 - 1.1 * e, r.z + Math.cos(a) * dist);
       this.camLook.set(r.x + Math.sin(r.heading) * 3 * e, 1.2, r.z + Math.cos(r.heading) * 3 * e);
       this.camYaw = r.heading;
@@ -3393,15 +3559,15 @@ export class Game {
     if (r.fallingT <= 0) {
       const yawTarget = r.heading + (r.speed < -2 ? 0 : 0);
       this.camYaw += wrapAngle(yawTarget - this.camYaw) * damp(4.5, dt);
-      const dist = (portrait ? 13 : 10.5) + ratio * 2.5;
-      const height = (portrait ? 5.6 : 4.4) + ratio * 0.6;
+      const dist = ((portrait ? 13 : 10.5) + ratio * 2.5) * CHASE;
+      const height = ((portrait ? 5.6 : 4.4) + ratio * 0.6) * CHASE;
       const desired = this.tmpV.set(
         r.x - Math.sin(this.camYaw) * dist,
         Math.max(r.y, 0) * 0.8 + height,
         r.z - Math.cos(this.camYaw) * dist,
       );
       this.camPos.lerp(desired, damp(8, dt));
-      const look = new THREE.Vector3(r.x + Math.sin(this.camYaw) * 7, r.y + 1.4, r.z + Math.cos(this.camYaw) * 7);
+      const look = new THREE.Vector3(r.x + Math.sin(this.camYaw) * 7, r.y + 1.4 * CHASE, r.z + Math.cos(this.camYaw) * 7);
       this.camLook.lerp(look, damp(12, dt));
     } else {
       this.camLook.lerp(new THREE.Vector3(r.x, r.y, r.z), damp(6, dt));

@@ -38,6 +38,7 @@ export class Connection {
    *  arrives delays it by up to 30 ms on a phone, which is not network latency) */
   private recent: number[] = [];
   private lastHeard = 0;
+  private lastBeat = performance.now();
   private timer = 0;
   private retryTimer = 0;
   /** limits one attempt: a wrong IP / firewalled port otherwise hangs for 20 s and more */
@@ -213,9 +214,15 @@ export class Connection {
   }
 
   private beat = () => {
+    const now = performance.now();
+    // this timer itself ran late (page frozen in the background, phone waking up, a long frame):
+    // messages that arrived meanwhile are still queued behind it, so that time is not the host's silence
+    const late = now - this.lastBeat - (this.online ? ONLINE.PING_MS : NET.PING_MS);
+    this.lastBeat = now;
+    if (late > 1000) this.lastHeard += late;
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    if (performance.now() - this.lastHeard > (this.online ? ONLINE.DEAD_AFTER_MS : NET.DEAD_AFTER_MS)) {
+    if (now - this.lastHeard > (this.online ? ONLINE.DEAD_AFTER_MS : NET.DEAD_AFTER_MS)) {
       // silent socket (Wi-Fi off, host gone): drop it and go through the reconnect logic
       this.drop(ws);
       return;

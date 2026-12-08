@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { CARS } from '../data/cars';
+import { CARS, carId } from '../data/cars';
 import { DEFAULT_LOOK } from '../data/cosmetics';
 import { detectLang, setLang, type Lang } from '../i18n';
 import type { Accessory, Difficulty, DriverLook, Paint, Quality } from '../game/types';
@@ -42,10 +42,13 @@ const LEGACY_KEY = 'turbo-rush-3d-save-v1';
 const isMobile = () =>
   typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0 && Math.min(window.innerWidth, window.innerHeight) < 900;
 
+/** the first free car: every new save owns it */
+const FIRST_FREE = (CARS.find((c) => c.price === 0) ?? CARS[0]).id;
+
 const DEFAULT: SaveData = {
   coins: 300,
   owned: CARS.filter((c) => c.price === 0).map((c) => c.id),
-  selectedCar: CARS[0].id,
+  selectedCar: FIRST_FREE,
   muted: false,
   // three extra scene renders per frame are too much for most phones
   mirrors: !isMobile(),
@@ -102,14 +105,39 @@ export let garageImport: { added: number; total: number } | null = null;
 const isPaint = (p: unknown): p is Paint =>
   !!p && typeof p === 'object' && typeof (p as Paint).color === 'string' && typeof (p as Paint).accent === 'string';
 
+/**
+ * Cars of an earlier version of the game (saves, garages arriving from older LAN hosts) become the
+ * cars that replaced them: owned cars, paint jobs and the selected car carry over.
+ */
+function migrateCars(data: SaveData): SaveData {
+  const valid = new Set(CARS.map((c) => c.id));
+  const owned: string[] = [];
+  for (const raw of data.owned) {
+    if (typeof raw !== 'string') continue;
+    const id = carId(raw);
+    if (valid.has(id) && !owned.includes(id)) owned.push(id);
+  }
+  // a paint job saved under the new id wins over one carried over from the old car
+  const paints: Record<string, Paint> = {};
+  const stored = data.paints && typeof data.paints === 'object' ? Object.entries(data.paints) : [];
+  for (const exact of [false, true])
+    for (const [raw, p] of stored) {
+      const id = carId(raw);
+      if ((raw === id) === exact && valid.has(id) && isPaint(p)) paints[id] = { color: p.color, accent: p.accent };
+    }
+  return { ...data, owned, paints, selectedCar: typeof data.selectedCar === 'string' ? carId(data.selectedCar) : FIRST_FREE };
+}
+
 /** cars bought elsewhere join this save (never removes anything; coins stay as they are) */
 function mergeGarage(data: SaveData, g: GarageTransfer): SaveData {
   const valid = new Set(CARS.map((c) => c.id));
   const owned = [...data.owned];
   let added = 0;
   if (Array.isArray(g.owned)) {
-    for (const id of g.owned) {
-      if (typeof id === 'string' && valid.has(id) && !owned.includes(id)) {
+    for (const raw of g.owned) {
+      if (typeof raw !== 'string') continue;
+      const id = carId(raw);
+      if (valid.has(id) && !owned.includes(id)) {
         owned.push(id);
         added++;
       }
@@ -117,8 +145,12 @@ function mergeGarage(data: SaveData, g: GarageTransfer): SaveData {
   }
   const paints = { ...data.paints };
   if (g.paints && typeof g.paints === 'object') {
-    for (const [id, p] of Object.entries(g.paints)) if (valid.has(id) && isPaint(p)) paints[id] = { color: p.color, accent: p.accent };
+    for (const [raw, p] of Object.entries(g.paints)) {
+      const id = carId(raw);
+      if (valid.has(id) && isPaint(p)) paints[id] = { color: p.color, accent: p.accent };
+    }
   }
+  const picked = typeof g.selectedCar === 'string' ? carId(g.selectedCar) : '';
   const accessories = [...data.ownedAccessories];
   if (Array.isArray(g.ownedAccessories)) for (const a of g.ownedAccessories) if (typeof a === 'string' && !accessories.includes(a)) accessories.push(a);
   garageImport = { added, total: owned.length };
@@ -127,7 +159,7 @@ function mergeGarage(data: SaveData, g: GarageTransfer): SaveData {
     owned,
     paints,
     ownedAccessories: accessories,
-    selectedCar: typeof g.selectedCar === 'string' && owned.includes(g.selectedCar) ? g.selectedCar : data.selectedCar,
+    selectedCar: owned.includes(picked) ? picked : data.selectedCar,
     driver: g.driver && typeof g.driver === 'object' ? { ...data.driver, ...g.driver } : data.driver,
     netName: data.netName || (typeof g.netName === 'string' ? g.netName.slice(0, 24) : ''),
   };
@@ -154,8 +186,9 @@ function load(): SaveData {
   try {
     const stored = secureGet<Partial<SaveData>>(SAVE_NAME) ?? migratePlain<Partial<SaveData>>(LEGACY_KEY, SAVE_NAME);
     if (!stored || typeof stored !== 'object') return DEFAULT;
-    const data = { ...DEFAULT, ...stored } as SaveData;
+    let data = { ...DEFAULT, ...stored } as SaveData;
     if (!Array.isArray(data.owned)) data.owned = [...DEFAULT.owned];
+    data = migrateCars(data);
     if (typeof data.coins !== 'number' || !Number.isFinite(data.coins) || data.coins < 0) data.coins = DEFAULT.coins;
     data.driver = { ...DEFAULT_LOOK, ...data.driver };
     // free cars are always owned

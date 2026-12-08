@@ -34,7 +34,7 @@ async function until(cond: () => boolean | Promise<boolean>, ms: number, step = 
 }
 
 const LOOK = { skin: '#f1c27d', suit: '#e11d48', suitAccent: '#f8fafc', helmet: '#f8fafc', visor: '#0b1220', hair: '#1c1917', accessories: [] };
-const profile = (name: string): Profile => ({ name, carId: 'apex', paint: null, look: LOOK });
+const profile = (name: string): Profile => ({ name, carId: 'f2002', paint: null, look: LOOK });
 const SETTINGS: RoomSettings = { name: 'Friends', maxPlayers: 8, mode: 'race', mapId: 'city', theme: 'city', laps: 1, minutes: 1, items: true, private: true };
 const hex = (n: number) => crypto.randomBytes(n).toString('hex');
 

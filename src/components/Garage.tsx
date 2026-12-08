@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import CarPreview from './CarPreview';
+import { useCarThumb } from './carThumbs';
 import { CoinBadge, ScreenShell, StatBar, Swatches, TopBar } from './ui';
-import { CARS, carDesc, carParams, getCar, massKg, paintedCar, zeroTo100 } from '../data/cars';
+import { CARS, carDesc, gameKmh, getCar, massKg, paintedCar, zeroTo100 } from '../data/cars';
 import { ACCESSORIES, HAIR_COLORS, HELMET_COLORS, PAINT_COLORS, SKIN_TONES, SUIT_COLORS, VISOR_COLORS, accessorySlot } from '../data/cosmetics';
 import { fmtNum, t, useLang, type TKey } from '../i18n';
 import type { SaveData } from '../store/save';
-import type { Accessory, DriverLook } from '../game/types';
+import type { Accessory, CarDef, DriverLook } from '../game/types';
 
 interface Props {
   save: SaveData;
@@ -15,7 +16,24 @@ interface Props {
 
 type Tab = 'cars' | 'paint' | 'driver';
 
-const BODY_ICON: Record<string, string> = { f1: '🏎️', kart: '🛞', van: '🚐', suv: '🚙', buggy: '🏜️' };
+const BODY_ICON: Record<string, string> = { f1: '🏎️', gt: '🏁', proto: '⏱️', rally: '🌲', hyper: '🚀' };
+
+/** the card's picture: the car's own 3D model; its colours and class icon while it is being drawn */
+function CarPicture({ car }: { car: CarDef }) {
+  const url = useCarThumb(car);
+  return (
+    <div
+      className="relative mb-3 aspect-[16/9] overflow-hidden rounded-xl"
+      style={{ background: `radial-gradient(circle at 50% 70%, ${car.color}55, ${car.accent}22 55%, #0b0f17 100%)` }}
+    >
+      {url ? (
+        <img src={url} alt={car.name} draggable={false} className="h-full w-full animate-fadeIn object-cover" />
+      ) : (
+        <div className="flex h-full items-center justify-center text-3xl opacity-70 drop-shadow">{BODY_ICON[car.body] ?? '🚗'}</div>
+      )}
+    </div>
+  );
+}
 
 export default function Garage({ save, update, onBack }: Props) {
   useLang();
@@ -27,7 +45,6 @@ export default function Garage({ save, update, onBack }: Props) {
   const owned = save.owned.includes(base.id);
   const selected = save.selectedCar === base.id;
   const canBuy = save.coins >= base.price;
-  const p = carParams(base);
 
   const buy = () => {
     if (owned || !canBuy) return;
@@ -107,13 +124,17 @@ export default function Garage({ save, update, onBack }: Props) {
             <div className="space-y-4 p-5 sm:p-6">
               <div className="flex flex-wrap items-end justify-between gap-2">
                 <h2 className="font-display text-3xl sm:text-4xl">{base.name}</h2>
-                <span className="text-sm text-white/60">{t('garage.maxSpeed', { v: Math.round(p.maxSpeed * 3.6) })}</span>
+                <span className="text-sm text-white/60">
+                  {t('garage.maxSpeed', { v: gameKmh(base) })}
+                  {base.realKmh > gameKmh(base) && <span className="text-white/40"> · {t('garage.realSpeed', { v: base.realKmh })}</span>}
+                </span>
               </div>
               <p className="text-white/70">{carDesc(base)}</p>
               <div className="flex flex-wrap gap-2 text-xs font-bold">
                 <span className="rounded-full bg-white/10 px-3 py-1">⏱ {t('garage.zeroTo100', { v: zeroTo100(base).toFixed(1) })}</span>
                 <span className="rounded-full bg-white/10 px-3 py-1">⚖️ {t('garage.mass', { v: fmtNum(massKg(base)) })}</span>
                 <span className="rounded-full bg-white/10 px-3 py-1">⚙️ {base.engine.toUpperCase()}</span>
+                <span className="rounded-full bg-white/10 px-3 py-1">📅 {base.year}</span>
               </div>
               <div className="space-y-2.5">
                 <StatBar label={t('stat.speed')} value={base.stats.speed} color="from-rose-400 to-orange-400" />
@@ -156,14 +177,11 @@ export default function Garage({ save, update, onBack }: Props) {
                     active ? 'bg-white/15 ring-pink-400' : 'bg-white/[0.05] ring-white/10 hover:bg-white/10'
                   }`}
                 >
-                  <div
-                    className="mb-3 h-16 rounded-xl"
-                    style={{ background: `linear-gradient(135deg, ${c.color}, ${c.accent})`, boxShadow: c.glow ? `0 0 18px ${c.glow}` : undefined }}
-                  >
-                    <div className="flex h-full items-center justify-center text-3xl drop-shadow">{BODY_ICON[c.body] ?? '🚗'}</div>
-                  </div>
+                  <CarPicture car={c} />
                   <div className="truncate font-display text-sm">{c.name}</div>
-                  <div className="text-xs text-white/50">{t(`body.${c.body}` as TKey)}</div>
+                  <div className="truncate text-xs text-white/50">
+                    {t(`body.${c.body}` as TKey)} · {c.year}
+                  </div>
                   <div className="mt-1 text-xs font-bold">
                     {save.selectedCar === c.id ? (
                       <span className="text-emerald-300">{t('garage.inGame')}</span>

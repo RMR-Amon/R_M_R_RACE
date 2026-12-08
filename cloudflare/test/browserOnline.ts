@@ -16,7 +16,9 @@ import { Page, errors, launchBrowser, outside, send, sleep, sockets } from '../.
 import { startWorker, type LocalWorker } from './worker';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const SITE = 5173;
+/** the site's port: 5173 like `npm run dev`; set RMR_SITE_PORT while a dev server is using it */
+const SITE = Number(process.env.RMR_SITE_PORT) || 5173;
+const ORIGINS = { ALLOWED_ORIGINS: `http://localhost:${SITE},http://127.0.0.1:${SITE}` };
 const PROXY = 8818;
 const WORKER = 8828;
 /** one-way delay of the simulated internet connection */
@@ -120,7 +122,7 @@ async function main() {
     return p;
   };
   try {
-    worker = await startWorker(WORKER, { LOBBY_COUNTDOWN: '15' });
+    worker = await startWorker(WORKER, { ...ORIGINS, LOBBY_COUNTDOWN: '15' });
     browser = await launchBrowser(['localhost', '127.0.0.1']);
     console.log(`\n[1] Menu (${path.basename(browser.exe)}; simulated internet: ${DELAY}–${DELAY + JITTER} ms each way)`);
     const A = await open('A');
@@ -286,7 +288,7 @@ async function main() {
     await B.waitText('Quick Play', 6000);
     check('…and leads back to the multiplayer menu', true);
     await C.shot('o8-offline.png');
-    worker = await startWorker(WORKER);
+    worker = await startWorker(WORKER, ORIGINS);
     await C.waitText('Online:', 30000);
     check('the menu recovers by itself', true);
     worker.stop();

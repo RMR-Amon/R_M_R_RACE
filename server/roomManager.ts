@@ -41,6 +41,11 @@ export class RoomManager {
     return n;
   }
 
+  /** the server was frozen for `ms`: dropped players could not reconnect meanwhile */
+  onStall(ms: number) {
+    for (const r of this.rooms.values()) r.onStall(ms);
+  }
+
   tick(now: number) {
     for (const r of [...this.rooms.values()]) r.tick(now);
   }

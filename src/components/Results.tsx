@@ -98,8 +98,8 @@ export default function Results({ result, totalCoins, passed, online = false, on
           {result.rows.map((r, i) => (
             <div
               key={r.name + i}
-              style={{ animationDelay: `${200 + i * 90}ms` }}
-              className={`grid animate-slideUp grid-cols-[2.5rem_1fr_auto_auto] items-center gap-x-3 px-4 py-2.5 ${
+              style={{ animationDelay: `${200 + Math.min(i, 10) * 90}ms` }}
+              className={`grid animate-slideUp grid-cols-[2.5rem_1fr_auto_auto] items-center gap-x-3 px-4 ${result.rows.length > 10 ? 'py-1.5' : 'py-2.5'} ${
                 r.isPlayer ? 'bg-white/15' : i % 2 ? 'bg-white/[0.03]' : ''
               }`}
             >

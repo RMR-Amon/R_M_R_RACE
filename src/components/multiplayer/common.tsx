@@ -123,6 +123,8 @@ export function profileFromSave(save: SaveData): Profile {
 }
 
 export function errorText(code: NetFatal, detail?: string) {
+  // "room full" names the occupancy when the server sends it (e.g. "20/20")
+  if (code === 'roomFull' && detail) return t('err.roomFullN', { detail });
   return t(`err.${code}` as TKey, { detail: detail ?? '' });
 }
 

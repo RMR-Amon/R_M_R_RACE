@@ -1,7 +1,7 @@
 {
   "name": "r_m_r_race",
   "private": true,
-  "version": "1.4.0",
+  "version": "1.5.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host",
@@ -11,7 +11,9 @@
     "server": "tsx server/cli.ts",
     "start": "node server/start.mjs",
     "test:lan": "tsx server/test/lanTest.ts",
+    "test:scale": "tsx server/test/scaleTest.ts",
     "test:browser": "tsx server/test/browserE2E.ts",
+    "test:browser:scale": "tsx server/test/browserScale.ts",
     "online:install": "npm --prefix cloudflare install",
     "online:dev": "npm --prefix cloudflare run dev",
     "online:typecheck": "npm --prefix cloudflare run typecheck",
@@ -24,7 +26,9 @@
     "desktop:e2e": "npm run build && npm run desktop:bundle && node electron/launch.mjs --e2e",
     "dist:win": "npm run build && npm run desktop:bundle && electron-builder --win",
     "dist:mac": "npm run build && npm run desktop:bundle && electron-builder --mac",
-    "dist:linux": "npm run build && npm run desktop:bundle && electron-builder --linux"
+    "dist:linux": "npm run build && npm run desktop:bundle && electron-builder --linux",
+    "cars:lab": "tsx server/test/carLab.ts",
+    "tracks:audit": "tsx server/test/trackAudit.ts"
   },
   "dependencies": {
     "react": "18.3.1",

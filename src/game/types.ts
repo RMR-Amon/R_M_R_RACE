@@ -2,7 +2,8 @@ import type { RaceLink } from '../net/raceLink';
 
 export type ThemeId = 'city' | 'desert' | 'ocean' | 'pixel' | 'candy' | 'snow' | 'jungle' | 'volcano' | 'harbor' | 'autumn';
 
-export type BodyType = 'sport' | 'muscle' | 'f1' | 'suv' | 'buggy' | 'cyber' | 'retro' | 'kart' | 'van';
+/** class of the car: Formula 1, GT racing, Le Mans prototypes, rally, supercar / hypercar racing */
+export type BodyType = 'f1' | 'gt' | 'proto' | 'rally' | 'hyper';
 
 export interface CarStats {
   /** All stats are 1..10 */
@@ -14,19 +15,25 @@ export interface CarStats {
 }
 
 /** Engine layout — drives the synthesized engine sound */
-export type EngineKind = 'i4' | 'v6' | 'v8' | 'v12' | 'single' | 'electric' | 'diesel' | 'f1' | 'boxer';
+export type EngineKind = 'i4' | 'i5' | 'v6' | 'v8' | 'v10' | 'v12' | 'single' | 'electric' | 'diesel' | 'f1' | 'f1h' | 'boxer';
 
 export interface CarDef {
   id: string;
   name: string;
+  /** model year of the car shown */
+  year: number;
   body: BodyType;
   color: string;
   accent: string;
   /** Optional glow colour (neon trims) */
   glow?: string;
   price: number;
+  /** the real car's top speed (km/h) */
+  realKmh: number;
   stats: CarStats;
   engine: EngineKind;
+  /** race number on the car (0 = none) */
+  num: number;
 }
 
 /** Physical parameters derived from stats */

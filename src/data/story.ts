@@ -25,16 +25,16 @@ const CHAPTER_MAPS = ['city', 'desert', 'ocean', 'pixel', 'candy', 'frost', 'rui
 const ALL_MAPS = ['city', 'frost', 'desert', 'ruins', 'ocean', 'lava', 'pixel', 'docks', 'candy', 'harvest', 'aurora', 'vines', 'ash', 'bay', 'maple'];
 
 export const BOSSES: Boss[] = [
-  { carId: 'viper', look: { skin: '#f1c27d', suit: '#facc15', suitAccent: '#111827', helmet: '#facc15', visor: '#111827', hair: '#dc2626', accessories: ['shades'] } },
-  { carId: 'dune', look: { skin: '#c68642', suit: '#f97316', suitAccent: '#fde68a', helmet: '#f5deb3', visor: '#7c2d12', hair: '#1c1917', accessories: ['scarf'] } },
-  { carId: 'glacier', look: { skin: '#ffdbac', suit: '#0ea5e9', suitAccent: '#f8fafc', helmet: '#f8fafc', visor: '#1e3a8a', hair: '#f5f5f4', accessories: ['cap'] } },
-  { carId: 'kart', look: { skin: '#e0ac69', suit: '#e11d48', suitAccent: '#2563eb', helmet: '#e11d48', visor: '#22d3ee', hair: '#4a2f1a', accessories: ['crown'] } },
-  { carId: 'sugar', look: { skin: '#ffdbac', suit: '#ec4899', suitAccent: '#fde68a', helmet: '#ec4899', visor: '#a855f7', hair: '#d6a756', accessories: ['chain', 'glasses'] } },
-  { carId: 'shadow', look: { skin: '#8d5524', suit: '#111827', suitAccent: '#ef4444', helmet: '#111827', visor: '#ef4444', hair: '#1c1917', accessories: ['cape'] } },
-  { carId: 'inferno', look: { skin: '#c68642', suit: '#b91c1c', suitAccent: '#f97316', helmet: '#f97316', visor: '#111827', hair: '#1c1917', accessories: ['mohawk'] } },
-  { carId: 'neon', look: { skin: '#5c3a21', suit: '#7c3aed', suitAccent: '#22d3ee', helmet: '#06b6d4', visor: '#a855f7', hair: '#2563eb', accessories: ['headphones'] } },
-  { carId: 'apex', look: { skin: '#f1c27d', suit: '#22c55e', suitAccent: '#111827', helmet: '#22c55e', visor: '#e5e7eb', hair: '#ec4899', accessories: ['shades', 'chain'] } },
-  { carId: 'golden', look: { skin: '#e0ac69', suit: '#eab308', suitAccent: '#f8fafc', helmet: '#eab308', visor: '#111827', hair: '#1c1917', accessories: ['crown', 'cape'] } },
+  { carId: 'polo', look: { skin: '#f1c27d', suit: '#facc15', suitAccent: '#111827', helmet: '#facc15', visor: '#111827', hair: '#dc2626', accessories: ['shades'] } },
+  { carId: 'quattro', look: { skin: '#c68642', suit: '#f97316', suitAccent: '#fde68a', helmet: '#f5deb3', visor: '#7c2d12', hair: '#1c1917', accessories: ['scarf'] } },
+  { carId: 'r8lms', look: { skin: '#ffdbac', suit: '#0ea5e9', suitAccent: '#f8fafc', helmet: '#f8fafc', visor: '#1e3a8a', hair: '#f5f5f4', accessories: ['cap'] } },
+  { carId: 'gtrgt3', look: { skin: '#e0ac69', suit: '#e11d48', suitAccent: '#2563eb', helmet: '#e11d48', visor: '#22d3ee', hair: '#4a2f1a', accessories: ['crown'] } },
+  { carId: 'gt40', look: { skin: '#ffdbac', suit: '#ec4899', suitAccent: '#fde68a', helmet: '#ec4899', visor: '#a855f7', hair: '#d6a756', accessories: ['chain', 'glasses'] } },
+  { carId: 'f1gtr', look: { skin: '#8d5524', suit: '#111827', suitAccent: '#ef4444', helmet: '#111827', visor: '#ef4444', hair: '#1c1917', accessories: ['cape'] } },
+  { carId: 'clkgtr', look: { skin: '#c68642', suit: '#b91c1c', suitAccent: '#f97316', helmet: '#f97316', visor: '#111827', hair: '#1c1917', accessories: ['mohawk'] } },
+  { carId: 'p919', look: { skin: '#5c3a21', suit: '#7c3aed', suitAccent: '#22d3ee', helmet: '#06b6d4', visor: '#a855f7', hair: '#2563eb', accessories: ['headphones'] } },
+  { carId: 'valkyrie', look: { skin: '#f1c27d', suit: '#22c55e', suitAccent: '#111827', helmet: '#22c55e', visor: '#e5e7eb', hair: '#ec4899', accessories: ['shades', 'chain'] } },
+  { carId: 'rb19', look: { skin: '#e0ac69', suit: '#eab308', suitAccent: '#f8fafc', helmet: '#eab308', visor: '#111827', hair: '#1c1917', accessories: ['crown', 'cape'] } },
 ];
 
 function chapterDifficulty(ch: number, duel: boolean): Difficulty {

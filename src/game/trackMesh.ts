@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { SC_CURB, SC_HALF, type Kicker, type Shortcut, type Track } from './track';
+import { SC_CURB, SC_HALF, SC_NOSE, type Kicker, type Shortcut, type Track } from './track';
 import type { ThemeId } from './types';
 import { THEME_STYLES } from './themes';
 import {
@@ -472,14 +472,85 @@ function buildShortcut(
     const curb = new THREE.Mesh(scRibbon(sc, side < 0 ? b : a, side < 0 ? a : b, 0.045, 0.045, 4, skip), curbMat);
     curb.receiveShadow = true;
     group.add(curb);
-    // walls only where the shortcut is off the main road
+    // walls only where the shortcut is off the main road; on the island side near the ends they
+    // start at the island's blunt nose (the thinner part of the island is open, see SC_NOSE)
     const lat = side * (SC_HALF + SC_CURB);
-    const wallSkip = (i: number) => at(i, lat) < 0.2 || at(i + 1, lat) < 0.2;
+    const need = (i: number) => (track.noseSide(sc, sc.pts[i].s) === side ? SC_NOSE : 0.2);
+    const wallSkip = (i: number) => at(i, lat) < need(i) || at(i + 1, lat) < need(i + 1);
     group.add(new THREE.Mesh(scRibbon(sc, lat, lat, 0, WALL_H, 6, wallSkip), wallMat));
     const topB = lat + side * 0.6;
     group.add(new THREE.Mesh(scRibbon(sc, side < 0 ? topB : lat, side < 0 ? lat : topB, WALL_H, WALL_H, 6, wallSkip), wallMat));
     group.add(new THREE.Mesh(scRibbon(sc, topB, topB, 0, WALL_H, 6, wallSkip), wallMat));
   }
+  buildNoses(group, track, sc, curbMat);
+}
+
+/**
+ * The open tip of the island at each end of a shortcut: a rumble-strip surface between the two
+ * wall lines up to the nose, and a striped crash cushion across the nose.
+ */
+function buildNoses(group: THREE.Group, track: Track, sc: Shortcut, curbMat: THREE.Material) {
+  const cushionMat = new THREE.MeshStandardMaterial({ map: noseTexture(), roughness: 0.6 });
+  const goreMat = (curbMat as THREE.MeshStandardMaterial).clone();
+  goreMat.side = THREE.DoubleSide;
+  for (const end of ['out', 'in'] as const) {
+    const nose = track.nose(sc, end);
+    if (!nose) continue;
+    // the gore: from the tip (the wall lines cross) to the nose (SC_NOSE apart)
+    const strip = nose.rows;
+    if (strip.length >= 2) {
+      const pos: number[] = [];
+      const uv: number[] = [];
+      const idx: number[] = [];
+      strip.forEach((r, i) => {
+        pos.push(r.p.x, 0.04, r.p.z, r.q.x, 0.04, r.q.z);
+        uv.push(0, i * 0.5, 1, i * 0.5);
+        if (i < strip.length - 1) {
+          const a = i * 2;
+          idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+        }
+      });
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      g.setIndex(idx);
+      g.computeVertexNormals();
+      const gore = new THREE.Mesh(g, goreMat);
+      gore.receiveShadow = true;
+      group.add(gore);
+    }
+    // the cushion across the nose: from the shortcut's wall to the main road's wall
+    const last = strip[strip.length - 1];
+    const A = new THREE.Vector3(last.p.x, 0, last.p.z);
+    const B = new THREE.Vector3(last.q.x, 0, last.q.z);
+    const len = A.distanceTo(B);
+    if (len < 1) continue;
+    const cushion = new THREE.Mesh(new THREE.BoxGeometry(len + 0.6, WALL_H + 0.2, 0.9), cushionMat);
+    cushion.position.set((A.x + B.x) / 2, (WALL_H + 0.2) / 2, (A.z + B.z) / 2);
+    // the box's x axis along A → B
+    cushion.rotation.y = Math.atan2(-(B.z - A.z), B.x - A.x);
+    cushion.castShadow = true;
+    group.add(cushion);
+  }
+}
+
+/** yellow and black chevrons of a crash cushion */
+function noseTexture() {
+  return canvasTexture('nose-cushion', 128, 64, (ctx, w, h) => {
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#111827';
+    for (let x = -h; x < w + h; x += 32) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x + 16, 0);
+      ctx.lineTo(x + 16 + h / 2, h / 2);
+      ctx.lineTo(x + 16, h);
+      ctx.lineTo(x, h);
+      ctx.lineTo(x + h / 2, h / 2);
+      ctx.fill();
+    }
+  });
 }
 
 /** A launch ramp: a wedge over part of the road width, steepening towards its lip */

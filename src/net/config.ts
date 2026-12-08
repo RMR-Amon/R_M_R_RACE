@@ -11,9 +11,9 @@ export const PROTOCOL_VERSION = 2;
  * online servers and clients must agree on this number. Raise it (and deploy the Worker together with
  * the site) when the messages, the tracks or the cars change; ordinary site updates leave it alone.
  */
-export const ONLINE_PROTOCOL = 2;
+export const ONLINE_PROTOCOL = 3;
 /** shown in the room list */
-export const GAME_VERSION = '1.4.0';
+export const GAME_VERSION = '1.5.0';
 
 /** the public website (a LAN page sends the player there to fetch the cars bought on the site) */
 export const SITE_URL = 'https://r-m-r-race.netlify.app/';

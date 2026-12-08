@@ -18,6 +18,9 @@ interface Props {
   onExit: () => void;
 }
 
+/** empty places drawn in the player list; more are summed up in one line */
+const SHOWN_FREE_SLOTS = 3;
+
 export default function Lobby({ save, update, onExit }: Props) {
   useLang();
   const view = useNet();
@@ -80,6 +83,8 @@ export default function Lobby({ save, update, onExit }: Props) {
     net.leave();
     onExit();
   };
+  const free = Math.max(0, room.settings.maxPlayers - room.players.length);
+  const full = free === 0;
 
   return (
     <ScreenShell>
@@ -100,19 +105,21 @@ export default function Lobby({ save, update, onExit }: Props) {
             <h2 className="mr-auto font-display text-lg uppercase tracking-wider text-white/80">
               {t('lobby.title')} · <span className="text-amber-300">{t('lobby.count', { n: room.players.length, max: room.settings.maxPlayers })}</span>
             </h2>
+            {full && <span className="rounded-full bg-rose-500/25 px-3 py-1 text-xs font-black uppercase tracking-wide text-rose-100 ring-1 ring-rose-400/40">{t('lobby.full')}</span>}
             {room.code && !room.kind && (
               <span className="rounded-2xl bg-white/10 px-3 py-1 font-display text-sm ring-1 ring-white/20">
                 🔒 {t('lobby.code')}: <span className="tracking-[0.3em] text-amber-300">{room.code}</span>
               </span>
             )}
           </div>
-          <div className="space-y-2">
+          {/* big rooms (up to NET.MAX_PLAYERS) use two columns so the whole grid stays on one screen */}
+          <div className={room.players.length > 6 ? 'grid gap-2 sm:grid-cols-2' : 'space-y-2'}>
             {room.players.map((p, i) => {
               const car = paintedCar(getCar(p.carId), p.paint ?? undefined);
               return (
                 <div
                   key={p.id}
-                  style={{ animationDelay: `${i * 50}ms` }}
+                  style={{ animationDelay: `${Math.min(i, 8) * 50}ms` }}
                   className={`flex animate-slideUp items-center gap-3 rounded-2xl px-3 py-2.5 ring-1 transition ${
                     p.id === view.you ? 'bg-white/[0.12] ring-pink-400/50' : 'bg-white/[0.05] ring-white/10'
                   } ${p.status !== 'online' ? 'opacity-60' : ''}`}
@@ -147,12 +154,19 @@ export default function Lobby({ save, update, onExit }: Props) {
                 </div>
               );
             })}
-            {Array.from({ length: Math.max(0, room.settings.maxPlayers - room.players.length) }, (_, i) => (
+            {/* a few free places are drawn; the rest is one line (a 20-player room would show 18 empty rows) */}
+            {Array.from({ length: Math.min(free, free > SHOWN_FREE_SLOTS ? SHOWN_FREE_SLOTS - 1 : SHOWN_FREE_SLOTS) }, (_, i) => (
               <div key={`free${i}`} className="flex items-center gap-3 rounded-2xl border-2 border-dashed border-white/10 px-3 py-2.5 text-sm text-white/30">
                 <span className="grid h-11 w-11 place-items-center rounded-2xl bg-white/5 text-xl">＋</span>
                 {t('lobby.freeSlot')}
               </div>
             ))}
+            {free > SHOWN_FREE_SLOTS && (
+              <div className="flex items-center gap-3 rounded-2xl border-2 border-dashed border-white/10 px-3 py-2.5 text-sm text-white/30">
+                <span className="grid h-11 w-11 place-items-center rounded-2xl bg-white/5 text-xl">＋</span>
+                {t('lobby.moreFree', { n: free - (SHOWN_FREE_SLOTS - 1) })}
+              </div>
+            )}
           </div>
           {room.kind === 'private' && room.code ? <InviteCode code={room.code} /> : room.kind === 'quick' ? <QuickHint /> : <InviteHint />}
         </section>
@@ -246,15 +260,25 @@ function HostSettings({ room, isHost }: { room: RoomState; isHost: boolean }) {
 }
 
 /** why the host cannot start yet (the host server checks the same rules) */
+/** "Ann, Bob, Cid, Dan +15": a full room's list would fill the bar */
+function names(list: { name: string }[], shown = 4) {
+  const head = list.slice(0, shown).map((p) => p.name).join(', ');
+  return list.length > shown ? `${head} +${list.length - shown}` : head;
+}
+
 function startBlocker(room: RoomState): string | null {
   if (room.players.length < NET.MIN_PLAYERS) return t('lobby.needPlayers', { n: NET.MIN_PLAYERS });
   const offline = room.players.filter((p) => p.status !== 'online');
-  if (offline.length) return t('lobby.needReady', { names: offline.map((p) => p.name).join(', ') });
+  if (offline.length) return t('lobby.needReady', { names: names(offline) });
   const waiting = room.players.filter((p) => !p.ready);
-  if (waiting.length) return t('lobby.needReady', { names: waiting.map((p) => p.name).join(', ') });
+  if (waiting.length) return t('lobby.needReady', { names: names(waiting) });
   // online rooms do not refuse slow connections (the delay adapts); LAN hosts do
-  const laggy = room.kind ? [] : room.players.filter((p) => p.ping < 0 || p.ping > NET.MAX_START_PING);
-  if (laggy.length) return t('lobby.badPing', { names: laggy.map((p) => p.name).join(', ') });
+  if (room.kind) return null;
+  // a player who just joined has no ping yet: that is not an unstable connection
+  const unmeasured = room.players.filter((p) => p.ping < 0);
+  if (unmeasured.length) return t('lobby.checkingPing', { names: names(unmeasured) });
+  const laggy = room.players.filter((p) => p.ping > NET.MAX_START_PING);
+  if (laggy.length) return t('lobby.badPing', { names: names(laggy) });
   return null;
 }
 

@@ -1,39 +1,95 @@
 import type { CarDef, CarParams, Paint } from '../game/types';
 import { t, type TKey } from '../i18n';
 
-/** Every car has a unique stat line, so each one drives differently */
+/**
+ * Thirty real racing cars, cheapest first (the order of the garage). The price follows the whole
+ * package: top speed, acceleration, handling and brakes. `realKmh` is the car's real top speed; in
+ * the game no car goes faster than TOP_KMH. Colours are the car's best-known livery (without logos);
+ * `num` is its race number (0 = none).
+ */
+const car = (id: string, name: string, year: number, body: CarDef['body'], engine: CarDef['engine'], color: string, accent: string, num: number, price: number, realKmh: number, s: [number, number, number, number]): CarDef => ({
+  id,
+  name,
+  year,
+  body,
+  engine,
+  color,
+  accent,
+  num,
+  price,
+  realKmh,
+  // the speed bar: 200 km/h = 5 … 300 km/h = 10
+  stats: { speed: Math.max(1, Math.min(10, Math.round(5 + (Math.min(TOP_KMH, realKmh) - 200) / 20))), accel: s[0], handling: s[1], braking: s[2], weight: s[3] },
+});
+
+/** no car is faster than this in the game (km/h), whatever its real top speed */
+export const TOP_KMH = 300;
+/**
+ * km/h shown per m/s of the simulation. The tracks, jumps and shortcuts are built for the
+ * simulation's speeds (at most 47 m/s without nitro), so the speedometer shows them on the real
+ * scale: the fastest cars reach 300 km/h, a 210 km/h rally car 210 km/h.
+ */
+export const KMH_PER_MS = TOP_KMH / 47;
+/** the simulation's top speed (m/s): nitro and jumps never take a car above TOP_KMH */
+export const MAX_MS = TOP_KMH / KMH_PER_MS;
+/** top speed of a car in the game (km/h) */
+export const gameKmh = (def: CarDef) => Math.min(TOP_KMH, def.realKmh);
+
 export const CARS: CarDef[] = [
-  { id: 'ember', name: 'Ember GT', body: 'sport', color: '#e11d2e', accent: '#111111', price: 0, engine: 'i4',
-    stats: { speed: 7, accel: 6, handling: 6, braking: 6, weight: 5 } },
-  { id: 'urban', name: 'Urban Hopper', body: 'retro', color: '#34d399', accent: '#f8fafc', price: 0, engine: 'i4',
-    stats: { speed: 4, accel: 7, handling: 8, braking: 7, weight: 3 } },
-  { id: 'titan', name: 'Titan X', body: 'suv', color: '#1e3a8a', accent: '#94a3b8', price: 0, engine: 'diesel',
-    stats: { speed: 5, accel: 4, handling: 4, braking: 6, weight: 9 } },
-  { id: 'kart', name: 'Turbo Kart', body: 'kart', color: '#22c55e', accent: '#facc15', price: 600, engine: 'single',
-    stats: { speed: 3, accel: 10, handling: 10, braking: 8, weight: 1 } },
-  { id: 'van', name: 'Party Van', body: 'van', color: '#f472b6', accent: '#fde68a', price: 500, engine: 'diesel',
-    stats: { speed: 4, accel: 3, handling: 3, braking: 4, weight: 10 } },
-  { id: 'viper', name: 'Viper Muscle', body: 'muscle', color: '#facc15', accent: '#0a0a0a', price: 800, engine: 'v8',
-    stats: { speed: 8, accel: 7, handling: 3, braking: 5, weight: 7 } },
-  { id: 'dune', name: 'Dune Rider', body: 'buggy', color: '#f97316', accent: '#1f2937', price: 900, engine: 'boxer',
-    stats: { speed: 5, accel: 8, handling: 7, braking: 5, weight: 4 } },
-  { id: 'glacier', name: 'Glacier', body: 'sport', color: '#bae6fd', accent: '#0ea5e9', price: 1200, engine: 'v6',
-    stats: { speed: 7, accel: 7, handling: 7, braking: 9, weight: 5 } },
-  { id: 'neon', name: 'Neon Phantom', body: 'cyber', color: '#6d28d9', accent: '#0f172a', glow: '#22d3ee', price: 1500, engine: 'electric',
-    stats: { speed: 7, accel: 10, handling: 6, braking: 7, weight: 6 } },
-  { id: 'sugar', name: 'Sugar Rush', body: 'retro', color: '#fb7185', accent: '#fff1f2', price: 1800, engine: 'i4',
-    stats: { speed: 6, accel: 8, handling: 9, braking: 6, weight: 3 } },
-  { id: 'inferno', name: 'Inferno V12', body: 'muscle', color: '#b91c1c', accent: '#f97316', price: 2500, engine: 'v12',
-    stats: { speed: 10, accel: 7, handling: 4, braking: 6, weight: 8 } },
-  { id: 'shadow', name: 'Shadow RS', body: 'cyber', color: '#111827', accent: '#ef4444', glow: '#ef4444', price: 3000, engine: 'v8',
-    stats: { speed: 9, accel: 8, handling: 8, braking: 8, weight: 5 } },
-  { id: 'apex', name: 'Apex F1', body: 'f1', color: '#f8fafc', accent: '#dc2626', price: 3500, engine: 'f1',
-    stats: { speed: 10, accel: 9, handling: 10, braking: 10, weight: 2 } },
-  { id: 'golden', name: 'Golden Legend', body: 'sport', color: '#eab308', accent: '#1c1917', glow: '#fde047', price: 5000, engine: 'v12',
-    stats: { speed: 10, accel: 9, handling: 8, braking: 8, weight: 6 } },
+  car('polo', 'Volkswagen Polo R WRC', 2016, 'rally', 'i4', '#f4f4f4', '#0b1f4d', 1, 0, 201, [8, 8, 6, 4]),
+  car('impreza', 'Subaru Impreza WRC', 2003, 'rally', 'boxer', '#0d3d91', '#f9d71c', 7, 0, 210, [7, 8, 7, 5]),
+  car('t16', 'Peugeot 205 Turbo 16', 1985, 'rally', 'i4', '#f4f4f2', '#0b3d91', 2, 0, 212, [9, 7, 6, 4]),
+  car('delta', 'Lancia Delta Integrale', 1992, 'rally', 'i4', '#f5f5f2', '#0a2a6b', 1, 1500, 220, [8, 8, 7, 4]),
+  car('lancer', 'Mitsubishi Lancer Evolution', 1999, 'rally', 'i4', '#d7141a', '#f4f4f4', 1, 1900, 220, [8, 9, 7, 5]),
+  car('quattro', 'Audi Sport quattro S1', 1985, 'rally', 'i5', '#f4f4f2', '#d10a11', 2, 2600, 230, [9, 7, 7, 5]),
+  car('gtrgt3', 'Nissan GT-R GT3', 2018, 'gt', 'v6', '#f2f3f5', '#c3002f', 23, 3800, 277, [7, 7, 8, 7]),
+  car('vantage', 'Aston Martin Vantage GT3', 2019, 'gt', 'v8', '#00665e', '#cddc00', 95, 4200, 285, [7, 8, 8, 7]),
+  car('r8lms', 'Audi R8 LMS GT3', 2021, 'gt', 'v10', '#f2f3f5', '#e0101f', 25, 4600, 285, [8, 8, 8, 6]),
+  car('gt40', 'Ford GT40', 1968, 'proto', 'v8', '#8ec5e8', '#f37021', 9, 5400, 330, [7, 6, 6, 6]),
+  car('p962c', 'Porsche 962C', 1987, 'proto', 'boxer', '#f4f4f2', '#0b2f6e', 17, 6000, 380, [7, 7, 7, 6]),
+  car('f1gtr', 'McLaren F1 GTR', 1995, 'gt', 'v12', '#123d2c', '#c9a24a', 51, 6500, 330, [8, 7, 7, 6]),
+  car('gt1', 'Porsche 911 GT1', 1998, 'gt', 'boxer', '#f2f3f5', '#d5001c', 26, 7000, 310, [8, 8, 7, 6]),
+  car('clkgtr', 'Mercedes-Benz CLK GTR', 1997, 'gt', 'v12', '#c3c7cc', '#1b1d22', 11, 7600, 330, [8, 8, 8, 7]),
+  car('fxxk', 'Ferrari FXX-K Evo', 2017, 'hyper', 'v12', '#d40000', '#1a1a1a', 88, 8400, 350, [8, 8, 8, 6]),
+  car('essenza', 'Lamborghini Essenza SCV12', 2020, 'hyper', 'v12', '#4a4f57', '#7ac943', 63, 8800, 330, [8, 8, 9, 6]),
+  car('sennagtr', 'McLaren Senna GTR', 2019, 'hyper', 'v8', '#ff7a00', '#1b1b1d', 0, 9200, 335, [9, 8, 8, 5]),
+  car('amgone', 'Mercedes-AMG ONE', 2022, 'hyper', 'f1h', '#bfc3c8', '#151618', 0, 10000, 352, [9, 8, 9, 7]),
+  car('valkyrie', 'Aston Martin Valkyrie AMR Pro', 2021, 'hyper', 'v12', '#0c4a3c', '#c4d600', 0, 11000, 360, [9, 9, 8, 4]),
+  car('r18', 'Audi R18', 2014, 'proto', 'diesel', '#e6e7ea', '#d10a11', 2, 11500, 336, [8, 9, 9, 5]),
+  car('p919', 'Porsche 919 Hybrid', 2017, 'proto', 'i4', '#f2f3f5', '#d5001c', 2, 12500, 340, [9, 9, 9, 4]),
+  car('gr010', 'Toyota GR010 Hybrid', 2021, 'proto', 'v6', '#151515', '#eb0a1e', 8, 13000, 340, [9, 9, 9, 5]),
+  car('p963', 'Porsche 963', 2023, 'hyper', 'v8', '#f2f3f5', '#d5001c', 6, 13500, 340, [9, 9, 10, 5]),
+  car('f499p', 'Ferrari 499P', 2023, 'proto', 'v6', '#d40000', '#ffd200', 51, 14000, 345, [9, 10, 9, 5]),
+  car('mp44', 'McLaren MP4/4', 1988, 'f1', 'f1h', '#e8322b', '#f4f4f4', 12, 15000, 340, [10, 9, 8, 2]),
+  car('fw14b', 'Williams FW14B', 1992, 'f1', 'f1', '#0b2a6b', '#f5c400', 5, 15500, 330, [9, 10, 10, 2]),
+  car('f2002', 'Ferrari F2002', 2002, 'f1', 'f1', '#d40000', '#f2f2f2', 1, 16500, 355, [10, 9, 10, 2]),
+  car('f2004', 'Ferrari F2004', 2004, 'f1', 'f1', '#d40000', '#f2f2f2', 1, 17500, 369, [10, 10, 10, 2]),
+  car('w11', 'Mercedes-AMG F1 W11', 2020, 'f1', 'f1h', '#141414', '#00a19c', 44, 19000, 360, [10, 10, 10, 3]),
+  car('rb19', 'Red Bull RB19', 2023, 'f1', 'f1h', '#1b2547', '#e1261c', 1, 20000, 350, [10, 10, 10, 3]),
 ];
 
-export const getCar = (id: string): CarDef => CARS.find((c) => c.id === id) ?? CARS[0];
+/** cars of earlier versions of the game and the car that replaced each (saves, LAN garages) */
+export const OLD_CARS: Record<string, string> = {
+  ember: 'lancer',
+  urban: 'impreza',
+  titan: 'delta',
+  kart: 'polo',
+  van: 'polo',
+  viper: 't16',
+  dune: 'quattro',
+  glacier: 'r8lms',
+  neon: 'vantage',
+  sugar: 'gtrgt3',
+  inferno: 'gt40',
+  shadow: 'gt1',
+  apex: 'f2002',
+  golden: 'fxxk',
+};
+
+/** the id of a car in this version (old ids are mapped to their replacement) */
+export const carId = (id: string) => OLD_CARS[id] ?? id;
+
+export const getCar = (id: string): CarDef => CARS.find((c) => c.id === carId(id)) ?? CARS[0];
 
 export const carDesc = (c: CarDef) => t(`car.${c.id}` as TKey);
 
@@ -41,23 +97,23 @@ export const carDesc = (c: CarDef) => t(`car.${c.id}` as TKey);
 export const paintedCar = (def: CarDef, paint?: Paint): CarDef => (paint ? { ...def, color: paint.color, accent: paint.accent } : def);
 
 /**
- * Converts the 1..10 stats into physics. Every stat is used by the simulation:
- * speed → top speed, accel → engine force (heavier cars pull less),
+ * Converts the car into physics. The real top speed (capped at TOP_KMH) gives the top speed;
+ * the 1..10 stats the rest: accel → engine force (heavier cars pull less),
  * handling → steering rate, tyre grip and drift control, braking → brake force,
  * weight → collision mass (pushes others, resists being shoved and keeps more speed in hits).
  * Units: metres / second.
  */
 export function carParams(def: CarDef): CarParams {
   const s = def.stats;
-  const gears = def.engine === 'electric' || def.engine === 'single' ? 1 : def.engine === 'f1' ? 8 : def.engine === 'diesel' ? 5 : 6;
+  const gears = def.engine === 'electric' || def.engine === 'single' ? 1 : def.engine === 'f1' || def.engine === 'f1h' ? 8 : def.engine === 'diesel' ? 5 : def.body === 'rally' ? 5 : 6;
   return {
-    maxSpeed: 29 + s.speed * 1.8, // 30.8 .. 47 (≈111 .. 169 km/h)
+    maxSpeed: gameKmh(def) / KMH_PER_MS, // 31.3 .. 47 (shown as 201 .. 300 km/h)
     accel: (6 + s.accel * 0.95) * (1.08 - s.weight * 0.016), // ≈ 8 .. 16.5
     turnRate: 0.92 + s.handling * 0.08, // 1.0 .. 1.72 rad/s
     brake: 14 + s.braking * 2.4, // 23.6 .. 38
     grip: 2.8 + s.handling * 0.5,
     mass: 0.5 + s.weight * 0.12,
-    drift: 0.55 + s.handling * 0.07 + (def.body === 'buggy' ? 0.2 : 0),
+    drift: 0.55 + s.handling * 0.07 + (def.body === 'rally' ? 0.2 : 0),
     gears,
   };
 }
@@ -67,7 +123,7 @@ export function zeroTo100(def: CarDef): number {
   const p = carParams(def);
   let v = 0;
   let time = 0;
-  const target = 100 / 3.6;
+  const target = 100 / KMH_PER_MS;
   while (v < target && time < 30) {
     const ratio = v / p.maxSpeed;
     v += p.accel * (1 - ratio * ratio * 0.85) * 0.01;

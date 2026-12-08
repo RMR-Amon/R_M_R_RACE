@@ -95,7 +95,25 @@ export interface Shortcut {
   dIn: number;
   /** main-road metres the shortcut skips */
   saves: number;
+  /**
+   * Side of the shortcut (sign of its lateral offset) that faces the island between it and the
+   * main road, at the entrance and at the exit: there the island starts with a blunt nose.
+   */
+  islandOut: 1 | -1;
+  islandIn: 1 | -1;
   gate: { x: number; z: number; tx: number; tz: number; width: number; s: number; brokenT: number };
+}
+
+/**
+ * The blunt nose of the island at one end of a shortcut. `rows` pair each wall point on the
+ * shortcut's island side (`p`) with the main road's wall beside it (`q`, `off` metres apart), from
+ * just before the tip where the two wall lines cross to the nose, the last row, where they are
+ * SC_NOSE apart. `s` is the nose's distance along the shortcut and `side` the island's side of it.
+ */
+export interface IslandNose {
+  rows: { p: { x: number; z: number }; q: { x: number; z: number }; off: number; s: number }[];
+  s: number;
+  side: 1 | -1;
 }
 
 export const STEP = 2;
@@ -104,6 +122,27 @@ export const CURB_W = 1.8;
 /** shortcut road: half width and curb */
 export const SC_HALF = 6.5;
 export const SC_CURB = 1.2;
+/** cars are drawn (and collide) this much bigger than real size: the world is built to an arcade scale */
+export const CAR_SCALE = 1.4;
+/** how far a car's centre keeps from the wall (the outer edge of the curb) */
+export const WALL_GAP = 1.05 * CAR_SCALE;
+/**
+ * A point this far inside the wall line may already be on a shortcut. It must lie inside the
+ * reach of a car pressed against the wall (WALL_GAP), or the shortcut entrance works like a wall.
+ */
+const SC_SWITCH = WALL_GAP + 0.6;
+/**
+ * The island between a shortcut and the main road starts (and ends) with a blunt nose this wide:
+ * where the island would be thinner, the gap between the two walls is open road. Otherwise a car
+ * cutting the corner into a shortcut catches a needle-sharp wall end and is thrown back.
+ */
+export const SC_NOSE = 6;
+/** a nose can only be this close to where the shortcut leaves or rejoins the main road (m along it) */
+const NOSE_ZONE = 60;
+/** race distance on a shortcut blends from the main road's own over this many metres from its ends */
+const SC_BLEND = 30;
+/** … and over this many metres out of the main road */
+const SC_BLEND_LAT = 8;
 /** widest apex curb (extra drivable width on the inside of a tight corner) */
 const APEX_MAX = 4.6;
 const TRACK_SCALE = 0.82;
@@ -269,11 +308,71 @@ export class Track {
    */
   project(x: number, z: number, hint = -1): Projection {
     const main = this.projectMain(x, z, hint);
-    if (this.shortcuts.length && Math.abs(main.lat) > this.halfWidth + CURB_W - 1.25 + this.extraAt(main.index, main.lat)) {
+    const ms = this.samples[main.index];
+    const far = (x - ms.x) ** 2 + (z - ms.z) ** 2 > (this.halfWidth + CURB_W + APEX_MAX + STEP) ** 2;
+    const edge = this.halfWidth + CURB_W - SC_SWITCH + this.extraAt(main.index, main.lat);
+    if (this.shortcuts.length && (far || Math.abs(main.lat) > edge)) {
       const sp = this.onShortcut(x, z);
-      if (sp) return sp;
+      if (sp) {
+        // near its ends the main road's own distance is exact; blending from it into the shortcut's
+        // keeps the race progress from jumping when a car moves between the two: by the distance
+        // along the shortcut, and by how far out of the main road the car is (none where it switches)
+        const sc = this.shortcuts[sp.sc];
+        const out = far ? 1 : (Math.abs(main.lat) - edge) / SC_BLEND_LAT;
+        const w = Math.min(1, out, Math.max(0, (sp.s - sc.sOut) / SC_BLEND), Math.max(0, (sc.sIn - sp.s) / SC_BLEND));
+        if (w < 1) {
+          let dd = sp.d - main.d;
+          if (dd > this.length / 2) dd -= this.length;
+          if (dd < -this.length / 2) dd += this.length;
+          sp.d = this.wrapD(main.d + dd * w);
+          sp.index = Math.round(sp.d / STEP) % this.samples.length;
+        }
+        return sp;
+      }
     }
     return main;
+  }
+
+  /** side of the shortcut with an island nose near `s` metres along it (0 = no nose there) */
+  noseSide(sc: Shortcut, s: number): 0 | 1 | -1 {
+    if (s < sc.sOut + NOSE_ZONE) return sc.islandOut;
+    if (s > sc.sIn - NOSE_ZONE) return sc.islandIn;
+    return 0;
+  }
+
+  private noses = new Map<Shortcut, (IslandNose | null)[]>();
+
+  /** the island's nose where a shortcut leaves (`out`) or rejoins (`in`) the main road, if it has one */
+  nose(sc: Shortcut, end: 'out' | 'in'): IslandNose | null {
+    let pair = this.noses.get(sc);
+    if (!pair) {
+      pair = [this.buildNose(sc, 'out'), this.buildNose(sc, 'in')];
+      this.noses.set(sc, pair);
+    }
+    return pair[end === 'out' ? 0 : 1];
+  }
+
+  private buildNose(sc: Shortcut, end: 'out' | 'in'): IslandNose | null {
+    const side = end === 'out' ? sc.islandOut : sc.islandIn;
+    const lat = side * (SC_HALF + SC_CURB);
+    const rows: IslandNose['rows'] = [];
+    for (const pt of sc.pts) {
+      if (this.noseSide(sc, pt.s) !== side || (end === 'out' ? pt.s > sc.length / 2 : pt.s < sc.length / 2)) continue;
+      const x = pt.x + pt.nx * lat;
+      const z = pt.z + pt.nz * lat;
+      const m = this.projectMain(x, z);
+      const sm = this.samples[m.index];
+      const ms = Math.sign(m.lat) || 1;
+      const off = Math.abs(m.lat) - (this.halfWidth + CURB_W + this.extraAt(m.index, m.lat));
+      rows.push({ p: { x, z }, q: { x: x - sm.nx * ms * off, z: z - sm.nz * ms * off }, off, s: pt.s });
+    }
+    if (end === 'in') rows.reverse();
+    // from the tip (the wall lines cross) to the nose (SC_NOSE apart)
+    const t0 = rows.findIndex((r) => r.off > 0);
+    if (t0 < 0) return null;
+    let t1 = t0;
+    while (t1 < rows.length - 1 && rows[t1].off < SC_NOSE) t1++;
+    return { rows: rows.slice(Math.max(0, t0 - 1), t1 + 1), s: rows[t1].s, side };
   }
 
   /** extra (apex curb) width at a sample on the side of `lat` */
@@ -282,8 +381,11 @@ export class Track {
     return a.length ? a[index] : 0;
   }
 
-  /** the point on a shortcut, or null when it is not inside any shortcut corridor */
-  onShortcut(x: number, z: number, margin = 2): Projection | null {
+  /**
+   * The point on a shortcut, or null when it is not inside any shortcut corridor (widened by
+   * `margin`, and near the ends by the open nose too unless `nose` is false).
+   */
+  onShortcut(x: number, z: number, margin = 2, nose = true): Projection | null {
     let best: Projection | null = null;
     let bestLat = Infinity;
     for (let k = 0; k < this.shortcuts.length; k++) {
@@ -298,13 +400,15 @@ export class Track {
           bi = i;
         }
       }
-      if (bd > (sc.halfWidth + SC_CURB + margin + STEP) ** 2) continue;
+      const wide = margin + (nose ? SC_NOSE : 0);
+      if (bd > (sc.halfWidth + SC_CURB + wide + STEP) ** 2) continue;
       const p = sc.pts[bi];
       const dx = x - p.x;
       const dz = z - p.z;
       const lat = dx * p.nx + dz * p.nz;
       const s = p.s + dx * p.tx + dz * p.tz;
-      if (s < 0 || s > sc.length || Math.abs(lat) > sc.halfWidth + SC_CURB + margin) continue;
+      const m = nose && this.noseSide(sc, s) === Math.sign(lat) ? wide : margin;
+      if (s < 0 || s > sc.length || Math.abs(lat) > sc.halfWidth + SC_CURB + m) continue;
       if (Math.abs(lat) >= bestLat) continue;
       bestLat = Math.abs(lat);
       const d = this.scToD(sc, s);
@@ -349,6 +453,7 @@ export class Track {
     const n = this.samples.length;
     let best = -1;
     let bestD = Infinity;
+    let edge = false;
     if (hint >= 0) {
       for (let k = -40; k <= 40; k++) {
         const i = (hint + k + n) % n;
@@ -357,10 +462,12 @@ export class Track {
         if (dd < bestD) {
           bestD = dd;
           best = i;
+          edge = k === -40 || k === 40;
         }
       }
     }
-    if (best < 0 || bestD > (this.halfWidth * 3) ** 2) {
+    // far from the road, or nearest at the end of the searched stretch: not the real nearest point
+    if (best < 0 || edge || bestD > (this.halfWidth * 3) ** 2) {
       for (let i = 0; i < n; i++) {
         const s = this.samples[i];
         const dd = (s.x - x) ** 2 + (s.z - z) ** 2;
@@ -581,8 +688,12 @@ export class Track {
     for (let d = 120; d < L - 60; d += boostEvery + rng.range(-40, 40)) {
       const len = 14;
       if (!free(d - 4, d + len + 4)) continue;
-      // prefer straight sections
-      if (Math.abs(this.sampleAt(d).curv) > 0.018) continue;
+      // only where the road stays fairly straight well past the pad (the boost lasts ~2 s and the
+      // extra speed takes as long again to fade), and not right before a shortcut: its narrow
+      // entrance cannot be taken at boost speed
+      let bend = 0;
+      if (!this.arena) for (let k = -10; k <= len + 160; k += STEP * 2) bend = Math.max(bend, Math.abs(this.sampleAt(d + k).curv));
+      if (bend > 0.014 || this.shortcuts.some((sc) => this.ahead(d, sc.dOut - sc.sOut) < 160)) continue;
       this.boosts.push({ d, lat: rng.range(-hw * 0.5, hw * 0.5), len, width: 9 });
       occupy(d - 10, d + len + 10);
     }
@@ -644,12 +755,28 @@ export class Track {
       }
       return false;
     };
+    // next to a blocked stretch the curb fades out over ~30 m (a sudden step would be a wall corner)
+    const fade = new Float32Array(n).fill(1e9);
+    for (let i = 0; i < n; i++) if (blocked(this.samples[i].d)) fade[i] = 0;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < 2 * n; i++) {
+        const a = i % n;
+        const b = (i + 1) % n;
+        fade[b] = Math.min(fade[b], fade[a] + STEP);
+      }
+      for (let i = 2 * n; i > 0; i--) {
+        const a = i % n;
+        const b = (i - 1) % n;
+        fade[b] = Math.min(fade[b], fade[a] + STEP);
+      }
+    }
     // smooth along the road: a curb grows and shrinks gently over ~30 m
     this.extraL = new Float32Array(n);
     this.extraR = new Float32Array(n);
     const W = 12;
     for (let i = 0; i < n; i++) {
-      if (blocked(this.samples[i].d)) continue;
+      if (fade[i] <= 0) continue;
+      const k = Math.min(1, fade[i] / 30);
       let sumL = 0;
       let sumR = 0;
       for (let k = -W; k <= W; k++) {
@@ -659,10 +786,11 @@ export class Track {
         else sumL += raw[j] * w;
       }
       const norm = W + 1;
-      this.extraL[i] = Math.min(APEX_MAX, sumL / norm);
-      this.extraR[i] = Math.min(APEX_MAX, sumR / norm);
-      if (this.extraL[i] < 0.35) this.extraL[i] = 0;
-      if (this.extraR[i] < 0.35) this.extraR[i] = 0;
+      this.extraL[i] = Math.min(APEX_MAX, sumL / norm) * k;
+      this.extraR[i] = Math.min(APEX_MAX, sumR / norm) * k;
+      // tiny curbs are dropped, without leaving a step where they end
+      this.extraL[i] = (Math.max(0, this.extraL[i] - 0.35) * APEX_MAX) / (APEX_MAX - 0.35);
+      this.extraR[i] = (Math.max(0, this.extraR[i] - 0.35) * APEX_MAX) / (APEX_MAX - 0.35);
     }
   }
 
@@ -808,6 +936,17 @@ export class Track {
     }
     // the merge zones must touch the road near d0 / d1, not some other part of the track
     if (this.ahead(d0 - 30, dOut) > 120 || this.ahead(dIn, d1 + 30) > 120) return null;
+    // the island side at each end: the wall that leaves the main road last / rejoins it first
+    const wallOff = (p: ShortcutPoint, side: number) => {
+      const x = p.x + p.nx * side * (SC_HALF + SC_CURB);
+      const z = p.z + p.nz * side * (SC_HALF + SC_CURB);
+      const sm = this.samples[this.nearestSample(x, z)];
+      return Math.abs((x - sm.x) * sm.nx + (z - sm.z) * sm.nz) > hw + CURB_W;
+    };
+    const firstOff = (side: number) => pts.find((p) => wallOff(p, side))?.s ?? 0;
+    const lastOff = (side: number) => [...pts].reverse().find((p) => wallOff(p, side))?.s ?? length;
+    const islandOut: 1 | -1 = firstOff(1) > firstOff(-1) ? 1 : -1;
+    const islandIn: 1 | -1 = lastOff(1) < lastOff(-1) ? 1 : -1;
     // the thin wall closes the entrance right behind the main road's wall line
     const g = this.scPointAt(pts, sOut + 3);
     const sc: Shortcut = {
@@ -820,6 +959,8 @@ export class Track {
       dOut,
       dIn,
       saves: span - length,
+      islandOut,
+      islandIn,
       gate: { x: g.x, z: g.z, tx: g.tx, tz: g.tz, width: (SC_HALF + SC_CURB) * 2, s: sOut + 3, brokenT: 0 },
     };
     return sc;

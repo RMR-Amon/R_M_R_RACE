@@ -338,6 +338,11 @@ export class Room implements MatchHost {
 
   // ---------------------------------------------------------------------------------------- tick / state
 
+  /** the server process was frozen for `ms`: nobody could reconnect meanwhile, so the grace is extended */
+  onStall(ms: number) {
+    for (const p of this.players.values()) if (p.status === 'reconnecting') p.dropAt += ms;
+  }
+
   tick(now: number) {
     for (const p of [...this.players.values()]) {
       if (p.status === 'reconnecting' && now - p.dropAt > NET.RECONNECT_GRACE_MS) this.removePlayer(p, 'left');

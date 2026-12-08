@@ -32,6 +32,12 @@ const PROFILES: Record<EngineKind, EngineProfile> = {
   single: { idle: 1800, redline: 11000, pitch: [60, 200], harm: [1, 0.45, 0.22, 0.1], sub: 0.2, lump: 0.1, bright: [480, 1400], noise: 0.05, gain: 0.38 },
   boxer: { idle: 800, redline: 7000, pitch: [42, 146], harm: [1, 0.6, 0.35, 0.18, 0.08], sub: 0.5, lump: 0.16, bright: [360, 1100], noise: 0.04, gain: 0.5 },
   diesel: { idle: 700, redline: 4600, pitch: [34, 100], harm: [1, 0.7, 0.45, 0.26, 0.15], sub: 0.5, lump: 0.08, bright: [300, 800], noise: 0.06, gain: 0.5 },
+  // five-cylinder: the off-beat warble of the Group B quattro
+  i5: { idle: 900, redline: 7800, pitch: [46, 160], harm: [1, 0.58, 0.4, 0.22, 0.12], sub: 0.36, lump: 0.12, bright: [430, 1350], noise: 0.045, gain: 0.5 },
+  // racing V10 of a GT car (8–9 000 rpm)
+  v10: { idle: 1000, redline: 8700, pitch: [52, 186], harm: [1, 0.5, 0.34, 0.2, 0.12, 0.06], sub: 0.3, lump: 0.04, bright: [480, 1500], noise: 0.03, gain: 0.48 },
+  // 1.5–1.6 l turbo V6 of the turbo and hybrid Formula 1 eras: lower and raspier than a V10
+  f1h: { idle: 4000, redline: 12500, pitch: [70, 230], harm: [1, 0.55, 0.36, 0.2, 0.1], sub: 0.22, lump: 0.04, bright: [620, 1800], noise: 0.04, gain: 0.42 },
   f1: { idle: 4000, redline: 15000, pitch: [80, 270], harm: [1, 0.42, 0.26, 0.16, 0.09], sub: 0.15, lump: 0.02, bright: [760, 2100], noise: 0.025, gain: 0.4 },
   electric: { idle: 0, redline: 16000, pitch: [55, 420], harm: [1, 0.12], sub: 0, lump: 0, bright: [900, 2600], noise: 0.02, gain: 0.2 },
 };

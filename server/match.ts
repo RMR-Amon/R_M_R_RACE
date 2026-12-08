@@ -28,7 +28,7 @@ import {
   type StandingInfo,
 } from '../src/net/protocol';
 import { gridSpot, startProgress, type GridSpot } from '../src/game/grid';
-import { CURB_W, SC_CURB, SC_HALF, type Track } from '../src/game/track';
+import { CURB_W, SC_CURB, SC_HALF, SC_NOSE, type Track } from '../src/game/track';
 import { carColor, mapTheme, speedLimit, trackFor } from './gameData';
 import { log } from './log';
 
@@ -384,7 +384,7 @@ export class Match {
         if (tr.ovalValue(s.x, s.z) > 1.2) reason = 'outside arena';
       } else if (!((s.flags & F_FALLING) && inGapZone(pr.d))) {
         // on a shortcut the lateral offset is measured from the shortcut; wide apex curbs count as road
-        const edge = pr.sc >= 0 ? SC_HALF + SC_CURB - CURB_W : tr.halfWidth + tr.extraAt(pr.index, pr.lat);
+        const edge = pr.sc >= 0 ? SC_HALF + SC_CURB + SC_NOSE - CURB_W : tr.halfWidth + tr.extraAt(pr.index, pr.lat);
         if (Math.abs(pr.lat) > edge + ROAD_SLACK) reason = 'off road';
       }
     }
