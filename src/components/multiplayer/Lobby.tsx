@@ -128,6 +128,9 @@ export default function Lobby({ save, update, onExit }: Props) {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
                       <span className="truncate font-display text-base">{p.name}</span>
+                      <span className="shrink-0 rounded-full bg-amber-400/20 px-1.5 text-[10px] font-black tabular-nums text-amber-200 ring-1 ring-amber-300/30" title={t('profile.level', { n: p.level })}>
+                        ★{p.level}
+                      </span>
                       {p.host && <span title={t('lobby.hostBadge')}>👑</span>}
                       {p.id === view.you && <span className="rounded-full bg-pink-500/30 px-1.5 text-[10px] font-black uppercase">{t('lobby.you')}</span>}
                     </div>

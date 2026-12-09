@@ -1,8 +1,11 @@
 import { forwardRef, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Game, type MirrorViews } from '../game/engine';
-import { ITEM_INFO, ITEM_LIST, itemName } from '../game/items';
+import { ABILITY_INFO, abilityName, abilityUse } from '../game/combat/info';
+import AbilityIcon from './AbilityIcon';
+import { DEFAULT_BINDINGS, keyLabel, padLabel, type Bindings } from '../game/bindings';
+import { getCar } from '../data/cars';
 import { t, useLang } from '../i18n';
-import type { HudState, ItemType, RaceConfig, RaceResult } from '../game/types';
+import type { BodyType, CombatHud, FeedItem, HudState, RaceConfig, RaceResult, SlotHud, StandingRow } from '../game/types';
 import type { FireDir, Input } from '../game/input';
 import type { TouchControlsMode } from '../store/save';
 import { standingsWindow } from '../game/standingsWindow';
@@ -36,6 +39,19 @@ const useIsTouch = () => {
   return touch;
 };
 
+/** phones in landscape: little height, so the side panels get fewer rows */
+const useShortScreen = () => {
+  const query = '(orientation: landscape) and (max-height: 540px)';
+  const [short, setShort] = useState(() => typeof window !== 'undefined' && window.matchMedia(query).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(query);
+    const on = () => setShort(mq.matches);
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, []);
+  return short;
+};
+
 export default function RaceScreen({
   config,
   muted,
@@ -64,6 +80,7 @@ export default function RaceScreen({
   const finishRef = useRef(onFinish);
   finishRef.current = onFinish;
   const touch = useIsTouch();
+  const short = useShortScreen();
   useLang();
 
   useEffect(() => {
@@ -102,36 +119,38 @@ export default function RaceScreen({
   }, [mirrors]);
 
   const battle = config.mode.kind === 'battle';
+  /** combat race and score attack are decided by the score, the race by the finishing order */
+  const byScore = config.mode.kind !== 'race';
   const online = !!config.net;
   const netHud = hud?.net ?? null;
+  const c = hud?.combat ?? null;
+  const live = !!hud && hud.phase !== 'intro';
+  const input = gameRef.current?.input ?? null;
+  const selectSlot = (i: number) => input?.selectSlot(i);
 
   return (
     <div className="relative h-[100dvh] w-full touch-none select-none overflow-hidden bg-black">
       <div ref={host} className="absolute inset-0" />
 
+      {/* -------- full-screen states: under the HUD, over the 3D view */}
+      {c && c.critical && c.disabled <= 0 && <div className="pointer-events-none absolute inset-0 animate-pulse shadow-[inset_0_0_130px_rgba(239,68,68,.55)]" />}
+      {c?.shocked && <div className="pointer-events-none absolute inset-0 bg-cyan-300/10 shadow-[inset_0_0_120px_rgba(34,211,238,.7)]" />}
+      {c?.incoming && <div className="pointer-events-none absolute inset-0 animate-pulse shadow-[inset_0_0_110px_rgba(239,68,68,.45)]" />}
+      {hud && hud.boost > 0 && <div className="pointer-events-none absolute inset-0 shadow-[inset_0_0_140px_rgba(251,191,36,.35)]" />}
+      {c && c.disabled > 0 && (
+        <div className="pointer-events-none absolute inset-0 grid place-items-center bg-black/35 backdrop-grayscale">
+          <div className="animate-pop rounded-2xl bg-black/60 px-5 py-3 text-center ring-2 ring-rose-400/70">
+            <div className="font-display text-xl text-rose-200 sm:text-3xl">{t('hud.disabled')}</div>
+            <div className="font-display text-3xl tabular-nums text-white sm:text-5xl">{c.disabled.toFixed(1)}</div>
+          </div>
+        </div>
+      )}
+
       {/* -------- top HUD */}
-      <div className={`pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between gap-2 p-2 sm:p-4 [padding-top:max(0.5rem,env(safe-area-inset-top))] ${hud?.phase === 'intro' ? 'invisible' : ''}`}>
-        <div className="flex flex-col gap-2">
-          {hud && (
-            <div className="rounded-2xl bg-black/45 px-2.5 py-1.5 ring-1 ring-white/15 backdrop-blur sm:px-4 sm:py-2 short:px-2.5 short:py-1">
-              {battle ? (
-                <div className="flex items-baseline gap-2">
-                  <span className="font-display text-2xl text-amber-300 sm:text-5xl short:text-3xl">{hud.points}</span>
-                  <span className="text-xs font-bold uppercase text-white/60">{t('hud.points')}</span>
-                </div>
-              ) : (
-                <div className="flex items-baseline gap-1">
-                  <span className="font-display text-3xl leading-none text-white sm:text-6xl short:text-3xl">{hud.place}</span>
-                  <span className="font-display text-base text-white/60 sm:text-2xl short:text-lg">/{hud.total}</span>
-                </div>
-              )}
-              <div className="mt-0.5 text-[11px] font-bold uppercase tracking-wider text-white/70 sm:text-sm short:text-[11px]">
-                {battle ? `⏱ ${fmtTime(hud.timeLeft).slice(0, -3)}` : t('hud.lap', { lap: hud.lap, laps: hud.laps })}
-              </div>
-              {!battle && <div className="font-mono text-[11px] text-white/60 sm:text-sm short:text-[11px]">{fmtTime(hud.time)}</div>}
-            </div>
-          )}
-          {hud && <Standings hud={hud} battle={battle} />}
+      <div className={`pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between gap-2 p-2 sm:p-4 [padding-top:max(0.5rem,env(safe-area-inset-top))] ${live ? '' : 'invisible'}`}>
+        <div className="flex min-w-0 flex-col gap-2">
+          {hud && <PlaceBox hud={hud} battle={battle} byScore={byScore} />}
+          {c && <Feed items={c.feed} max={short ? 2 : 4} />}
         </div>
 
         <div className="flex flex-col items-end gap-2">
@@ -164,58 +183,35 @@ export default function RaceScreen({
           <div className="rounded-2xl bg-black/35 p-1 ring-1 ring-white/15 backdrop-blur sm:p-1.5">
             <canvas ref={minimap} className="minimap" />
           </div>
+          {hud && <Leaderboard rows={hud.standings} short={short} touch={touch} />}
         </div>
       </div>
 
-      {/* -------- top centre: rear-view camera + side mirrors, missile warning, item slot */}
+      {/* -------- top centre: rear-view camera + side mirrors, lock-on warning */}
       <div className="pointer-events-none absolute left-1/2 top-2 flex -translate-x-1/2 flex-col items-center gap-1.5 sm:top-3 sm:gap-2 [padding-top:env(safe-area-inset-top)]">
-        <div className={`flex items-start gap-1.5 sm:gap-2.5 ${mirrors && hud?.phase !== 'intro' ? '' : 'hidden'}`}>
+        {/* during the intro the frames are laid out but invisible: the engine sizes and draws the mirror views before the countdown */}
+        <div className={`flex items-start gap-1.5 sm:gap-2.5 ${!mirrors ? 'hidden' : live ? '' : 'invisible'}`}>
           <MirrorFrame ref={mirrorLeft} className="mirror-side mt-1" />
           <MirrorFrame ref={mirrorRear} label={t('hud.rear')} className="mirror-rear" />
           <MirrorFrame ref={mirrorRight} className="mirror-side mt-1" />
         </div>
-        {hud?.incoming && <MissileWarning time={hud.incoming.time} dist={hud.incoming.dist} touch={touch} />}
-        {hud && hud.phase !== 'intro' && <ItemSlot hud={hud} touch={touch} onUse={() => gameRef.current?.input.fire()} />}
-        {hud?.ownMissile != null && (
-          <span className="rounded-full bg-black/55 px-3 py-0.5 font-display text-xs text-white ring-1 ring-white/20 sm:text-sm">
-            {t('hud.ownMissile', { s: hud.ownMissile.toFixed(1) })}
-          </span>
-        )}
+        {c?.incoming && live && <LockWarning dist={c.incoming.dist} front={c.incoming.front} />}
       </div>
-      {hud?.incoming && (
-        <div className="pointer-events-none absolute inset-0 animate-pulse shadow-[inset_0_0_120px_rgba(239,68,68,.55)]" />
-      )}
 
-      {/* -------- speedometer */}
-      {hud && (
-        <div className={`pointer-events-none absolute ${touch ? 'speedo-touch left-1/2 -translate-x-1/2' : 'bottom-5 right-5'} text-right`}>
-          <div className="flex items-baseline justify-end gap-1">
-            <span className={`font-display text-4xl tabular-nums text-outline sm:text-6xl short:text-4xl ${hud.boost > 0 ? 'text-amber-300' : 'text-white'}`}>
-              {hud.speedKmh}
-            </span>
-            <span className="text-sm font-bold text-white/70">{t('hud.kmh')}</span>
-            {hud.phase !== 'intro' && (
-              <span className="ml-1 grid h-8 w-8 place-items-center rounded-xl bg-black/50 font-display text-lg text-white ring-1 ring-white/20 sm:h-9 sm:w-9 sm:text-xl" title={t('hud.gear')}>
-                {hud.speedKmh < 1 && hud.gear === 1 ? 'N' : hud.gear}
-              </span>
-            )}
-          </div>
-          {hud.difficulty === 'impossible' && (
-            <div className={`mb-1 text-xs font-black uppercase tracking-wider ${hud.mistakes > 3 ? 'text-rose-400' : 'text-white/80'}`}>
-              😈 {t('hud.mistakes', { n: hud.mistakes })}
-            </div>
-          )}
-          <div className="flex justify-end gap-1.5 text-xs font-bold">
-            {hud.drift > 0.08 && (
-              <span className={`rounded-full px-2 py-0.5 text-black ${hud.drift >= 0.55 ? 'bg-orange-400' : 'bg-white/70'}`}>
-                {t('hud.drift', { n: Math.round(hud.drift * 100) })}
-              </span>
-            )}
-            {hud.fly > 0 && <span className="rounded-full bg-violet-400 px-2 py-0.5 text-black">{t('hud.fly', { s: Math.ceil(hud.fly) })}</span>}
-            {hud.boost > 0 && <span className="rounded-full bg-amber-400 px-2 py-0.5 text-black">{t('hud.nitro')}</span>}
-            {hud.shield > 0 && <span className="rounded-full bg-sky-400 px-2 py-0.5 text-black">🛡️ {Math.ceil(hud.shield)}с</span>}
-            {hud.frozen && <span className="rounded-full bg-cyan-200 px-2 py-0.5 text-black">{t('hud.frozen')}</span>}
-          </div>
+      {/* -------- bottom: speed, health, shield, the three ability slots */}
+      {hud && c && (
+        <div
+          className={`pointer-events-none absolute z-10 flex flex-col items-center gap-1.5 ${
+            touch ? 'speedo-touch left-1/2 -translate-x-1/2' : 'bottom-4 left-1/2 -translate-x-1/2 sm:bottom-5'
+          } ${live ? '' : 'invisible'}`}
+        >
+          {touch && <Speedo hud={hud} touch />}
+          <CombatBar c={c} touch={touch} short={short} bindings={config.bindings ?? DEFAULT_BINDINGS} pad={!!input?.gamepad} onSelect={selectSlot} />
+        </div>
+      )}
+      {hud && !touch && (
+        <div className="pointer-events-none absolute bottom-5 right-5 text-right">
+          <Speedo hud={hud} touch={false} />
         </div>
       )}
 
@@ -231,7 +227,7 @@ export default function RaceScreen({
           <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[9vh] bg-black" />
           <button
             onClick={() => gameRef.current?.skipIntro()}
-            className="btn-ghost absolute bottom-[11vh] right-4 z-10 !py-2 text-sm"
+            className="btn-ghost absolute bottom-[11vh] right-4 z-20 !py-2 text-sm"
           >
             {t('hud.skip')}
           </button>
@@ -263,16 +259,13 @@ export default function RaceScreen({
           </span>
         </div>
       )}
-      {hud?.frozen && <div className="pointer-events-none absolute inset-0 bg-cyan-200/20 shadow-[inset_0_0_120px_rgba(165,243,252,.9)]" />}
-      {hud && hud.boost > 0 && <div className="pointer-events-none absolute inset-0 shadow-[inset_0_0_140px_rgba(251,191,36,.35)]" />}
 
       {/* -------- touch controls */}
       {touch && gameRef.current && (
         <TouchControls
           input={gameRef.current.input}
           mode={touchControls}
-          item={hud && !hud.rouletting ? hud.item : null}
-          charges={hud?.itemCharges ?? 0}
+          slot={c && c.abilities ? c.slots[c.selected] ?? null : null}
         />
       )}
 
@@ -346,25 +339,88 @@ function NetChip({ rtt, conn, rx, tx }: { rtt: number; conn: string; rx: number;
   );
 }
 
-function MissileWarning({ time, dist, touch }: { time: number; dist: number; touch: boolean }) {
+/** place (or score), lap / time left, race time, the score and the running combo */
+function PlaceBox({ hud, battle, byScore }: { hud: HudState; battle: boolean; byScore: boolean }) {
+  const c = hud.combat;
   return (
-    <div className="animate-pulse rounded-2xl bg-red-600/85 px-4 py-1.5 text-center ring-2 ring-white/80 shadow-[0_0_30px_rgba(239,68,68,.8)]">
-      <div className="font-display text-sm text-white sm:text-xl">{t('hud.incoming')}</div>
-      <div className="text-[11px] font-bold text-white/90 sm:text-sm">
-        {t(touch ? 'hud.incomingSub' : 'hud.incomingSubKb', { d: dist, s: time.toFixed(1) })}
+    <div className="w-fit rounded-2xl bg-black/45 px-2.5 py-1.5 ring-1 ring-white/15 backdrop-blur sm:px-4 sm:py-2 short:px-2.5 short:py-1">
+      {battle ? (
+        <div className="flex items-baseline gap-2">
+          <span className="font-display text-2xl tabular-nums text-amber-300 sm:text-5xl short:text-3xl">{hud.points}</span>
+          <span className="text-xs font-bold uppercase text-white/60">{t('hud.points')}</span>
+        </div>
+      ) : (
+        <div className="flex items-baseline gap-1">
+          <span className="font-display text-3xl leading-none text-white sm:text-6xl short:text-3xl">{hud.place}</span>
+          <span className="font-display text-base text-white/60 sm:text-2xl short:text-lg">/{hud.total}</span>
+          {/* in a combat race the score decides the place: show it right next to it */}
+          {byScore && <span className="ml-2 font-display text-lg tabular-nums text-amber-300 sm:text-2xl short:text-lg">⭐ {hud.points}</span>}
+        </div>
+      )}
+      <div className="mt-0.5 text-[11px] font-bold uppercase tracking-wider text-white/70 sm:text-sm short:text-[11px]">
+        {battle ? `⏱ ${fmtTime(hud.timeLeft).slice(0, -3)}` : t('hud.lap', { lap: hud.lap, laps: hud.laps })}
       </div>
+      {!battle && <div className="font-mono text-[11px] text-white/60 sm:text-sm short:text-[11px]">{fmtTime(hud.time)}</div>}
+      {!byScore && c.abilities && <div className="font-display text-xs tabular-nums text-amber-200/90 sm:text-sm">⭐ {hud.points}</div>}
+      {c.combo > 0 && (
+        <div key={c.combo} className="mt-1 w-fit animate-pop rounded-full bg-gradient-to-r from-amber-400 to-pink-500 px-2 py-0.5 font-display text-[11px] text-black sm:text-sm">
+          {t('hud.combo', { m: c.comboMul.toFixed(1) })}
+        </div>
+      )}
     </div>
   );
 }
 
-function Standings({ hud, battle }: { hud: HudState; battle: boolean }) {
-  const rows = hud.standings;
-  const shown = standingsWindow(
-    rows.length,
-    rows.findIndex((r) => r.isPlayer),
-  );
+/** what just happened: points scored (with the combo), damage taken, pickups */
+function Feed({ items, max }: { items: FeedItem[]; max: number }) {
+  if (!items.length) return null;
+  const tone: Record<FeedItem['tone'], string> = {
+    good: 'bg-emerald-500/25 ring-emerald-300/40',
+    bad: 'bg-rose-600/35 ring-rose-300/40',
+    info: 'bg-sky-500/25 ring-sky-300/40',
+  };
   return (
-    <div className="hidden w-44 overflow-hidden rounded-2xl bg-black/40 ring-1 ring-white/10 backdrop-blur sm:block short:hidden">
+    <div className="flex max-w-[46vw] flex-col gap-1 sm:max-w-xs">
+      {items.slice(0, max).map((f, i) => (
+        <div
+          key={f.id}
+          className={`flex w-fit max-w-full animate-slideUp items-center gap-2 rounded-xl px-2 py-0.5 text-xs font-bold text-white ring-1 backdrop-blur sm:text-sm ${tone[f.tone]}`}
+          style={{ opacity: 1 - i * 0.18 }}
+        >
+          {f.ability && <AbilityIcon id={f.ability} className="h-5 w-5 shrink-0 sm:h-6 sm:w-6" />}
+          {f.pts ? <span className="font-display tabular-nums text-amber-200">+{f.pts}</span> : null}
+          <span className="truncate">{f.text}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** a tiny side view of the car's class, in its own colours */
+const CAR_PATH: Record<BodyType, string> = {
+  f1: 'M1 9 L4 8 L12 7 L15 5 L18 5 L20 7 L27 7 L27 3 L31 3 L31 9 Z',
+  gt: 'M2 10 L3 7 L10 6 L13 3 L21 3 L25 6 L30 7 L30 10 Z',
+  proto: 'M1 10 L2 8 L11 7 L14 4 L19 4 L22 6 L29 6 L29 3 L31 3 L31 10 Z',
+  rally: 'M2 10 L2 7 L8 6 L11 2 L22 2 L25 6 L30 7 L30 10 Z',
+  hyper: 'M1 10 L3 8 L12 6 L16 3 L22 4 L31 7 L31 10 Z',
+};
+function CarIcon({ carId }: { carId: string }) {
+  const car = getCar(carId);
+  return (
+    <svg viewBox="0 0 32 14" className="h-3 w-7 shrink-0" aria-hidden>
+      <path d={CAR_PATH[car.body] ?? CAR_PATH.gt} fill={car.color} stroke={car.accent} strokeWidth="0.8" />
+      <circle cx="8" cy="10.5" r="2.6" fill="#0b0f17" stroke="#cbd5e1" strokeWidth="0.7" />
+      <circle cx="24" cy="10.5" r="2.6" fill="#0b0f17" stroke="#cbd5e1" strokeWidth="0.7" />
+    </svg>
+  );
+}
+
+/** the live leaderboard on the right: place, avatar and name, car, score, health (and shield) */
+function Leaderboard({ rows, short, touch }: { rows: StandingRow[]; short: boolean; touch: boolean }) {
+  const me = rows.findIndex((r) => r.isPlayer);
+  const shown = short ? standingsWindow(rows.length, me, 4, 1) : touch ? standingsWindow(rows.length, me, 6, 2) : standingsWindow(rows.length, me);
+  return (
+    <div className={`overflow-hidden rounded-2xl bg-black/45 ring-1 ring-white/10 backdrop-blur ${short ? 'w-40' : 'w-48 sm:w-60'}`}>
       {shown.map((i, k) => {
         if (i < 0) {
           return (
@@ -374,58 +430,206 @@ function Standings({ hud, battle }: { hud: HudState; battle: boolean }) {
           );
         }
         const s = rows[i];
+        const hp = Math.max(0, Math.min(100, s.hp));
         return (
-        <div
-          key={s.id}
-          className={`flex items-center gap-2 px-3 py-1 text-sm ${s.isPlayer ? 'bg-white/20 font-black' : 'text-white/80'}`}
-        >
-          <span className="w-5 font-display tabular-nums text-white/60">{s.place}</span>
-          <span className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/50" style={{ background: s.color }} />
-          <span className="flex-1 truncate">{s.name}</span>
-          {s.offline && <span title={t('hud.offline')}>📡</span>}
-          {battle ? <span className="font-display text-amber-300">{s.points}</span> : s.finished ? <span>🏁</span> : null}
-        </div>
+          <div
+            key={s.id}
+            className={`flex items-center gap-1.5 px-2 ${short ? 'py-0.5 text-[11px]' : 'py-1 text-xs sm:text-sm'} ${
+              s.isPlayer ? 'bg-white/20 font-black ring-1 ring-inset ring-amber-300/70' : 'text-white/85'
+            }`}
+          >
+            <span className="w-4 shrink-0 text-right font-display tabular-nums text-white/60">{s.place}</span>
+            <span className="shrink-0">{s.avatar ?? '🏎️'}</span>
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center gap-1">
+                <span className="truncate" style={{ color: s.isPlayer ? undefined : s.color }}>
+                  {s.name}
+                </span>
+                {s.offline && <span title={t('hud.offline')}>📡</span>}
+                {s.finished && <span>🏁</span>}
+              </span>
+              {/* health, with the shield drawn over it */}
+              <span className="relative mt-0.5 block h-1 w-full overflow-hidden rounded-full bg-white/15">
+                <span
+                  className={`absolute inset-y-0 left-0 rounded-full ${hp > 50 ? 'bg-emerald-400' : hp > 25 ? 'bg-amber-400' : 'bg-rose-500'}`}
+                  style={{ width: `${hp}%` }}
+                />
+                {s.shield > 0 && <span className="absolute inset-y-0 left-0 rounded-full bg-sky-300/90" style={{ width: `${Math.min(100, s.shield)}%`, height: '50%' }} />}
+              </span>
+            </span>
+            {!short && <CarIcon carId={s.carId} />}
+            <span className="w-10 shrink-0 text-right font-display tabular-nums text-amber-300">{s.points}</span>
+          </div>
         );
       })}
     </div>
   );
 }
 
-function ItemSlot({ hud, touch, onUse }: { hud: HudState; touch: boolean; onUse: () => void }) {
-  const [spinIdx, setSpinIdx] = useState(0);
-  useEffect(() => {
-    if (!hud.rouletting) return;
-    const t = setInterval(() => setSpinIdx((i) => (i + 1) % ITEM_LIST.length), 70);
-    return () => clearInterval(t);
-  }, [hud.rouletting]);
-
-  const shown = hud.rouletting ? ITEM_LIST[spinIdx] : hud.item;
-  const info = shown ? ITEM_INFO[shown] : null;
-  const ready = !!hud.item && !hud.rouletting;
-
+function LockWarning({ dist, front }: { dist: number; front: boolean }) {
   return (
-    <div className={touch ? 'pointer-events-none' : 'pointer-events-auto'}>
-      <button
-        onClick={onUse}
-        className={`item-slot relative grid place-items-center rounded-2xl ring-[3px] backdrop-blur transition ${
-          ready ? 'animate-pulse bg-white/25 ring-yellow-300' : 'bg-black/40 ring-white/20'
-        }`}
-        style={ready && info ? { boxShadow: `0 0 30px ${info.color}` } : undefined}
-      >
-        {info ? <span className={hud.rouletting ? 'scale-90 opacity-80' : 'animate-pop'}>{info.icon}</span> : <span className="text-2xl text-white/30">?</span>}
-        {hud.item === 'ice' && ready && (
-          <span className="absolute -bottom-2 -right-2 grid h-7 w-7 place-items-center rounded-full bg-cyan-400 font-display text-sm text-black ring-2 ring-white">
-            {hud.itemCharges}
+    <div className="animate-pulse rounded-2xl bg-red-600/85 px-4 py-1.5 text-center ring-2 ring-white/80 shadow-[0_0_30px_rgba(239,68,68,.8)]">
+      <div className="font-display text-sm text-white sm:text-xl">{t('hud.lock', { d: dist })}</div>
+      <div className="text-[11px] font-bold text-white/90 sm:text-sm">{t(front ? 'hud.lockHintFront' : 'hud.lockHint')}</div>
+    </div>
+  );
+}
+
+/** speed, gear and the states that change how the car drives */
+function Speedo({ hud, touch }: { hud: HudState; touch: boolean }) {
+  const c = hud.combat;
+  return (
+    <div className={touch ? 'text-center' : 'text-right'}>
+      <div className={`flex items-baseline gap-1 ${touch ? 'justify-center' : 'justify-end'}`}>
+        <span data-speed className={`font-display tabular-nums text-outline ${touch ? 'text-3xl short:text-3xl' : 'text-4xl sm:text-6xl short:text-4xl'} ${hud.boost > 0 ? 'text-amber-300' : 'text-white'}`}>
+          {hud.speedKmh}
+        </span>
+        <span className="text-sm font-bold text-white/70">{t('hud.kmh')}</span>
+        {hud.phase !== 'intro' && (
+          <span className="ml-1 grid h-8 w-8 place-items-center rounded-xl bg-black/50 font-display text-lg text-white ring-1 ring-white/20 sm:h-9 sm:w-9 sm:text-xl" title={t('hud.gear')}>
+            {hud.speedKmh < 1 && hud.gear === 1 ? 'N' : hud.gear}
           </span>
         )}
-      </button>
-      {ready && info && (
-        <div className="mt-1 text-center text-[10px] font-extrabold uppercase tracking-wider text-white text-outline sm:text-xs">
-          {shown && itemName(shown)}
-          {!touch && <span className="text-white/60"> · {t('hud.space')}</span>}
+      </div>
+      {hud.difficulty === 'impossible' && (
+        <div className={`mb-1 text-xs font-black uppercase tracking-wider ${hud.mistakes > 3 ? 'text-rose-400' : 'text-white/80'}`}>
+          😈 {t('hud.mistakes', { n: hud.mistakes })}
         </div>
       )}
+      <div className={`flex flex-wrap gap-1.5 text-xs font-bold ${touch ? 'justify-center' : 'justify-end'}`}>
+        {hud.drift > 0.08 && (
+          <span className={`rounded-full px-2 py-0.5 text-black ${hud.drift >= 0.55 ? 'bg-orange-400' : 'bg-white/70'}`}>
+            {t('hud.drift', { n: Math.round(hud.drift * 100) })}
+          </span>
+        )}
+        {hud.boost > 0 && <span className="rounded-full bg-amber-400 px-2 py-0.5 text-black">{t('hud.nitro')}</span>}
+        {c.shocked && <span className="rounded-full bg-cyan-300 px-2 py-0.5 text-black">{t('hud.shocked')}</span>}
+        {c.critical && <span className="animate-pulse rounded-full bg-rose-500 px-2 py-0.5 text-white">{t('hud.critical')}</span>}
+      </div>
     </div>
+  );
+}
+
+/** health and shield bars, the three ability slots, the selected one and its direction */
+function CombatBar({
+  c,
+  touch,
+  short,
+  bindings,
+  pad,
+  onSelect,
+}: {
+  c: CombatHud;
+  touch: boolean;
+  short: boolean;
+  bindings: Bindings;
+  pad: boolean;
+  onSelect: (i: number) => void;
+}) {
+  const hp = Math.max(0, Math.min(1, c.hp / c.hpMax));
+  const sh = c.shieldMax > 0 ? Math.max(0, Math.min(1, c.shield / c.shieldMax)) : 0;
+  const sel = c.slots[c.selected] ?? null;
+  const key = (a: keyof Bindings['keys']) => (pad ? padLabel(bindings.pad[a]) : bindings.keys[a][0] ? keyLabel(bindings.keys[a][0]) : '—');
+  const barW = touch ? (short ? 'w-40' : 'w-44') : 'w-56 sm:w-64';
+  return (
+    <div className="flex flex-col items-center gap-1">
+      {/* health */}
+      <div className={`${barW} rounded-full bg-black/55 p-[3px] ring-1 ring-white/20 backdrop-blur`} title={t('hud.health')}>
+        <div className="relative h-2.5 overflow-hidden rounded-full bg-white/10 sm:h-3">
+          <div
+            className={`absolute inset-y-0 left-0 rounded-full transition-[width] duration-200 ${
+              c.disabled > 0 ? 'bg-zinc-500' : hp > 0.5 ? 'bg-gradient-to-r from-emerald-500 to-lime-400' : hp > 0.25 ? 'bg-gradient-to-r from-amber-500 to-yellow-300' : 'animate-pulse bg-gradient-to-r from-rose-600 to-red-400'
+            }`}
+            style={{ width: `${hp * 100}%` }}
+          />
+          {sh > 0 && (
+            <div
+              className={`absolute inset-x-0 top-0 h-1/2 rounded-full ${c.shieldRear ? 'bg-amber-300/90' : 'bg-sky-300/90'}`}
+              style={{ width: `${sh * 100}%` }}
+            />
+          )}
+        </div>
+      </div>
+      <div className={`flex ${barW} justify-between px-1 text-[10px] font-bold uppercase tracking-wider text-white/80 sm:text-[11px]`}>
+        <span>
+          {t('hud.hp')} {Math.ceil(c.hp)}
+        </span>
+        {c.shield > 0 && <span className={c.shieldRear ? 'text-amber-200' : 'text-sky-200'}>🛡️ {c.shieldRear ? `${t('hud.rearShield')} ` : ''}{Math.ceil(c.shield)}</span>}
+      </div>
+
+      {/* the three slots */}
+      {c.abilities && (
+        <>
+          <div className="pointer-events-auto flex items-end gap-1.5 sm:gap-2">
+            {c.slots.map((s, i) => (
+              <Slot key={i} slot={s} index={i} selected={i === c.selected} dir={c.dir} touch={touch} onSelect={() => onSelect(i)} />
+            ))}
+          </div>
+          {sel && !short && (
+            <div className="max-w-[18rem] text-center text-[11px] leading-tight text-white text-outline sm:text-xs">
+              <span className="font-black uppercase tracking-wider">
+                {abilityName(sel.ability)} · {c.dir > 0 ? `▲ ${t('hud.fwd')}` : `▼ ${t('hud.back')}`}
+              </span>
+              {!touch && <span className="block text-white/70">{abilityUse(sel.ability, c.dir)}</span>}
+            </div>
+          )}
+          {!touch && (
+            <div className="text-[10px] font-bold text-white/55 text-outline sm:text-[11px]">
+              {t('hud.keys', { prev: key('slotPrev'), next: key('slotNext'), flip: key('flip'), use: key('use') })}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function Slot({ slot, index, selected, dir, touch, onSelect }: { slot: SlotHud | null; index: number; selected: boolean; dir: 1 | -1; touch: boolean; onSelect: () => void }) {
+  const info = slot ? ABILITY_INFO[slot.ability] : null;
+  const waiting = !!slot && slot.wait > 0.05;
+  const size = touch ? 'h-12 w-12 text-2xl short:h-11 short:w-11' : 'h-14 w-14 text-3xl sm:h-16 sm:w-16 sm:text-4xl';
+  return (
+    <button
+      type="button"
+      onPointerDown={(e) => {
+        // select on touch-down: a tap mid-race must not wait for the click
+        e.preventDefault();
+        onSelect();
+      }}
+      title={slot ? `${abilityName(slot.ability)} — ${abilityUse(slot.ability, dir)}${slot.oldest ? ` · ${t('hud.replaceNext')}` : ''}` : t('hud.empty')}
+      className={`relative grid ${size} place-items-center rounded-2xl ring-[3px] backdrop-blur transition ${
+        selected ? 'z-10 scale-110 bg-white/25 ring-yellow-300' : slot ? 'bg-black/45 ring-white/25' : 'border-2 border-dashed border-white/25 bg-black/25 ring-transparent'
+      }`}
+      style={selected && info ? { boxShadow: `0 0 22px ${info.color}` } : undefined}
+    >
+      {slot ? <AbilityIcon id={slot.ability} className="h-[82%] w-[82%]" dim={waiting} /> : <span className="text-base text-white/30">{index + 1}</span>}
+      {/* recharging: seconds left */}
+      {waiting && (
+        <span className="absolute inset-0 grid place-items-center rounded-2xl bg-black/45 font-display text-sm text-white">
+          {slot!.wait.toFixed(1)}
+        </span>
+      )}
+      {slot && slot.charges > 1 && (
+        <span className="absolute -bottom-1.5 -right-1.5 grid h-5 min-w-5 place-items-center rounded-full bg-amber-300 px-1 font-display text-[11px] text-black ring-2 ring-black/60">
+          ×{slot.charges}
+        </span>
+      )}
+      {/* the next pickup replaces this one */}
+      {slot?.oldest && (
+        <span className="absolute -left-1.5 -top-1.5 grid h-5 w-5 place-items-center rounded-full bg-zinc-700 text-[11px] text-white ring-2 ring-black/60">↻</span>
+      )}
+      {/* the direction of the selected slot, in the free corner (an SVG arrow: the display font has no arrows) */}
+      {selected && slot && (
+        <span
+          aria-hidden
+          className={`absolute -right-1.5 -top-1.5 grid h-5 w-5 place-items-center rounded-full ring-2 ring-black/60 ${dir > 0 ? 'bg-emerald-300' : 'bg-violet-300'}`}
+        >
+          <svg viewBox="0 0 10 10" className="h-3 w-3">
+            <path d={dir > 0 ? 'M5 1.2 L9.2 8.4 H0.8 Z' : 'M5 8.8 L9.2 1.6 H0.8 Z'} fill="#0b0b0f" />
+          </svg>
+        </span>
+      )}
+    </button>
   );
 }
 
@@ -455,16 +659,17 @@ const WHEEL_LOCK = 110;
 const WHEEL_DEAD_R = 0.2;
 
 /**
- * On-screen controls for phones and tablets. Left: the two weapon buttons (fire ahead / fire back)
- * above either ◀ ▶ buttons or a steering wheel; right: ▲ gas above ▼ brake. Brake + steering at speed
- * drifts (there is no separate drift button).
+ * On-screen controls for phones and tablets. Left: the two ability buttons (use the selected slot
+ * ahead / behind) above either ◀ ▶ buttons or a steering wheel; right: ▲ gas above ▼ brake. Brake +
+ * steering at speed drifts (there is no separate drift button). The slot itself is chosen by tapping
+ * it in the slot bar.
  *
  * One native touch handler for the whole layer tracks every finger separately: any number of controls
  * can be held at once, a finger can slide from one button to another (the wheel keeps its finger until
  * it is lifted), and the browser never turns a press into scrolling, zooming, a long-press menu or
  * text selection.
  */
-function TouchControls({ input, mode, item, charges }: { input: Input; mode: TouchControlsMode; item: ItemType | null; charges: number }) {
+function TouchControls({ input, mode, slot }: { input: Input; mode: TouchControlsMode; slot: SlotHud | null }) {
   const layer = useRef<HTMLDivElement>(null);
   const wheelRef = useRef<HTMLDivElement>(null);
   const [held, setHeld] = useState<ReadonlySet<Ctl>>(new Set());
@@ -638,9 +843,8 @@ function TouchControls({ input, mode, item, charges }: { input: Input; mode: Tou
     };
   }, [input, mode]);
 
-  const ready = !!item;
-  const icon = item ? ITEM_INFO[item].icon : '🎯';
-  const aimed = item === 'missile' || item === 'ice';
+  const ready = !!slot && slot.wait <= 0.05;
+  const icon = slot ? <AbilityIcon id={slot.ability} className="h-[1.25em] w-[1.25em]" /> : <span>·</span>;
   const pad = 'grid place-items-center font-display text-white ring-2 backdrop-blur-md shadow-lg transition-transform';
   const btn = (c: Ctl, cls: string, label: ReactNode) => (
     <div data-ctl={c} className={`${pad} ${cls} ${held.has(c) ? 'scale-90 brightness-125 !ring-white/80' : ''}`}>
@@ -660,9 +864,8 @@ function TouchControls({ input, mode, item, charges }: { input: Input; mode: Tou
       }`,
       <span className="flex flex-col items-center gap-1">
         <span className="flex items-center gap-1 text-[clamp(18px,5vmin,28px)]">
-          <span className={ready && !aimed && !fwd ? 'opacity-60' : ''}>{icon}</span>
+          {icon}
           <span className="text-[0.7em]">{fwd ? '▲' : '▼'}</span>
-          {item === 'ice' && <span className="rounded-full bg-cyan-300 px-1.5 text-[0.55em] text-black">{charges}</span>}
         </span>
         <span className="text-[clamp(9px,2.4vmin,12px)] uppercase tracking-wider">{t(fwd ? 'touch.fireFwd' : 'touch.fireBack')}</span>
       </span>,

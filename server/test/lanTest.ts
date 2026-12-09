@@ -5,7 +5,7 @@
  *
  * Covers discovery (two hosts, heartbeat timeout), lobby rules (8 players, full room, private code,
  * ready / start checks, kick, leave, host migration), a full 8-player race with authoritative
- * finish order, cheat rejection, items / hits validation, disconnection + reconnection, room close,
+ * finish order, cheat rejection, server-side combat over the network, disconnection + reconnection, room close,
  * server shutdown, malformed traffic, the browser session code itself, and traffic / CPU numbers.
  */
 import WebSocket from 'ws';
@@ -20,8 +20,13 @@ import { launchServer } from '../launch';
 import { isLanHost, isLanOrigin, primaryAddress } from '../netInfo';
 import { trackFor } from '../gameData';
 import { GAME_ID, GAME_VERSION, NET, PROTOCOL_VERSION } from '../../src/net/config';
+import { CONTENT_HASH } from '../../src/net/compat';
+import { lanVersionFatal } from '../../src/net/versionCheck';
 import { gridSpot } from '../../src/game/grid';
 import { newCarState } from '../../src/net/protocol';
+import { pickupSpots } from '../../src/game/combat/view';
+import { ABILITY_IDS, type AbilityId } from '../../src/game/combat/config';
+import type { CombatEvent } from '../../src/game/combat/world';
 import { Bot, SETTINGS, check, drive, profile, results, sleep, startMatch, until } from './harness';
 
 setLogLevel((process.env.RMR_LOG as 'info') ?? 'warn');
@@ -63,17 +68,36 @@ async function testDiscovery() {
     check('rooms of a vanished host time out', gone, `${Date.now() - t0} ms (timeout ${NET.ROOM_TIMEOUT_MS} ms)`);
     check('players of a shut-down host are told', !!hb.last('closed') && hb.last('closed')!.reason === 'shutdown');
 
-    // a different protocol version is rejected
+    // a different protocol is refused, and the answer names the host's build
     const v = new Bot(a.port, 'Old');
     await v.open();
-    v.send({ t: 'hello', game: GAME_ID, proto: PROTOCOL_VERSION + 1, ver: GAME_VERSION, join: 'join', roomId: ha.roomId, profile: profile('Old') });
+    v.send({ t: 'hello', game: GAME_ID, proto: PROTOCOL_VERSION + 1, ver: GAME_VERSION, content: CONTENT_HASH, join: 'join', roomId: ha.roomId, profile: profile('Old') });
     const e = await v.waitFor((m) => m.t === 'error');
     check('client with another protocol version is refused', e?.t === 'error' && e.code === 'version');
-    const g = new Bot(a.port, 'OtherGame');
+    check(
+      'the refusal carries the host build',
+      e?.t === 'error' && e.build?.ver === GAME_VERSION && e.build.proto === PROTOCOL_VERSION && e.build.content === CONTENT_HASH,
+    );
+    // other game data (tracks / cars / rules) cannot race together either
+    const d = new Bot(a.port, 'OtherData');
+    await d.open();
+    d.send({ t: 'hello', game: GAME_ID, proto: PROTOCOL_VERSION, ver: GAME_VERSION, content: 'deadbeef', join: 'join', roomId: ha.roomId, profile: profile('OtherData') });
+    const de = await d.waitFor((m) => m.t === 'error');
+    check('client with other game data is refused', de?.t === 'error' && de.code === 'version');
+    // only the version text differs (menus, translations): the player gets in
+    const g = new Bot(a.port, 'NewerUi');
     await g.open();
-    g.send({ t: 'hello', game: GAME_ID, proto: PROTOCOL_VERSION, ver: '0.0.1', join: 'join', roomId: ha.roomId, profile: profile('OtherGame') });
-    const ge = await g.waitFor((m) => m.t === 'error');
-    check('client with another game version is refused', ge?.t === 'error' && ge.code === 'version');
+    g.send({ t: 'hello', game: GAME_ID, proto: PROTOCOL_VERSION, ver: '99.0.0', content: CONTENT_HASH, join: 'join', roomId: ha.roomId, profile: profile('NewerUi') });
+    const gw = await g.waitFor((m) => m.t === 'welcome' || m.t === 'error');
+    check('client with only another version text is accepted', gw?.t === 'welcome', gw?.t === 'error' ? gw.code : '');
+    g.send({ t: 'leave' });
+    // the page turns the refusal into "who has to update"
+    const older = lanVersionFatal({ ver: '0.1.0', proto: PROTOCOL_VERSION - 1, content: 'x' });
+    const newer = lanVersionFatal({ ver: '99.0.0', proto: PROTOCOL_VERSION + 1, content: 'x' });
+    const legacy = lanVersionFatal(undefined);
+    check('an older host is told to update', older.code === 'versionUpdateHost' && older.detail === '0.1.0');
+    check('a newer host tells the player to update', newer.code === 'versionUpdateSelf' && newer.detail === '99.0.0');
+    check('a host from before 2.0 (no build info) counts as older', legacy.code === 'versionUpdateHost' && legacy.detail === '');
     agent.close();
   } finally {
     await a.close();
@@ -221,6 +245,20 @@ async function testLobby(srv: RunningServer) {
   const e9 = await ninth.join(host.roomId);
   check('9th player is refused: room full', e9?.t === 'error' && e9.code === 'roomFull');
 
+  // one seat per player (the profile id, not the name)
+  const twin = new Bot(srv.port, 'P1 again');
+  twin.uid = others[0].uid;
+  const dup = await twin.join(host.roomId);
+  check('the same player cannot join a room twice (second window)', dup?.t === 'error' && dup.code === 'duplicate');
+  others[2].kill();
+  await until(() => host.last('room')?.room.players.find((p) => p.id === others[2].id)?.status === 'reconnecting', 3000);
+  const reopened = new Bot(srv.port, 'P3 reopened');
+  reopened.uid = others[2].uid;
+  const w3 = await reopened.join(host.roomId);
+  await sleep(150);
+  check('a dropped player who joins again gets the old seat back, not a second one', w3?.t === 'welcome' && w3.you === others[2].id && host.last('room')!.room.players.length === 8 && host.last('room')!.room.players.find((p) => p.id === w3.you)?.status === 'online');
+  others[2] = reopened;
+
   let from = host.msgs.length;
   host.cmd('start');
   const notReady = await host.waitFor((m) => m.t === 'error', 3000, from);
@@ -357,50 +395,180 @@ async function testRace(srv: RunningServer) {
   }
 }
 
-async function testItems(srv: RunningServer) {
-  console.log('\n[4] Items and hits: pickups validated, relayed, hits scored once');
-  const host = await new Bot(srv.port, 'I0').create({ name: 'Items', maxPlayers: 2, laps: 3, mapId: 'city', items: true });
-  const guest = new Bot(srv.port, 'I1');
+async function testCombat(srv: RunningServer) {
+  console.log('\n[4] Combat over the network: clients only ask, the host decides, everybody sees the same result');
+  const host = await new Bot(srv.port, 'K0').create({ name: 'Combat', maxPlayers: 2, laps: 3, mapId: 'city', mode: 'combat', items: true });
+  const guest = new Bot(srv.port, 'K1');
   await guest.join(host.roomId);
   const match = await startMatch(host, [guest]);
-  const go = host.last('go')!.at;
-  await until(() => performance.now() >= go, 6000);
+  check('a Combat Race starts in the combat mode', match.mode === 'combat');
+  await until(() => performance.now() >= host.last('go')!.at, 6000);
   const track = trackFor(match.mapId);
-  const ev = (shot: number) => ({ kind: 'missile', shot, x: host.s.x, y: 1, z: host.s.z, heading: host.s.heading, speed: 60, target: guest.id });
+  const L = track.length;
+  const spots = pickupSpots(track);
+  const bots = [host, guest];
+  // both cars drive along the road; `want` is the lateral position the driver steers towards
+  const lanes = bots.map((b) => {
+    const e = match.roster.find((r) => r.id === b.id)!;
+    const g = gridSpot(track, e.slot, match.roster.length, false);
+    return { d: g.d, lat: g.lat, want: g.lat, speed: 25 };
+  });
+  let driving = true;
+  const csFrom = guest.msgs.length;
+  const t0 = performance.now();
+  const loop = (async () => {
+    let last = performance.now();
+    let next = last + 50;
+    while (driving) {
+      await sleep(Math.max(0, next - performance.now()));
+      next += 50;
+      const now = performance.now();
+      const dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      bots.forEach((b, i) => {
+        const l = lanes[i];
+        l.d += l.speed * dt;
+        l.lat += Math.max(-6 * dt, Math.min(6 * dt, l.want - l.lat));
+        const p = track.pointAt(l.d, l.lat);
+        Object.assign(b.s, { x: p.x, z: p.z, y: 0, heading: p.heading, speed: l.speed, vx: Math.sin(p.heading) * l.speed, vz: Math.cos(p.heading) * l.speed, flags: 1 });
+        b.sendState(now);
+      });
+    }
+  })();
+  const gap = () => lanes[1].d - lanes[0].d; // > 0: the guest is ahead
+  const hitsOn = (b: Bot, from: number, pred: (e: CombatEvent) => boolean) => b.events(from).filter((e) => e.type === 'hit' && pred(e));
+  let seq = 0;
+  try {
+    await sleep(800);
+    // ---- nothing collected yet: the request is refused
+    let from = guest.msgs.length;
+    host.cmd('use', { slot: 0, dir: 1, seq: ++seq });
+    await guest.waitFor((m) => m.t === 'ce' && m.ev.some((e) => e.src === host.id && (e.type === 'deny' || e.type === 'use')), 2000, from);
+    const deny = guest.events(from).find((e) => e.src === host.id && e.type === 'deny');
+    check('using an empty slot is refused by the host', deny?.why === 'empty' && !guest.events(from).some((e) => e.type === 'use'), deny ? `why=${deny.why}` : 'no answer');
 
-  // before any lucky block: an item use is refused (not relayed)
-  await drive([host, guest], match, [30, 30], () => false, 600);
-  let from = guest.msgs.length;
-  host.cmd('item', { e: ev(1) });
-  await sleep(300);
-  check('item without a lucky block pickup is NOT relayed', !guest.msgs.slice(from).some((m) => m.t === 'item'));
+    // ---- a wall hit: the damage comes from the host's rules, not from the client
+    from = guest.msgs.length;
+    host.cmd('impact', { what: 'wall', speed: 30 });
+    await guest.waitFor((m) => m.t === 'ce' && m.ev.some((e) => e.type === 'hit' && e.dst === host.id), 2000, from);
+    const wall = hitsOn(guest, from, (e) => e.dst === host.id);
+    check('a wall impact costs health computed by the host (30 m/s → 9.6)', wall.length === 1 && wall[0].dmg === 9.6 && wall[0].kind === 'environment', `dmg=${wall[0]?.dmg}`);
+    host.cmd('impact', { what: 'wall', speed: 30 }); // again at once: one impact, one report
+    host.cmd('impact', { what: 'wall', speed: 900 }); // faster than the car can go
+    if (!track.gap || track.ahead(lanes[0].d, track.gap.gapStart) > 200) host.cmd('impact', { what: 'fall', speed: 20 }); // nowhere near the chasm
+    await sleep(500);
+    check('repeated, impossible and invented impacts are ignored', hitsOn(guest, from, (e) => e.dst === host.id).length === 1);
 
-  // drive through the first row of lucky blocks
-  const row = track.itemRows[0];
-  await drive([host, guest], match, [60, 60], () => track.ahead(row + 20, track.project(host.s.x, host.s.z).d) < track.length / 2, 30000);
-  from = guest.msgs.length;
-  host.cmd('item', { e: ev(2) });
-  const relayed = await guest.waitFor((m) => m.t === 'item', 2000, from);
-  check('item after a pickup is relayed to the other player', relayed?.t === 'item' && relayed.from === host.id && relayed.e.target === guest.id);
-  from = guest.msgs.length;
-  host.cmd('item', { e: ev(3) });
-  await sleep(300);
-  check('a second item from one pickup is refused', !guest.msgs.slice(from).some((m) => m.t === 'item'));
+    // ---- two cars touching: one contact hurts both once, even though both clients report it
+    lanes[1].want = lanes[0].lat + 3;
+    await until(() => Math.abs(gap()) < 6, 3000);
+    from = guest.msgs.length;
+    host.cmd('bump', { other: guest.id, rel: 20 });
+    guest.cmd('bump', { other: host.id, rel: 20 });
+    await sleep(600);
+    const touch = hitsOn(guest, from, (e) => e.kind === 'collision');
+    check('a contact hurts both cars once, reported by both clients', touch.length === 2 && new Set(touch.map((e) => e.dst)).size === 2 && touch.every((e) => e.dmg === 14.3), touch.map((e) => `${e.dst}:${e.dmg}`).join(' '));
+    // the guest falls back 60 m: a contact claimed now is a lie
+    lanes[1].speed = 5;
+    await until(() => gap() < -60, 8000);
+    lanes[1].speed = 25;
+    from = guest.msgs.length;
+    host.cmd('bump', { other: guest.id, rel: 20 });
+    await sleep(500);
+    check('a contact with a car 60 m away is refused', hitsOn(guest, from, (e) => e.kind === 'collision').length === 0, `gap ${gap().toFixed(0)} m`);
+    lanes[1].want = lanes[0].want = 0;
 
-  // the victim reports the hit; the host scores it once
-  from = host.msgs.length;
-  guest.cmd('hit', { owner: host.id, shot: 2, kind: 'missile' });
-  const hit = await host.waitFor((m) => m.t === 'hit', 2000, from);
-  check('hit reported by the victim is confirmed to everybody', hit?.t === 'hit' && hit.owner === host.id && hit.victim === guest.id);
-  guest.cmd('hit', { owner: host.id, shot: 2, kind: 'missile' });
-  guest.cmd('hit', { owner: host.id, shot: 99, kind: 'missile' });
-  await sleep(400);
-  check('duplicate / invented hits are not scored', host.standings.get(host.id)?.hits === 1, `hits=${host.standings.get(host.id)?.hits}`);
-  host.cmd('hit', { owner: host.id, shot: 2, kind: 'missile' });
-  await sleep(200);
-  check('a player cannot score a hit on themselves', host.standings.get(host.id)?.hits === 1);
-  host.close();
-  guest.close();
+    // ---- pickups: the host steers through the one it wants, as a driver who sees the icons does
+    lanes[0].speed = 35;
+    lanes[1].speed = 33;
+    const ATTACK: AbilityId[] = ['shunt', 'barge', 'bolt'];
+    let attack: AbilityId | null = null;
+    let picked = 0;
+    for (let row = 0; row < 5 && !attack; row++) {
+      const dn = ((lanes[0].d % L) + L) % L;
+      const r = track.itemRows.map((d, i) => ({ i, ahead: track.ahead(dn, d) })).filter((x) => x.ahead > 90).sort((a, b) => a.ahead - b.ahead)[0];
+      const k = host.pickups;
+      const ids = [0, 1, 2].map((j) => r.i * 3 + j);
+      const best = [...ids].sort((a, b) => {
+        const ra = ATTACK.indexOf(ABILITY_IDS[k[a]] as AbilityId);
+        const rb = ATTACK.indexOf(ABILITY_IDS[k[b]] as AbilityId);
+        return (ra < 0 ? 9 : ra) - (rb < 0 ? 9 : rb);
+      })[0];
+      lanes[0].want = spots[best].lat;
+      // the guest keeps to another lane so it takes nothing from the host
+      lanes[1].want = spots[best].lat > 0 ? -spots[best].lat : 9;
+      const rowD = track.itemRows[r.i];
+      from = guest.msgs.length;
+      const passed = await until(() => {
+        const x = ((lanes[0].d % L) + L) % L;
+        const a = track.ahead(rowD, x);
+        return a > 8 && a < L / 2;
+      }, 20000);
+      await sleep(300);
+      const pk = guest.events(from).find((e) => e.type === 'pickup' && e.src === host.id);
+      if (passed && pk) {
+        picked++;
+        if (ATTACK.includes(pk.ability!)) attack = pk.ability;
+      }
+    }
+    check('driving through a pickup fills a slot (seen by both players)', picked > 0 && !!host.combat(host.id)?.slots.some((x) => !!x));
+    check('the host got an attack ability to test with', !!attack, String(attack));
+    if (attack) {
+      // ---- position the target the way each attack needs it
+      if (attack === 'shunt') {
+        lanes[1].speed = 55;
+        lanes[1].want = lanes[0].want;
+        await until(() => gap() > 35, 10000);
+      } else if (attack === 'bolt') {
+        lanes[1].speed = 50;
+        lanes[1].want = lanes[0].want;
+        await until(() => gap() > 12, 10000);
+      } else {
+        lanes[1].speed = 50;
+        lanes[1].want = lanes[0].want + 4;
+        await until(() => gap() > -3, 10000);
+      }
+      lanes[1].speed = lanes[0].speed;
+      await sleep(400);
+      const slot = host.combat(host.id)!.slots.findIndex((x) => x?.ability === attack);
+      const hpBefore = guest.combat(guest.id)!.hp;
+      const scoreBefore = host.combat(host.id)!.score;
+      from = guest.msgs.length;
+      const hFrom = host.msgs.length;
+      const useSeq = ++seq;
+      host.cmd('use', { slot, dir: 1, seq: useSeq });
+      await guest.waitFor((m) => m.t === 'ce' && m.ev.some((e) => e.type === 'hit' && e.src === host.id && e.dst === guest.id), 5000, from);
+      const used = guest.events(from).find((e) => e.type === 'use' && e.src === host.id);
+      const hit = hitsOn(guest, from, (e) => e.src === host.id && e.dst === guest.id)[0];
+      check(`the host fires ${attack} (both players are told)`, used?.ability === attack && host.events(hFrom).some((e) => e.type === 'use' && e.src === host.id));
+      check(`${attack} hits the other car: damage decided by the host`, !!hit && (hit.dmg ?? 0) > 0, hit ? `dmg=${hit.dmg} hp=${hit.hp}` : 'no hit');
+      await sleep(400);
+      const hpAfter = guest.combat(guest.id)!.hp;
+      const scoreAfter = host.combat(host.id)!.score;
+      check('the victim loses that health in the combat state', hpAfter < hpBefore, `${hpBefore} → ${hpAfter}`);
+      check('the attacker scores for the hit', scoreAfter > scoreBefore && (host.standings.get(host.id)?.points ?? 0) > 0, `${scoreBefore} → ${scoreAfter}`);
+      // the same request again (same number): used once only
+      from = guest.msgs.length;
+      host.cmd('use', { slot, dir: 1, seq: useSeq });
+      await sleep(400);
+      check('a repeated request is not used twice', !guest.events(from).some((e) => e.type === 'use' && e.src === host.id));
+    }
+    // a client cannot send results of its own: there is no message for it, and invented ones change nothing
+    from = guest.msgs.length;
+    host.send({ t: 'ce', ev: [{ id: 9999, type: 'hit', src: host.id, dst: guest.id, dmg: 100 }] });
+    host.cmd('hit', { owner: host.id, shot: 1, kind: 'missile' });
+    await sleep(300);
+    check('events sent by a client are ignored', !guest.events(from).some((e) => e.id === 9999 || (e.type === 'hit' && e.dmg === 100)));
+    const secs = (performance.now() - t0) / 1000;
+    const cs = guest.msgs.slice(csFrom).filter((m) => m.t === 'cs').length;
+    check('combat snapshots arrive ≈ 10 times a second', cs / secs > 8 && cs / secs < 12, `${(cs / secs).toFixed(1)} /s`);
+    check('both players received exactly the same combat events', JSON.stringify(host.events()) === JSON.stringify(guest.events()), `${guest.events().length} events`);
+  } finally {
+    driving = false;
+    await loop;
+    host.close();
+    guest.close();
+  }
 }
 
 async function testReconnect(srv: RunningServer) {
@@ -462,7 +630,7 @@ async function testRobustness(srv: RunningServer) {
   b.ws.send('{not json');
   b.ws.send(JSON.stringify({ t: 'hello', game: 'OtherGame', proto: 1 }));
   const e = await b.waitFor((m) => m.t === 'error');
-  check('foreign game id is refused', e?.t === 'error' && e.code === 'version');
+  check('foreign game id is refused', e?.t === 'error' && e.code === 'badMessage');
 
   const c = new Bot(srv.port, 'Y');
   await c.open();
@@ -548,7 +716,7 @@ const main = async () => {
   try {
     await testLobby(srv);
     await testRace(srv);
-    await testItems(srv);
+    await testCombat(srv);
     await testReconnect(srv);
     await testRobustness(srv);
     await testBrowserSession(srv);

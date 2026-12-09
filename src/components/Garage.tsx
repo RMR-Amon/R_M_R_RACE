@@ -2,7 +2,8 @@ import { useState } from 'react';
 import CarPreview from './CarPreview';
 import { useCarThumb } from './carThumbs';
 import { CoinBadge, ScreenShell, StatBar, Swatches, TopBar } from './ui';
-import { CARS, carDesc, gameKmh, getCar, massKg, paintedCar, zeroTo100 } from '../data/cars';
+import { CARS, carDesc, gameKmh, getCar, massKg, paintedCar, topSpeed, zeroTo100 } from '../data/cars';
+import { PHYSICS, kmh } from '../game/physics';
 import { ACCESSORIES, HAIR_COLORS, HELMET_COLORS, PAINT_COLORS, SKIN_TONES, SUIT_COLORS, VISOR_COLORS, accessorySlot } from '../data/cosmetics';
 import { fmtNum, t, useLang, type TKey } from '../i18n';
 import type { SaveData } from '../store/save';
@@ -125,8 +126,8 @@ export default function Garage({ save, update, onBack }: Props) {
               <div className="flex flex-wrap items-end justify-between gap-2">
                 <h2 className="font-display text-3xl sm:text-4xl">{base.name}</h2>
                 <span className="text-sm text-white/60">
-                  {t('garage.maxSpeed', { v: gameKmh(base) })}
-                  {base.realKmh > gameKmh(base) && <span className="text-white/40"> · {t('garage.realSpeed', { v: base.realKmh })}</span>}
+                  {t('garage.maxSpeed', { v: gameKmh(base), n: Math.round(kmh(topSpeed(base) * PHYSICS.NITRO_TOP)) })}
+                  <span className="text-white/40"> · {t('garage.realSpeed', { v: base.realKmh })}</span>
                 </span>
               </div>
               <p className="text-white/70">{carDesc(base)}</p>

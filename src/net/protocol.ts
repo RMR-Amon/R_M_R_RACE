@@ -8,11 +8,16 @@
  * Nothing in here touches the DOM or Node APIs, so both sides import the same code.
  */
 import { NET, ONLINE } from './config';
-import type { Accessory, DriverLook, ItemType, Paint, ThemeId } from '../game/types';
+import type { BuildInfo } from './compat';
+import type { Accessory, DriverLook, Paint, ThemeId } from '../game/types';
+import { PERK_IDS, cleanPerks, type PerkId } from '../game/combat/config';
+import type { CombatEvent } from '../game/combat/world';
+import type { CombatSnap } from '../game/combat/view';
 
 // ============================================================================ shared types
 
-export type MatchMode = 'race' | 'battle';
+/** race: first over the line wins · combat: race + fight, the score decides · battle: score attack in the arena */
+export type MatchMode = 'race' | 'combat' | 'battle';
 export type RoomStatus = 'lobby' | 'loading' | 'racing';
 export type PlayerStatus = 'online' | 'reconnecting';
 
@@ -21,7 +26,17 @@ export interface Profile {
   carId: string;
   paint: Paint | null;
   look: DriverLook;
+  /** the player's own id (made once on their device, never the name): one seat per player in a room */
+  uid: string;
+  /** avatar (one of AVATARS) and level, shown in the lobby and on the leaderboard */
+  avatar: string;
+  level: number;
+  /** perks taken into the race (see combat/config.ts) */
+  perks: PerkId[];
 }
+
+/** avatars a player can pick (emoji: no images to load, readable at any size) */
+export const AVATARS = ['🏎️', '🦊', '🐯', '🦁', '🐺', '🦅', '🐉', '🤖', '👽', '🐼', '🦈', '🐙', '🔥', '⚡', '👑', '💎'] as const;
 
 export interface RoomSettings {
   name: string;
@@ -83,6 +98,9 @@ export interface RoomListing {
   minutes: number;
   private: boolean;
   version: string;
+  /** protocol and game-data fingerprint of the host (see compat.ts) */
+  proto: number;
+  content: string;
   /** address of the host server; null = the server this page is talking to */
   address: string | null;
   port: number;
@@ -90,7 +108,7 @@ export interface RoomListing {
 
 /** a room in the list shown to the player */
 export interface DiscoveredRoom extends RoomListing {
-  /** same protocol and game version as this client (others are shown but cannot be joined) */
+  /** same protocol and game data as the LAN service that found it (the page re-checks against itself) */
   compatible: boolean;
 }
 
@@ -109,6 +127,8 @@ export interface HostInfo {
   /** false when the UDP discovery port could not be opened */
   discovery: boolean;
   version: string;
+  proto: number;
+  content: string;
 }
 
 /** browser ↔ local LAN service ("agent" socket used for the room list) */
@@ -160,39 +180,34 @@ export interface ResultInfo {
   color: string;
   place: number;
   time: number | null;
+  /** total score (racing + combat + skill) */
   points: number;
   hits: number;
   coins: number;
-}
-
-export const PROJECTILE_KINDS = ['missile', 'ice'] as const;
-export const HAZARD_KINDS = ['bomb', 'oil'] as const;
-export const ITEM_KINDS: readonly ItemType[] = ['missile', 'bomb', 'oil', 'boost', 'shield', 'ice', 'fly'];
-export type HitKind = 'missile' | 'ice' | 'bomb' | 'oil';
-
-/** a lucky-block item used by a player (relayed to everybody else) */
-export interface ItemEvent {
-  kind: ItemType;
-  /** unique per player (used to validate hits and drop duplicates) */
-  shot: number;
-  x: number;
-  y: number;
-  z: number;
-  heading: number;
-  speed: number;
-  /** id of the targeted player for missiles (and ice fired backwards), -1 = none */
-  target: number;
-  /** 1 = fired forward, -1 = fired backward (at the nearest rival behind) */
-  dir: 1 | -1;
+  /** the score by category */
+  score?: { racing: number; combat: number; skill: number };
+  avatar?: string;
+  uid?: string;
 }
 
 // ============================================================================ control messages
 
+/** first message on every socket: who is connecting and which build it runs */
+interface Hello {
+  t: 'hello';
+  game: string;
+  proto: number;
+  /** game version (for messages and logs only) */
+  ver: string;
+  /** fingerprint of the game data (tracks, cars, rules): must match the host's */
+  content: string;
+}
+
 export type ClientMsg =
-  | { t: 'hello'; game: string; proto: number; ver: string; join: 'create'; settings: RoomSettings; profile: Profile }
-  | { t: 'hello'; game: string; proto: number; ver: string; join: 'join'; roomId: string; code?: string; profile: Profile }
-  | { t: 'hello'; game: string; proto: number; ver: string; join: 'resume'; roomId: string; token: string; match?: string }
-  | { t: 'hello'; game: string; proto: number; ver: string; join: 'ticket'; roomId: string; ticket: string; profile: Profile }
+  | (Hello & { join: 'create'; settings: RoomSettings; profile: Profile })
+  | (Hello & { join: 'join'; roomId: string; code?: string; profile: Profile })
+  | (Hello & { join: 'resume'; roomId: string; token: string; match?: string })
+  | (Hello & { join: 'ticket'; roomId: string; ticket: string; profile: Profile })
   | { t: 'ping'; c: number; rtt?: number }
   | { t: 'settings'; n: number; s: RoomSettings }
   | { t: 'profile'; n: number; p: Profile }
@@ -204,12 +219,17 @@ export type ClientMsg =
   /** online: the results were seen, the player is back in the lobby */
   | { t: 'back'; n: number }
   | { t: 'loaded'; n: number }
-  | { t: 'item'; n: number; e: ItemEvent }
-  | { t: 'hit'; n: number; owner: number; shot: number; kind: HitKind };
+  /** use the ability in a slot, forward (1) or backward (-1); seq numbers the requests of one race */
+  | { t: 'use'; n: number; slot: number; dir: 1 | -1; seq: number }
+  /** the own car hit a wall / fell off the track (the host computes the damage) */
+  | { t: 'impact'; n: number; what: 'wall' | 'fall'; speed: number }
+  /** the own car touched another one with this closing speed (m/s); the host checks it and computes the damage */
+  | { t: 'bump'; n: number; other: number; rel: number };
 
 export type ServerMsg =
   | { t: 'welcome'; you: number; token: string; room: RoomState; time: number }
-  | { t: 'error'; code: ErrorCode; detail?: string }
+  /** a "version" error carries the server's build, so the player learns which side must update */
+  | { t: 'error'; code: ErrorCode; detail?: string; build?: BuildInfo }
   | { t: 'pong'; c: number; s: number }
   | { t: 'room'; room: RoomState }
   | { t: 'notice'; key: NoticeKey; name?: string }
@@ -219,8 +239,9 @@ export type ServerMsg =
   | { t: 'abort'; key: NoticeKey; name?: string }
   | { t: 'go'; at: number }
   | { t: 'standings'; rows: StandingInfo[] }
-  | { t: 'item'; from: number; e: ItemEvent }
-  | { t: 'hit'; victim: number; owner: number; shot: number; kind: HitKind }
+  /** combat: what happened (each event once, in order) and the full state a few times a second */
+  | { t: 'ce'; ev: CombatEvent[] }
+  | { t: 'cs'; s: CombatSnap }
   | { t: 'correct'; x: number; y: number; z: number; heading: number }
   | { t: 'left'; id: number }
   | { t: 'results'; rows: ResultInfo[]; mode: MatchMode; laps: number; mapId: string };
@@ -247,7 +268,9 @@ export type ErrorCode =
   | 'replaced'
   | 'afk'
   | 'badCode'
-  | 'searchTimeout';
+  | 'searchTimeout'
+  /** this player (same player id) is already in the room */
+  | 'duplicate';
 
 export type NoticeKey = 'joined' | 'left' | 'dropped' | 'back' | 'newHost' | 'loadFailed' | 'kickedOther' | 'matchLost' | 'serviceLimit';
 
@@ -256,7 +279,7 @@ export type NoticeKey = 'joined' | 'left' | 'dropped' | 'back' | 'newHost' | 'lo
 /** browser → matchmaking service */
 export type MmClientMsg =
   /** pid: a random secret of this browser; one player can only be in one queue / room */
-  | { t: 'hello'; game: string; proto: number; pid: string }
+  | { t: 'hello'; game: string; proto: number; ver: string; content: string; pid: string }
   | { t: 'find' }
   | { t: 'cancel' }
   | { t: 'create'; settings: RoomSettings }
@@ -268,7 +291,7 @@ export type MmServerMsg =
   | { t: 'cancelled' }
   /** a seat is reserved: open /room/<roomId> and say hello with the ticket */
   | { t: 'match'; roomId: string; ticket: string }
-  | { t: 'error'; code: ErrorCode };
+  | { t: 'error'; code: ErrorCode; build?: BuildInfo };
 
 /** invite codes: no easily confused characters */
 export const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -295,8 +318,7 @@ export const F_SHIELD = 16;
 export const F_FROZEN = 32;
 export const F_AIR = 64;
 export const F_FALLING = 128;
-/** flags (byte 2) */
-export const F2_FLY = 1;
+/** flags (byte 2); bit 1 is unused (it carried the flight wings before 2.0) */
 export const F2_SPIN = 2;
 export const F2_INVULN = 4;
 /** the car was teleported (respawn / correction): do not interpolate from the previous sample */
@@ -523,12 +545,21 @@ export function cleanProfile(v: unknown, carIds: readonly string[], fallbackLook
     carId: typeof v.carId === 'string' && carIds.includes(v.carId) ? v.carId : carIds[0],
     paint,
     look: cleanLook(v.look, fallbackLook),
+    // an old client without a player id gets one that is new for every join (no seat is shared)
+    uid: isUid(v.uid) ? v.uid : `x${Math.random().toString(16).slice(2, 14).padEnd(12, '0')}`,
+    avatar: AVATARS.includes(v.avatar as (typeof AVATARS)[number]) ? (v.avatar as string) : AVATARS[0],
+    level: isInt(v.level, 1, 999) ? v.level : 1,
+    perks: cleanPerks(v.perks),
   };
 }
 
+/** a player id: 8–32 hex characters (made with crypto.getRandomValues on the player's device) */
+export const isUid = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-fx]{8,32}$/.test(v);
+export { PERK_IDS };
+
 export function cleanSettings(v: unknown, raceMapIds: readonly string[]): RoomSettings | null {
   if (!isObj(v)) return null;
-  const mode: MatchMode = v.mode === 'battle' ? 'battle' : 'race';
+  const mode: MatchMode = v.mode === 'battle' ? 'battle' : v.mode === 'combat' ? 'combat' : 'race';
   return {
     name: cleanName(v.name, 24, 'RMR room'),
     maxPlayers: isInt(v.maxPlayers, NET.MIN_PLAYERS, NET.MAX_PLAYERS) ? v.maxPlayers : 4,
@@ -537,27 +568,9 @@ export function cleanSettings(v: unknown, raceMapIds: readonly string[]): RoomSe
     theme: THEMES.includes(v.theme as ThemeId) ? (v.theme as ThemeId) : 'city',
     laps: isInt(v.laps, 1, 5) ? v.laps : 3,
     minutes: isInt(v.minutes, 1, 10) ? v.minutes : 3,
-    // battle needs the lucky blocks: points only come from item hits
-    items: mode === 'battle' ? true : v.items !== false,
+    // combat race and score attack are about the abilities: they are always on there
+    items: mode !== 'race' ? true : v.items !== false,
     private: v.private === true,
-  };
-}
-
-export function cleanItemEvent(v: unknown): ItemEvent | null {
-  if (!isObj(v)) return null;
-  if (!ITEM_KINDS.includes(v.kind as ItemType)) return null;
-  if (!isInt(v.shot, 0, 0xffffff) || !isInt(v.target, -1, 255)) return null;
-  for (const k of ['x', 'y', 'z', 'heading', 'speed'] as const) if (!isNum(v[k]) || Math.abs(v[k] as number) > 5000) return null;
-  return {
-    kind: v.kind as ItemType,
-    shot: v.shot,
-    x: v.x as number,
-    y: v.y as number,
-    z: v.z as number,
-    heading: v.heading as number,
-    speed: v.speed as number,
-    target: v.target,
-    dir: v.dir === -1 ? -1 : 1,
   };
 }
 

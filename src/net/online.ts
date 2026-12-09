@@ -8,7 +8,9 @@
  * When a seat is found it hands the room address over to the session (session.ts).
  */
 import { useSyncExternalStore } from 'react';
-import { GAME_ID, ONLINE, ONLINE_PROTOCOL, WS_PING, WS_PONG } from './config';
+import { GAME_ID, GAME_VERSION, ONLINE, ONLINE_PROTOCOL, WS_PING, WS_PONG } from './config';
+import { CONTENT_HASH } from './compat';
+import { onlineVersionFatal, type OnlineVersionFatal } from './versionCheck';
 import { lanMode } from './lanService';
 import type { ErrorCode, MmClientMsg, MmServerMsg, RoomSettings } from './protocol';
 
@@ -36,6 +38,9 @@ const BASE = parse(RAW);
 export const onlineAvailable = () => BASE !== null && (lanMode() === 'unsupported' || lanMode() === 'dev');
 
 export const onlineRoomUrl = (roomId: string) => `${BASE?.ws ?? ''}/room/${roomId}`;
+
+/** https address of the online server (for /health), null without one */
+export const onlineHttpBase = () => BASE?.http ?? null;
 
 // ---------------------------------------------------------------------------- who am I
 
@@ -98,7 +103,7 @@ export interface OnlineView {
   phase: 'idle' | 'searching' | 'creating' | 'joining';
   /** performance.now() when the search started */
   since: number;
-  error: { code: ErrorCode | 'onlineUnreachable' | 'onlineVersion'; id: number } | null;
+  error: { code: ErrorCode | 'onlineUnreachable' | OnlineVersionFatal; id: number; detail?: string } | null;
   /** a seat was found: the menu takes it with takeMatch() */
   match: { roomId: string; ticket: string } | null;
 }
@@ -189,7 +194,7 @@ class OnlineService {
     }, ONLINE.CONNECT_TIMEOUT_MS);
     ws.onopen = () => {
       this.heard = performance.now();
-      this.send({ t: 'hello', game: GAME_ID, proto: ONLINE_PROTOCOL, pid: playerId() });
+      this.send({ t: 'hello', game: GAME_ID, proto: ONLINE_PROTOCOL, ver: GAME_VERSION, content: CONTENT_HASH, pid: playerId() });
     };
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return;
@@ -266,7 +271,14 @@ class OnlineService {
         this.set({ phase: 'idle', match: { roomId: m.roomId, ticket: m.ticket } });
         return;
       case 'error': {
-        const error = { code: m.code === 'version' ? ('onlineVersion' as const) : m.code, id: ++this.errorId };
+        if (m.code === 'version') {
+          // the site and the server are updated separately: find out which one is behind
+          this.stop();
+          this.set({ state: 'offline' });
+          void onlineVersionFatal(m.build, onlineHttpBase()).then((v) => this.set({ error: { code: v.code, detail: v.detail, id: ++this.errorId } }));
+          return;
+        }
+        const error = { code: m.code, id: ++this.errorId };
         if (FINAL.includes(m.code)) {
           this.stop();
           this.set({ state: 'offline', error });

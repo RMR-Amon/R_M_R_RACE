@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ScreenShell, TopBar } from '../ui';
-import { DEFAULT_SETTINGS, ErrorModal, GarageImport, NameField, RejoinBar, RoomSettingsForm, matchLabel, playerName, profileFromSave } from './common';
+import { DEFAULT_SETTINGS, ErrorModal, GarageImport, NameField, RejoinBar, RoomSettingsForm, incompatText, matchLabel, playerName, profileFromSave } from './common';
 import { THEMES, getMap } from '../../data/maps';
-import { GAME_VERSION, NET } from '../../net/config';
+import { NET } from '../../net/config';
 import { createUrl, lanMode, probeHost, roomUrl, rooms, shareAddress, useRooms } from '../../net/lanService';
 import { desktopApi, takeJoinHost, useDesktopLan } from '../../net/desktop';
 import { LanAddress } from './LanAddress';
@@ -335,7 +335,7 @@ function RoomCard({ room, index, onJoin }: { room: DiscoveredRoom; index: number
           </span>
           <span className={`rounded-full px-2 py-0.5 ${room.compatible ? 'bg-white/10 text-white/60' : 'bg-rose-500/25 text-rose-100'}`}>
             v{room.version}
-            {!room.compatible && ` · ${t('mp.incompatible', { v: GAME_VERSION })}`}
+            {!room.compatible && ` · ${incompatText(room)}`}
           </span>
           <span
             className={`rounded-full px-2 py-0.5 ${!check ? 'bg-white/10 text-white/50' : check.ok ? 'bg-emerald-400/15 text-emerald-200' : 'bg-rose-500/25 text-rose-100'}`}

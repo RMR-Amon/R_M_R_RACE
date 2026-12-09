@@ -1,7 +1,10 @@
-import { GAME_VERSION } from '../src/net/config';
+import { PROTOCOL_VERSION } from '../src/net/config';
+import { buildInfo } from '../src/net/compat';
 import type { Profile, RoomListing, RoomSettings } from '../src/net/protocol';
 import type { Peer } from './peer';
 import { Room, type Player } from './room';
+
+const BUILD = buildInfo(PROTOCOL_VERSION);
 
 /** most rooms one host server keeps at the same time */
 const MAX_ROOMS = 16;
@@ -31,7 +34,7 @@ export class RoomManager {
   }
 
   listings(): RoomListing[] {
-    return [...this.rooms.values()].map((r) => r.listing(this.sid, this.port, GAME_VERSION));
+    return [...this.rooms.values()].map((r) => r.listing(this.sid, this.port, BUILD));
   }
 
   /** players currently connected to any room */

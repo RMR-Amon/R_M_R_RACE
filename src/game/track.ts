@@ -127,6 +127,13 @@ export const CAR_SCALE = 1.4;
 /** how far a car's centre keeps from the wall (the outer edge of the curb) */
 export const WALL_GAP = 1.05 * CAR_SCALE;
 /**
+ * The starting grid of up to 20 cars reaches 88.5 m behind the line (grid.ts). Nothing a car
+ * standing there would touch (ability pickups, barricades, boost pads) is placed closer than
+ * this before the line: the cars at the back would start with a free ability, inside a
+ * barricade or with a boost.
+ */
+export const GRID_CLEAR = 100;
+/**
  * A point this far inside the wall line may already be on a shortcut. It must lie inside the
  * reach of a car pressed against the wall (WALL_GAP), or the shortcut entrance works like a wall.
  */
@@ -622,6 +629,8 @@ export class Track {
     const free = (d0: number, d1: number) =>
       occupied.every(([a, b]) => d1 < a || d0 > b) && d0 > 60 && d1 < L - 40;
     const occupy = (d0: number, d1: number) => occupied.push([d0, d1]);
+    /** clear of the starting grid (GRID_CLEAR); the arena has no grid on the road */
+    const clearOfGrid = (d1: number) => this.arena || d1 < L - GRID_CLEAR;
 
     if (!this.arena) {
       // ---- the jump: find the straightest window away from the start
@@ -678,7 +687,7 @@ export class Track {
     // ---- item box rows
     const rowEvery = this.arena ? 110 : 260;
     for (let d = this.arena ? 40 : 150; d < L - 60; d += rowEvery + rng.range(-30, 30)) {
-      if (!free(d - 8, d + 8)) continue;
+      if (!free(d - 8, d + 8) || !clearOfGrid(d + 8)) continue;
       this.itemRows.push(d);
       occupy(d - 25, d + 25);
     }
@@ -694,14 +703,17 @@ export class Track {
       let bend = 0;
       if (!this.arena) for (let k = -10; k <= len + 160; k += STEP * 2) bend = Math.max(bend, Math.abs(this.sampleAt(d + k).curv));
       if (bend > 0.014 || this.shortcuts.some((sc) => this.ahead(d, sc.dOut - sc.sOut) < 160)) continue;
-      this.boosts.push({ d, lat: rng.range(-hw * 0.5, hw * 0.5), len, width: 9 });
+      // (the random offset is drawn first: the rest of the track keeps its random sequence)
+      const lat = rng.range(-hw * 0.5, hw * 0.5);
+      if (!clearOfGrid(d + len + 4)) continue;
+      this.boosts.push({ d, lat, len, width: 9 });
       occupy(d - 10, d + len + 10);
     }
 
     // ---- barricades (leave a clear lane every time)
     const barEvery = this.arena ? 95 : 170;
     for (let d = 200; d < L - 80; d += barEvery + rng.range(-40, 40)) {
-      if (!free(d - 6, d + 6)) continue;
+      if (!free(d - 6, d + 6) || !clearOfGrid(d + 6)) continue;
       const count = this.arena ? rng.int(1, 2) : rng.int(1, 2);
       const lanes = [-0.55, 0, 0.55];
       const used = new Set<number>();

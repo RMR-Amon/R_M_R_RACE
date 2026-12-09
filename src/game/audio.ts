@@ -507,6 +507,37 @@ class AudioEngine {
   dodge() {
     this.noise(0.4, 0.14, 700, 'bandpass', 2500);
   }
+  // ---- combat
+  /** a burst of bolts: three short zaps */
+  bolt() {
+    for (let i = 0; i < 3; i++) this.tone(1500, 0.07, 'sawtooth', 0.045, 600, i * 0.12);
+  }
+  /** the barge shock wave */
+  barge() {
+    this.noise(0.45, 0.3, 300, 'lowpass', 60);
+    this.tone(70, 0.4, 'sine', 0.22, 35);
+  }
+  /** a shock field goes live / a car crosses one */
+  shock() {
+    for (let i = 0; i < 4; i++) this.noise(0.06, 0.09, 3000 + i * 500, 'highpass', undefined, i * 0.05);
+    this.tone(220, 0.25, 'square', 0.03, 110);
+  }
+  repair() {
+    [440, 554, 659, 880].forEach((f, i) => this.tone(f, 0.16, 'sine', 0.06, undefined, i * 0.06));
+  }
+  /** a request the host refused (empty slot, cooldown, no target) */
+  deny() {
+    this.tone(180, 0.12, 'square', 0.04, 150);
+  }
+  /** the backward nitro: an air brake */
+  airBrake() {
+    this.noise(0.5, 0.18, 2200, 'bandpass', 500);
+  }
+  /** the car is disabled (0 health) */
+  disabled() {
+    this.noise(0.8, 0.3, 500, 'lowpass', 80);
+    this.tone(160, 0.7, 'sawtooth', 0.06, 50);
+  }
 }
 
 export const audio = new AudioEngine();

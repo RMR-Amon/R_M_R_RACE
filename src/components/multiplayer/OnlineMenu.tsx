@@ -143,7 +143,7 @@ export default function OnlineMenu({ save, update, onBack, onLobby, onLan }: Pro
       {view.phase === 'ended' && view.fatal ? (
         <ErrorModal code={view.fatal.code} detail={view.fatal.detail} onClose={() => net.dismiss()} />
       ) : (
-        o.error && <ErrorModal code={o.error.code} onClose={() => online.dismissError()} />
+        o.error && <ErrorModal code={o.error.code} detail={o.error.detail} onClose={() => online.dismissError()} />
       )}
     </ScreenShell>
   );

@@ -3,10 +3,15 @@
  * speak the real protocol over real WebSockets, a driver that moves them along the real track, and
  * the check / report bookkeeping.
  */
+import crypto from 'node:crypto';
 import WebSocket from 'ws';
 import { trackFor } from '../gameData';
 import { GAME_ID, GAME_VERSION, PROTOCOL_VERSION } from '../../src/net/config';
+import { CONTENT_HASH } from '../../src/net/compat';
 import { gridSpot } from '../../src/game/grid';
+import { PLAYER_FIELDS } from '../../src/game/combat/view';
+import { ABILITY_IDS, type AbilityId } from '../../src/game/combat/config';
+import type { CombatEvent } from '../../src/game/combat/world';
 import {
   STATE_BYTES,
   decodeSnapshot,
@@ -35,11 +40,17 @@ export async function until(cond: () => boolean, ms: number, step = 20) {
 }
 
 export const LOOK = { skin: '#f1c27d', suit: '#e11d48', suitAccent: '#f8fafc', helmet: '#f8fafc', visor: '#0b1220', hair: '#1c1917', accessories: [] };
-export const profile = (name: string, carId = 'f2002'): Profile => ({ name, carId, paint: null, look: LOOK });
+export const newUid = () => crypto.randomBytes(8).toString('hex');
+export const profile = (name: string, carId = 'f2002', uid = newUid()): Profile => ({ name, carId, paint: null, look: LOOK, uid, avatar: '🏎️', level: 1, perks: [] });
 export const SETTINGS: RoomSettings = { name: 'Test room', maxPlayers: 8, mode: 'race', mapId: 'city', theme: 'city', laps: 1, minutes: 1, items: true, private: false };
 
 export class Bot {
   msgs: ServerMsg[] = [];
+  /** the profile id this player joins with (tests set two bots to the same one) */
+  uid = newUid();
+  /** the combat state put together from the host's snapshots (they only carry what changed) */
+  combatRows = new Map<number, number[]>();
+  pickups: number[] = [];
   id = -1;
   token = '';
   roomId = '';
@@ -119,6 +130,10 @@ export class Bot {
           this.roomId = m.room.id;
         }
         if (m.t === 'standings') for (const r of m.rows) this.standings.set(r.id, r);
+        if (m.t === 'cs') {
+          for (const row of m.s.p ?? []) this.combatRows.set(row[0], row);
+          if (m.s.k) this.pickups = m.s.k;
+        }
       });
     });
   }
@@ -133,22 +148,44 @@ export class Bot {
 
   async create(settings: Partial<RoomSettings> = {}, carId = 'f2002') {
     await this.open();
-    this.send({ t: 'hello', game: GAME_ID, proto: PROTOCOL_VERSION, ver: GAME_VERSION, join: 'create', settings: { ...SETTINGS, ...settings }, profile: profile(this.name, carId) });
+    this.send({ t: 'hello', game: GAME_ID, proto: PROTOCOL_VERSION, ver: GAME_VERSION, content: CONTENT_HASH, join: 'create', settings: { ...SETTINGS, ...settings }, profile: profile(this.name, carId, this.uid) });
     await this.waitFor((m) => m.t === 'welcome' || m.t === 'error');
     return this;
   }
 
   async join(roomId: string, code?: string, carId = 'f2002') {
     await this.open();
-    this.send({ t: 'hello', game: GAME_ID, proto: PROTOCOL_VERSION, ver: GAME_VERSION, join: 'join', roomId, code, profile: profile(this.name, carId) });
+    this.send({ t: 'hello', game: GAME_ID, proto: PROTOCOL_VERSION, ver: GAME_VERSION, content: CONTENT_HASH, join: 'join', roomId, code, profile: profile(this.name, carId, this.uid) });
     return this.waitFor((m) => m.t === 'welcome' || m.t === 'error');
   }
 
   async resume() {
     await this.open();
     this.n = 0;
-    this.send({ t: 'hello', game: GAME_ID, proto: PROTOCOL_VERSION, ver: GAME_VERSION, join: 'resume', roomId: this.roomId, token: this.token });
+    this.send({ t: 'hello', game: GAME_ID, proto: PROTOCOL_VERSION, ver: GAME_VERSION, content: CONTENT_HASH, join: 'resume', roomId: this.roomId, token: this.token });
     return this.waitFor((m) => m.t === 'welcome' || m.t === 'error');
+  }
+
+  /** the combat events received since message `from` */
+  events(from = 0): CombatEvent[] {
+    const out: CombatEvent[] = [];
+    for (let i = from; i < this.msgs.length; i++) {
+      const m = this.msgs[i];
+      if (m.t === 'ce') out.push(...m.ev);
+    }
+    return out;
+  }
+
+  /** a player's row in the newest combat snapshot (health, shield, score, slots…) */
+  combat(id: number) {
+    const row = this.combatRows.get(id);
+    if (!row) return null;
+    const slots: ({ ability: AbilityId; charges: number } | null)[] = [];
+    for (let i = 0; i < 3; i++) {
+      const a = row[PLAYER_FIELDS + i * 3];
+      slots.push(a >= 0 ? { ability: ABILITY_IDS[a], charges: row[PLAYER_FIELDS + i * 3 + 1] } : null);
+    }
+    return { hp: row[1], shield: row[2], score: row[14], hits: row[18], slots, raw: row };
   }
 
   last<T extends ServerMsg['t']>(t: T): Extract<ServerMsg, { t: T }> | undefined {

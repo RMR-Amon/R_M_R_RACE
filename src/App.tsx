@@ -5,6 +5,7 @@ import Setup, { type RaceSetup } from './components/Setup';
 import Story from './components/Story';
 import RaceScreen from './components/RaceScreen';
 import Results from './components/Results';
+import Profile from './components/Profile';
 import MultiplayerMenu from './components/multiplayer/MultiplayerMenu';
 import Lobby from './components/multiplayer/Lobby';
 import { exportGarage, useSave, type SaveData } from './store/save';
@@ -13,16 +14,25 @@ import { BOSSES, STORY, bossName, type StoryLevel } from './data/story';
 import { getMap, mapName } from './data/maps';
 import { getCar } from './data/cars';
 import { net, savedSession, useNet, type ResultsView } from './net/session';
+import { lastRun } from './game/engine';
 import { desktopApi, setJoinHost, type LaunchRoute } from './net/desktop';
 import { isGuestPage, lanUrl } from './net/lanService';
 import { readInviteLink } from './net/online';
 import { enterFullscreen, fullscreenSupported, fullscreenUseful } from './fullscreen';
-import type { MatchInfo } from './net/protocol';
-import type { RaceConfig, RaceResult } from './game/types';
+import type { MatchInfo, MatchMode } from './net/protocol';
+import type { GameMode, RaceConfig, RaceResult } from './game/types';
+import { HISTORY_MAX, levelOf, xpForRace } from './data/progress';
 
-type Screen = 'menu' | 'garage' | 'setup' | 'story' | 'race' | 'results' | 'mp' | 'lobby';
+type Screen = 'menu' | 'garage' | 'setup' | 'story' | 'race' | 'results' | 'mp' | 'lobby' | 'profile';
 
-/** completes a race setup with the player's car, paint, driver and settings */
+/** what the last race gave the profile (shown on the results screen) */
+export interface ProgressGain {
+  xp: number;
+  /** the level reached, when the race raised it */
+  levelUp: number | null;
+}
+
+/** completes a race setup with the player's car, paint, driver, profile and settings */
 function buildConfig(save: SaveData, setup: RaceSetup, extra: Partial<RaceConfig> = {}): RaceConfig {
   return {
     ...setup,
@@ -31,8 +41,18 @@ function buildConfig(save: SaveData, setup: RaceSetup, extra: Partial<RaceConfig
     driver: save.driver,
     intro: save.intro,
     quality: save.quality,
+    perks: save.perks,
+    playerName: save.netName.trim() || undefined,
+    avatar: save.avatar,
+    bindings: save.bindings,
     ...extra,
   };
+}
+
+/** a match mode from the host → the engine's game mode */
+function gameMode(mode: MatchMode, laps: number, duration: number): GameMode {
+  if (mode === 'battle') return { kind: 'battle', duration };
+  return mode === 'combat' ? { kind: 'combat', laps } : { kind: 'race', laps };
 }
 
 function storyConfig(save: SaveData, level: StoryLevel): RaceConfig {
@@ -60,7 +80,7 @@ function netConfig(save: SaveData, m: MatchInfo, you: number): RaceConfig {
   return {
     mapId: m.mapId,
     theme: m.theme,
-    mode: m.mode === 'battle' ? { kind: 'battle', duration: m.duration } : { kind: 'race', laps: m.laps },
+    mode: gameMode(m.mode, m.laps, m.duration),
     carId: me.carId,
     paint: me.paint ?? undefined,
     driver: me.look,
@@ -69,6 +89,7 @@ function netConfig(save: SaveData, m: MatchInfo, you: number): RaceConfig {
     items: m.items,
     intro: false,
     quality: save.quality,
+    bindings: save.bindings,
     net: net.link ?? undefined,
   };
 }
@@ -85,15 +106,20 @@ function netResult(r: ResultsView, you: number): RaceResult {
     points: x.points,
     hits: x.hits,
     coins: x.coins,
+    score: x.score ? { ...x.score, total: x.points } : undefined,
   }));
   const mine = rows.find((x) => x.isPlayer);
   return {
-    mode: r.mode === 'battle' ? { kind: 'battle', duration: 0 } : { kind: 'race', laps: r.laps },
+    mode: gameMode(r.mode, r.laps, 0),
     mapName: mapName(getMap(r.mapId)),
     rows,
     playerCoins: mine?.coins ?? 0,
     playerPlace: mine?.place ?? rows.length,
     mistakes: 0,
+    // the metres this game measured for its own car
+    distance: Math.round(lastRun.distance),
+    finished: r.mode === 'battle' || (mine ? mine.time !== null : false),
+    online: true,
   };
 }
 
@@ -104,6 +130,9 @@ export default function App() {
   const [config, setConfig] = useState<RaceConfig | null>(null);
   const [result, setResult] = useState<RaceResult | null>(null);
   const [passed, setPassed] = useState<boolean | null>(null);
+  const [gain, setGain] = useState<ProgressGain | null>(null);
+  /** where the profile's back button goes */
+  const [profileBack, setProfileBack] = useState<Screen>('menu');
   const [raceKey, setRaceKey] = useState(0);
   const netView = useNet();
   const online = !!config?.net;
@@ -164,12 +193,37 @@ export default function App() {
     const level = r.storyLevel ? STORY[r.storyLevel - 1] : null;
     const ok = level ? r.playerPlace <= level.needPlace : null;
     setPassed(ok);
+    // the profile: experience from what was done in the race, statistics and the match history
+    const mine = r.rows.find((x) => x.isPlayer);
+    const score = mine?.points ?? 0;
+    const xp = xpForRace({ score, place: r.playerPlace, total: r.rows.length, finished: r.finished ?? true });
+    const before = levelOf(saveRef.current.xp);
+    const after = levelOf(saveRef.current.xp + xp);
+    setGain({ xp, levelUp: after > before ? after : null });
     update((s) => {
       const next = {
         ...s,
         coins: s.coins + r.playerCoins,
         races: s.races + 1,
         wins: s.wins + (r.playerPlace === 1 ? 1 : 0),
+        xp: s.xp + xp,
+        combatPoints: s.combatPoints + Math.max(0, Math.round(mine?.score?.combat ?? 0)),
+        distance: s.distance + Math.max(0, Math.round(r.distance ?? 0)),
+        hits: s.hits + Math.max(0, mine?.hits ?? 0),
+        history: [
+          {
+            at: Date.now(),
+            mode: r.mode.kind,
+            map: r.mapName,
+            place: r.playerPlace,
+            total: r.rows.length,
+            score,
+            hits: mine?.hits ?? 0,
+            xp,
+            online: !!r.online,
+          },
+          ...s.history,
+        ].slice(0, HISTORY_MAX),
       };
       if (level && ok) {
         // the completion bonus is paid the first time a level is beaten
@@ -225,6 +279,10 @@ export default function App() {
           onStory={() => setScreen('story')}
           onGarage={() => setScreen('garage')}
           onMultiplayer={() => setScreen('mp')}
+          onProfile={() => {
+            setProfileBack('menu');
+            setScreen('profile');
+          }}
           onToggleSound={() => update((s) => ({ ...s, muted: !s.muted }))}
         />
       )}
@@ -235,10 +293,15 @@ export default function App() {
           save={save}
           onBack={() => setScreen('menu')}
           onGarage={() => setScreen('garage')}
+          onProfile={() => {
+            setProfileBack('setup');
+            setScreen('profile');
+          }}
           onDifficulty={(d) => update((s) => ({ ...s, difficulty: d }))}
           onStart={(setup) => startRace(buildConfig(save, setup))}
         />
       )}
+      {screen === 'profile' && <Profile save={save} update={update} onBack={() => setScreen(profileBack)} />}
       {screen === 'mp' && <MultiplayerMenu save={save} update={update} onBack={() => setScreen('menu')} onLobby={() => setScreen('lobby')} />}
       {screen === 'lobby' && <Lobby save={save} update={update} onExit={() => setScreen('mp')} />}
       {screen === 'race' && config && (
@@ -259,6 +322,7 @@ export default function App() {
       {screen === 'results' && result && config && (
         <Results
           result={result}
+          gain={gain}
           totalCoins={save.coins}
           passed={passed}
           online={online}

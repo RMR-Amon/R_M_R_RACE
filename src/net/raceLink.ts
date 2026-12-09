@@ -1,9 +1,10 @@
 /**
  * Bridge between a running Game (3D engine) and the network session.
  *
- * The engine only ever talks to this object: it reads the host clock, remote car states and the
- * authoritative standings, pushes its own car state and item / hit events, and drains a queue of
- * incoming events once per frame. The network code never reaches into the engine.
+ * The engine only ever talks to this object: it reads the host clock, remote car states, the
+ * authoritative standings and the host's combat state, pushes its own car state and its requests
+ * (use an ability, report a wall hit or a contact), and drains a queue of incoming events once per
+ * frame. The network code never reaches into the engine.
  */
 import { NET, ONLINE } from './config';
 import {
@@ -13,11 +14,15 @@ import {
   newCarState,
   type CarState,
   type ClientMsg,
-  type HitKind,
-  type ItemEvent,
   type MatchInfo,
   type StandingInfo,
 } from './protocol';
+import type { CombatEvent } from '../game/combat/world';
+import type { CombatSnap } from '../game/combat/view';
+
+/** one message of the host about the combat: a snapshot or a batch of events */
+export type CombatUpdate = { snap: CombatSnap; events?: undefined } | { events: CombatEvent[]; snap?: undefined };
+const NO_COMBAT: CombatUpdate[] = [];
 import { BatchSender, LocalSender, RemoteBuffer } from './sync';
 
 /** what the race needs from the connection (see connection.ts) */
@@ -30,8 +35,6 @@ export interface RaceConn {
 }
 
 export type RaceEvent =
-  | { k: 'item'; from: number; e: ItemEvent }
-  | { k: 'hit'; victim: number; owner: number; shot: number; kind: HitKind }
   | { k: 'left'; id: number }
   | { k: 'correct'; x: number; y: number; z: number; heading: number };
 
@@ -52,7 +55,10 @@ export class RaceLink {
   private lead = new Map<number, { x: number; z: number; at: number }>();
   private readonly scratch = newCarState();
   private events: RaceEvent[] = [];
-  private shot = 0;
+  /** combat from the host, in the order it arrived (snapshots only carry changes: none may be skipped) */
+  private combat: CombatUpdate[] = [];
+  /** numbers the ability requests of this race (the host drops repeats) */
+  private useSeq = 0;
   private loadedSent = false;
   disposed = false;
   // ---- monitoring: packets per second in both directions (1 s windows)
@@ -231,17 +237,36 @@ export class RaceLink {
     this.winStart = now;
   }
 
-  nextShot() {
-    this.shot = (this.shot + 1) & 0xffffff;
-    return this.shot;
+  // ------------------------------------------------------------------ combat
+
+  onCombatSnap(s: CombatSnap) {
+    if (s && typeof s === 'object') this.combat.push({ snap: s });
   }
 
-  sendItem(e: ItemEvent) {
-    this.conn.send({ t: 'item', n: this.nextN(), e });
+  onCombatEvents(ev: CombatEvent[]) {
+    if (Array.isArray(ev) && ev.length) this.combat.push({ events: ev });
   }
 
-  sendHit(owner: number, shot: number, kind: HitKind) {
-    this.conn.send({ t: 'hit', n: this.nextN(), owner, shot, kind });
+  /** everything the host sent about the combat since the last call, in order */
+  takeCombat(): CombatUpdate[] {
+    if (!this.combat.length) return NO_COMBAT;
+    const out = this.combat;
+    this.combat = [];
+    return out;
+  }
+
+  /** asks the host to use the ability in `slot`; the host decides and tells everybody */
+  sendUse(slot: number, dir: 1 | -1) {
+    this.useSeq++;
+    this.conn.send({ t: 'use', n: this.nextN(), slot, dir, seq: this.useSeq });
+  }
+
+  sendImpact(what: 'wall' | 'fall', speed: number) {
+    this.conn.send({ t: 'impact', n: this.nextN(), what, speed: Math.round(speed * 10) / 10 });
+  }
+
+  sendBump(other: number, rel: number) {
+    this.conn.send({ t: 'bump', n: this.nextN(), other, rel: Math.round(rel * 10) / 10 });
   }
 
   get packetsSent() {

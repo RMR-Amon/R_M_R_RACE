@@ -3,6 +3,9 @@ import { CARS, carId } from '../data/cars';
 import { DEFAULT_LOOK } from '../data/cosmetics';
 import { detectLang, setLang, type Lang } from '../i18n';
 import type { Accessory, Difficulty, DriverLook, Paint, Quality } from '../game/types';
+import { cleanPerks, type PerkId } from '../game/combat/config';
+import { DEFAULT_BINDINGS, cleanBindings, type Bindings } from '../game/bindings';
+import { HISTORY_MAX, type MatchRecord } from '../data/progress';
 import { migratePlain, secureGet, secureSet, sealTransfer, unsealTransfer } from './secure';
 
 export interface SaveData {
@@ -30,6 +33,29 @@ export interface SaveData {
   netName: string;
   /** phones / tablets: steering with ◀ ▶ buttons or with an on-screen steering wheel */
   touchControls: TouchControlsMode;
+  // ---- profile
+  /** the player's own id: random, made once on this device, never derived from the name */
+  uid: string;
+  avatar: string;
+  xp: number;
+  /** combat points earned in all races, metres driven, hits landed */
+  combatPoints: number;
+  distance: number;
+  hits: number;
+  /** the last matches (newest first) */
+  history: MatchRecord[];
+  /** perks taken into races (at most PERK_SLOTS, one per ability) */
+  perks: PerkId[];
+  /** keyboard and gamepad bindings */
+  bindings: Bindings;
+}
+
+/** 16 random hex characters (crypto random where available) */
+export function newUid(): string {
+  const b = new Uint8Array(8);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(b);
+  else for (let i = 0; i < b.length; i++) b[i] = Math.floor(Math.random() * 256);
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 }
 
 export type TouchControlsMode = 'arrows' | 'wheel';
@@ -65,6 +91,15 @@ const DEFAULT: SaveData = {
   storyBest: {},
   netName: '',
   touchControls: 'arrows',
+  uid: '',
+  avatar: '🏎️',
+  xp: 0,
+  combatPoints: 0,
+  distance: 0,
+  hits: 0,
+  history: [],
+  perks: [],
+  bindings: DEFAULT_BINDINGS,
 };
 
 // ------------------------------------------------------------------ cars travel between pages
@@ -185,7 +220,7 @@ function takeGarageFromUrl(): GarageTransfer | null {
 function load(): SaveData {
   try {
     const stored = secureGet<Partial<SaveData>>(SAVE_NAME) ?? migratePlain<Partial<SaveData>>(LEGACY_KEY, SAVE_NAME);
-    if (!stored || typeof stored !== 'object') return DEFAULT;
+    if (!stored || typeof stored !== 'object') return cleanProfileData({ ...DEFAULT });
     let data = { ...DEFAULT, ...stored } as SaveData;
     if (!Array.isArray(data.owned)) data.owned = [...DEFAULT.owned];
     data = migrateCars(data);
@@ -196,10 +231,28 @@ function load(): SaveData {
     if (!data.owned.includes(data.selectedCar)) data.selectedCar = DEFAULT.selectedCar;
     if (typeof data.netName !== 'string') data.netName = '';
     if (data.touchControls !== 'arrows' && data.touchControls !== 'wheel') data.touchControls = 'arrows';
-    return data;
+    return cleanProfileData(data);
   } catch {
-    return DEFAULT;
+    return cleanProfileData({ ...DEFAULT });
   }
+}
+
+const count = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
+
+/** profile fields of an older save (or a damaged one) get sensible values; a save without an id gets one */
+function cleanProfileData(d: SaveData): SaveData {
+  return {
+    ...d,
+    uid: typeof d.uid === 'string' && /^[0-9a-f]{16}$/.test(d.uid) ? d.uid : newUid(),
+    avatar: typeof d.avatar === 'string' && d.avatar ? d.avatar : DEFAULT.avatar,
+    xp: count(d.xp),
+    combatPoints: count(d.combatPoints),
+    distance: count(d.distance),
+    hits: count(d.hits),
+    history: Array.isArray(d.history) ? d.history.filter((h) => h && typeof h === 'object' && typeof h.at === 'number').slice(0, HISTORY_MAX) : [],
+    perks: cleanPerks(d.perks),
+    bindings: cleanBindings(d.bindings),
+  };
 }
 
 export function useSave() {

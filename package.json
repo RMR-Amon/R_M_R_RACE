@@ -1,7 +1,7 @@
 {
   "name": "r_m_r_race",
   "private": true,
-  "version": "1.5.0",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host",
@@ -10,10 +10,12 @@
     "typecheck": "tsc --noEmit && tsc -p server/tsconfig.json && tsc -p electron/tsconfig.json",
     "server": "tsx server/cli.ts",
     "start": "node server/start.mjs",
+    "test:rules": "tsx server/test/rulesTest.ts",
     "test:lan": "tsx server/test/lanTest.ts",
     "test:scale": "tsx server/test/scaleTest.ts",
     "test:browser": "tsx server/test/browserE2E.ts",
     "test:browser:scale": "tsx server/test/browserScale.ts",
+    "test:gamepad": "tsx server/test/gamepadTest.ts",
     "online:install": "npm --prefix cloudflare install",
     "online:dev": "npm --prefix cloudflare run dev",
     "online:typecheck": "npm --prefix cloudflare run typecheck",

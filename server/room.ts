@@ -4,14 +4,14 @@
  */
 import crypto from 'node:crypto';
 import { NET } from '../src/net/config';
+import type { BuildInfo } from '../src/net/compat';
 import {
-  cleanItemEvent,
   cleanProfile,
   cleanSettings,
   isInt,
+  isNum,
   type ClientMsg,
   type ErrorCode,
-  type HitKind,
   type NoticeKey,
   type PlayerInfo,
   type PlayerStatus,
@@ -34,8 +34,10 @@ export interface Player {
   profile: Profile;
   ready: boolean;
   status: PlayerStatus;
-  readonly token: string;
+  token: string;
   peer: Peer | null;
+  /** the address the player last connected from (a dropped player may retake the seat from it) */
+  ip: string;
   readonly joinedAt: number;
   dropAt: number;
   /** last processed command number (replayed / duplicated commands are ignored) */
@@ -46,7 +48,6 @@ export interface RoomOwner {
   removeRoom(room: Room): void;
 }
 
-const HIT_KINDS: readonly HitKind[] = ['missile', 'ice', 'bomb', 'oil'];
 const newCode = () => String(crypto.randomInt(0, 10000)).padStart(4, '0');
 
 export class Room implements MatchHost {
@@ -80,11 +81,18 @@ export class Room implements MatchHost {
 
   // ---------------------------------------------------------------------------------------- joining
 
-  /** why `peer` may not join right now, or null */
-  joinError(peer: Peer, code: string | undefined, now: number): ErrorCode | null {
+  /** the seat of the player with this profile id */
+  private byUid(uid: string): Player | undefined {
+    for (const p of this.players.values()) if (p.profile.uid === uid) return p;
+    return undefined;
+  }
+
+  /** why `peer` (with the profile id `uid`) may not join right now, or null */
+  joinError(peer: Peer, code: string | undefined, now: number, uid?: string): ErrorCode | null {
     if ((this.bans.get(peer.ip) ?? 0) > now) return 'kicked';
     if (this.status !== 'lobby') return 'inProgress';
-    if (this.players.size >= this.settings.maxPlayers) return 'roomFull';
+    const twin = uid ? this.byUid(uid) : undefined;
+    if (!twin && this.players.size >= this.settings.maxPlayers) return 'roomFull';
     if (this.code) {
       const w = this.wrongCodes.get(peer.ip);
       if (w && w.until > now) return 'rateLimit';
@@ -95,10 +103,21 @@ export class Room implements MatchHost {
         return 'wrongCode';
       }
     }
+    // one seat per player: a second window of a connected player is refused; a player whose
+    // connection dropped takes the old seat back from the same address (a closed and reopened tab)
+    if (twin && (twin.status === 'online' || twin.ip !== peer.ip)) return 'duplicate';
     return null;
   }
 
   addPlayer(peer: Peer, profile: Profile, now: number): Player {
+    const twin = this.byUid(profile.uid);
+    if (twin && twin.status !== 'online') {
+      // the same player again (joinError allowed it): the old seat with a new secret, not a second entry
+      twin.profile = profile;
+      twin.ready = false;
+      twin.token = crypto.randomBytes(16).toString('hex');
+      return this.resume(peer, twin.token, now)!;
+    }
     let id = 0;
     while (this.players.has(id)) id++;
     const p: Player = {
@@ -108,6 +127,7 @@ export class Room implements MatchHost {
       status: 'online',
       token: crypto.randomBytes(16).toString('hex'),
       peer,
+      ip: peer.ip,
       joinedAt: now,
       dropAt: 0,
       lastN: 0,
@@ -128,6 +148,7 @@ export class Room implements MatchHost {
     if (!p) return null;
     if (p.peer && p.peer !== peer) p.peer.close(4000, 'replaced');
     p.peer = peer;
+    p.ip = peer.ip;
     p.status = 'online';
     p.lastN = 0;
     peer.role = 'player';
@@ -242,14 +263,18 @@ export class Room implements MatchHost {
       case 'loaded':
         this.match?.onLoaded(p.id);
         return;
-      case 'item': {
-        const e = cleanItemEvent(msg.e);
-        if (e && this.match) this.match.onItem(p.id, e, now);
+      // combat: the client only asks — the match's combat world decides what happens
+      case 'use':
+        if (!this.match || !isInt(msg.slot, 0, 2) || (msg.dir !== 1 && msg.dir !== -1) || !isInt(msg.seq, 1, 2 ** 31)) return;
+        this.match.onUse(p.id, msg.slot, msg.dir, msg.seq);
         return;
-      }
-      case 'hit':
-        if (!this.match || !isInt(msg.owner, 0, 255) || !isInt(msg.shot, 0, 0xffffff) || !HIT_KINDS.includes(msg.kind)) return;
-        this.match.onHit(p.id, msg.owner, msg.shot, msg.kind, now);
+      case 'impact':
+        if (!this.match || (msg.what !== 'wall' && msg.what !== 'fall') || !isNum(msg.speed)) return;
+        this.match.onImpact(p.id, msg.what, msg.speed, now);
+        return;
+      case 'bump':
+        if (!this.match || !isInt(msg.other, 0, 255) || !isNum(msg.rel)) return;
+        this.match.onBump(p.id, msg.other, msg.rel, now);
         return;
       default:
         return;
@@ -390,7 +415,7 @@ export class Room implements MatchHost {
     };
   }
 
-  listing(sid: string, port: number, version: string): RoomListing {
+  listing(sid: string, port: number, build: BuildInfo): RoomListing {
     const s = this.settings;
     return {
       sid,
@@ -406,7 +431,9 @@ export class Room implements MatchHost {
       laps: s.laps,
       minutes: s.minutes,
       private: !!this.code,
-      version,
+      version: build.ver,
+      proto: build.proto,
+      content: build.content,
       address: null,
       port,
     };

@@ -5,15 +5,23 @@
 
 /** unique game identifier: discovery packets from other software are ignored */
 export const GAME_ID = 'RMR_race';
-/** wire protocol version: hosts and clients with a different version do not see / join each other */
-export const PROTOCOL_VERSION = 2;
+/**
+ * LAN wire protocol. Hosts and players must speak the same protocol and run the same game data
+ * (see compat.ts); the version string alone never decides.
+ */
+export const PROTOCOL_VERSION = 4;
 /**
  * online servers and clients must agree on this number. Raise it (and deploy the Worker together with
  * the site) when the messages, the tracks or the cars change; ordinary site updates leave it alone.
  */
-export const ONLINE_PROTOCOL = 3;
-/** shown in the room list */
-export const GAME_VERSION = '1.5.0';
+export const ONLINE_PROTOCOL = 5;
+/** shown in the room list and in version errors */
+export const GAME_VERSION = '2.0.0';
+
+/** the desktop app (LAN host for Windows) is published as a GitHub release */
+export const RELEASES_REPO = 'RMR-Amon/R_M_R_RACE';
+export const DESKTOP_DOWNLOAD_URL = `https://github.com/${RELEASES_REPO}/releases/latest/download/RMR_Race_Setup.exe`;
+export const RELEASES_PAGE_URL = `https://github.com/${RELEASES_REPO}/releases/latest`;
 
 /** the public website (a LAN page sends the player there to fetch the cars bought on the site) */
 export const SITE_URL = 'https://r-m-r-race.netlify.app/';

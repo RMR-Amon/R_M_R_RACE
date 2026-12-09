@@ -13,6 +13,7 @@
  */
 import dgram from 'node:dgram';
 import { GAME_ID, GAME_VERSION, NET, PROTOCOL_VERSION } from '../src/net/config';
+import { CONTENT_HASH } from '../src/net/compat';
 import { cleanName, isInt, isObj, type DiscoveredRoom, type RoomListing } from '../src/net/protocol';
 import { RACE_MAP_IDS } from './gameData';
 import { lanInterfaces, isLanAddress, plainIp, subnetRank, type LanInterface } from './netInfo';
@@ -25,12 +26,14 @@ const THEMES = ['city', 'desert', 'ocean', 'pixel', 'candy'];
 interface Seen {
   listing: RoomListing;
   seen: number;
-  /** protocol version of the announcing host (rooms of other versions are shown as incompatible) */
-  proto: number;
 }
 
+/** a room as announced: the host's address and build are added by the receiver */
+type Bare = Omit<RoomListing, 'sid' | 'address' | 'port' | 'version' | 'proto' | 'content'>;
+
 type Packet =
-  | { g: string; p: number; k: 'ann'; sid: string; port: number; v: string; rooms: Omit<RoomListing, 'sid' | 'address' | 'port' | 'version'>[] }
+  /** p: protocol, v: game version, c: game-data fingerprint (compat.ts) */
+  | { g: string; p: number; k: 'ann'; sid: string; port: number; v: string; c: string; rooms: Bare[] }
   | { g: string; p: number; k: 'q'; sid: string };
 
 export class Discovery {
@@ -142,7 +145,7 @@ export class Discovery {
     const out: DiscoveredRoom[] = [];
     for (const r of this.remote.values()) {
       if (now - r.seen > NET.ROOM_TIMEOUT_MS) continue;
-      out.push({ ...r.listing, compatible: r.proto === PROTOCOL_VERSION && r.listing.version === GAME_VERSION });
+      out.push({ ...r.listing, compatible: r.listing.proto === PROTOCOL_VERSION && r.listing.content === CONTENT_HASH });
     }
     return out;
   }
@@ -154,8 +157,8 @@ export class Discovery {
   private announcePacket(): Buffer {
     const rooms = this.localRooms()
       .slice(0, MAX_ROOMS_PER_PACKET)
-      .map(({ sid: _s, address: _a, port: _p, version: _v, ...rest }) => rest);
-    const pkt: Packet = { g: GAME_ID, p: PROTOCOL_VERSION, k: 'ann', sid: this.sid, port: this.port, v: GAME_VERSION, rooms };
+      .map(({ sid: _s, address: _a, port: _p, version: _v, proto: _pr, content: _c, ...rest }) => rest);
+    const pkt: Packet = { g: GAME_ID, p: PROTOCOL_VERSION, k: 'ann', sid: this.sid, port: this.port, v: GAME_VERSION, c: CONTENT_HASH, rooms };
     return Buffer.from(JSON.stringify(pkt));
   }
 
@@ -196,6 +199,8 @@ export class Discovery {
     const now = performance.now();
     const sid = pkt.sid;
     const version = typeof pkt.v === 'string' ? pkt.v.slice(0, 16) : '?';
+    // hosts from before 2.0 send no fingerprint: their rooms are listed as "older version"
+    const content = typeof pkt.c === 'string' ? pkt.c.slice(0, 16) : '';
     const announced = new Set<string>();
     for (const raw of pkt.rooms.slice(0, MAX_ROOMS_PER_PACKET)) {
       const l = cleanListing(raw);
@@ -209,9 +214,8 @@ export class Discovery {
         address = known.listing.address;
       }
       this.remote.set(key, {
-        listing: { ...l, sid, version, address, port: pkt.port },
+        listing: { ...l, sid, version, proto: pkt.p, content, address, port: pkt.port },
         seen: now,
-        proto: pkt.p,
       });
     }
     // rooms this host no longer announces are gone (closed) — drop them without waiting for the timeout
@@ -219,7 +223,7 @@ export class Discovery {
   }
 }
 
-function cleanListing(v: unknown): Omit<RoomListing, 'sid' | 'address' | 'port' | 'version'> | null {
+function cleanListing(v: unknown): Bare | null {
   if (!isObj(v) || typeof v.roomId !== 'string' || !/^[0-9a-f]{8}$/.test(v.roomId)) return null;
   if (!isInt(v.players, 0, NET.MAX_PLAYERS) || !isInt(v.max, NET.MIN_PLAYERS, NET.MAX_PLAYERS)) return null;
   const status = v.status === 'loading' || v.status === 'racing' ? v.status : 'lobby';

@@ -4,12 +4,18 @@
  * Every browser simulates its own car (instant controls) and streams its state; the host
  * validates each state against the real track and the car's limits and only then accepts it.
  * From accepted states alone the host computes progress, checkpoints, laps, places, finish
- * order, battle points and the final results. A browser cannot finish, score or teleport on
- * its own say-so: rejected states are answered with a correction back to the last valid one.
+ * order and the final results. A browser cannot finish, score or teleport on its own say-so:
+ * rejected states are answered with a correction back to the last valid one.
+ *
+ * Combat runs here too (src/game/combat/world.ts): pickups, abilities, projectiles, damage,
+ * shields and every point of the score are decided by the host from the accepted car states and
+ * the players' requests ("use slot 2 backward", "I hit a wall"). The browsers only draw the
+ * events and snapshots it sends and apply the effects to the cars they drive.
  */
 import { NET, ONLINE } from '../src/net/config';
 import {
   F2_TELEPORT,
+  F_AIR,
   F_FALLING,
   copyCarState,
   decodeBatch,
@@ -17,8 +23,6 @@ import {
   encodeSnapshot,
   newCarState,
   type CarState,
-  type HitKind,
-  type ItemEvent,
   type MatchInfo,
   type PlayerStatus,
   type ResultInfo,
@@ -30,12 +34,16 @@ import {
 import { gridSpot, startProgress, type GridSpot } from '../src/game/grid';
 import { CURB_W, SC_CURB, SC_HALF, SC_NOSE, type Track } from '../src/game/track';
 import { carColor, mapTheme, speedLimit, trackFor } from './gameData';
+import { carParams, getCar } from '../src/data/cars';
+import { CombatWorld } from '../src/game/combat/world';
+import { SnapSender, packEvents } from '../src/game/combat/view';
+import type { CombatMode, Dir } from '../src/game/combat/config';
 import { log } from './log';
 
 /** half the kerb width plus the slack a car may poke over the road edge */
 const ROAD_SLACK = 1.8 + 2.5;
-const SHOT_TTL_PROJECTILE = 15000;
-const SHOT_TTL_HAZARD = 120000;
+/** combat snapshots go out this often (ms); events go out at once */
+const COMBAT_SNAP_MS = 100;
 const PLACE_REWARD = [500, 350, 250, 160, 110, 70, 50, 40, 35, 30, 26, 22, 18, 15, 12, 11, 10, 9, 8, 7];
 
 export interface MatchHost {
@@ -67,7 +75,6 @@ interface CarSave {
   finishTime: number | null;
   loaded: boolean;
   status: PlayerStatus;
-  shots: [number, Shot][];
 }
 
 /** everything needed to continue a match after the server process was restarted */
@@ -84,11 +91,8 @@ export interface MatchSave {
 
 const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, '0')).join('');
 
-interface Shot {
-  kind: HitKind;
-  at: number;
-  used: boolean;
-}
+/** room mode → combat rules */
+export const combatMode = (mode: RoomSettings['mode']): CombatMode => (mode === 'battle' ? 'score' : mode === 'combat' ? 'combat' : 'race');
 
 class MCar {
   readonly s: CarState = newCarState();
@@ -105,6 +109,9 @@ class MCar {
   lastD: number;
   index: number;
   lat: number;
+  /** shortcut the car is on (-1: the main road) and the distance along it */
+  sc = -1;
+  scS = 0;
   cp = 0;
   lap = 1;
   place: number;
@@ -122,13 +129,9 @@ class MCar {
   // ---- validation
   violations = 0;
   lastCorrect = 0;
-  // ---- items
-  credits = 0;
-  iceLeft = 0;
-  lastShot = -1;
-  lastItemAt = 0;
-  shots = new Map<number, Shot>();
-  boxCooldown = new Map<number, number>();
+  // ---- combat reports (rate limits)
+  lastImpact = 0;
+  lastBump = 0;
 
   constructor(
     readonly entry: RosterEntry,
@@ -167,6 +170,12 @@ export class Match {
   private readonly batch = Array.from({ length: ONLINE.MAX_BATCH }, newCarState);
   private readonly total: number;
   private readonly sendList: { id: number; s: CarState }[] = [];
+  /** the combat of this match (abilities, health, score): decided here, nowhere else */
+  readonly combat: CombatWorld;
+  private combatAt = 0;
+  /** when the next combat snapshot is due (ms; one every COMBAT_SNAP_MS on average, whatever the tick timing) */
+  private combatSnapAt = 0;
+  private readonly snaps = new SnapSender();
 
   constructor(
     private readonly host: MatchHost,
@@ -200,6 +209,12 @@ export class Match {
       const proj = this.track.project(spot.x, spot.z);
       this.cars.set(e.id, new MCar(e, spot, speedLimit(e.carId), startProgress(this.track, spot, this.battle), proj));
     }
+    this.combat = new CombatWorld(
+      this.track,
+      { match: this.id, mode: combatMode(settings.mode), seed: parseInt(this.id, 16) >>> 0, abilities: settings.items, laps: this.laps },
+      roster.map((e) => ({ id: e.id, mass: carParams(getCar(e.carId)).mass, perks: e.perks ?? [] })),
+    );
+    for (const c of this.cars.values()) this.syncView(c);
     this.loadDeadline = now + NET.LOAD_TIMEOUT_MS;
     if (restore) this.load(restore);
   }
@@ -221,12 +236,11 @@ export class Match {
       cars: [...this.cars.values()].map((c) => ({
         entry: c.entry,
         s: { ...c.s },
-        num: [c.progress, c.lastD, c.index, c.lat, c.cp, c.lap, c.place, c.points, c.hits, c.credits, c.iceLeft, c.lastShot],
+        num: [c.progress, c.lastD, c.index, c.lat, c.cp, c.lap, c.place, c.points, c.hits],
         finished: c.finished,
         finishTime: c.finishTime,
         loaded: c.loaded,
         status: c.status,
-        shots: [...c.shots],
       })),
     };
   }
@@ -239,12 +253,13 @@ export class Match {
     for (const k of m.cars) {
       const c = this.cars.get(k.entry.id)!;
       copyCarState(c.s, k.s);
-      [c.progress, c.lastD, c.index, c.lat, c.cp, c.lap, c.place, c.points, c.hits, c.credits, c.iceLeft, c.lastShot] = k.num;
+      [c.progress, c.lastD, c.index, c.lat, c.cp, c.lap, c.place, c.points, c.hits] = k.num;
       c.finished = k.finished;
       c.finishTime = k.finishTime;
       c.loaded = k.loaded;
       c.status = k.status;
-      c.shots = new Map(k.shots);
+      // (health, inventories and the combat score start over after a host restart)
+      this.syncView(c);
     }
   }
 
@@ -269,6 +284,8 @@ export class Match {
     if (c && c.status !== status) {
       c.status = status;
       this.standingsDirty = true;
+      // a player whose connection dropped is neither a target nor able to collect anything
+      this.syncView(c);
     }
   }
 
@@ -279,8 +296,12 @@ export class Match {
     const roster = this.info.roster.filter((r) => this.cars.has(r.id));
     const base = { ...this.info, roster, goAt: this.phase === 'loading' ? undefined : this.goAt };
     if (!c) return base;
-    // the new page has a new clock: start the time budget over
+    // the new page has a new clock: start the time budget over (and new combat request numbers)
     c.seq = -1;
+    const cp = this.combat.players.get(id);
+    if (cp) cp.seq = -1;
+    // the new page knows nothing yet: everything goes out with the next snapshot
+    this.snaps.forceFull();
     c.ct0 = -1;
     c.offset = Infinity;
     // a car that kept driving during a short reconnect may have covered that distance
@@ -295,6 +316,7 @@ export class Match {
 
   remove(id: number) {
     if (!this.cars.delete(id)) return;
+    this.combat.removePlayer(id);
     this.standingsDirty = true;
     this.host.broadcast({ t: 'left', id });
   }
@@ -393,13 +415,16 @@ export class Match {
       return;
     }
 
-    const prevD = c.lastD;
+    // a shortcut driven (almost) to its end scores, as in single player (the host decides it)
+    if (this.phase === 'racing' && !c.finished && c.sc >= 0 && pr.sc < 0 && c.scS > (tr.shortcuts[c.sc]?.length ?? Infinity) * 0.75) {
+      this.combat.shortcutTaken(c.entry.id);
+    }
     c.lastD = pr.d;
     c.index = pr.index;
     c.lat = pr.lat;
+    c.sc = pr.sc;
+    c.scS = pr.s;
     this.accept(c, s, ct, now, this.battle ? 0 : delta);
-    // (no lucky blocks on a shortcut: its race distance runs past item rows it never touches)
-    if (this.info.items && pr.sc < 0) this.collectBoxes(c, prevD, delta, now);
 
     if (!this.battle) {
       const cp = Math.floor(Math.max(0, c.progress) / (this.L / NET.CHECKPOINTS));
@@ -460,67 +485,94 @@ export class Match {
     this.host.sendTo(c.entry.id, { t: 'correct', x, y, z, heading });
   }
 
-  /** lucky blocks: a car that drives through a row of boxes earns the right to use one item */
-  private collectBoxes(c: MCar, prevD: number, delta: number, now: number) {
-    const tr = this.track;
-    if (tr.oval) {
-      tr.arenaBoxes.forEach((b, i) => {
-        if ((b.x - c.s.x) ** 2 + (b.z - c.s.z) ** 2 > 3.8 * 3.8) return;
-        if (now - (c.boxCooldown.get(i) ?? -1e9) < 2400) return;
-        c.boxCooldown.set(i, now);
-        c.credits = Math.min(2, c.credits + 1);
-      });
-      return;
-    }
-    if (delta <= 0 || c.s.y > 6) return;
-    for (const row of tr.itemRows) {
-      if (tr.ahead(prevD, row) <= delta + 0.5 && Math.abs(c.lat) < tr.halfWidth * 0.66 + 3.5) c.credits = Math.min(2, c.credits + 1);
-    }
+  // ---------------------------------------------------------------------------------------- combat
+
+  /** the combat world's picture of a car: the last accepted state */
+  private syncView(c: MCar) {
+    const p = this.combat.players.get(c.entry.id);
+    if (!p) return;
+    const v = p.car;
+    const s = c.s;
+    v.x = s.x;
+    v.y = s.y;
+    v.z = s.z;
+    v.vx = s.vx;
+    v.vz = s.vz;
+    v.heading = s.heading;
+    v.speed = s.speed;
+    v.d = c.lastD;
+    v.lat = c.lat;
+    v.index = c.index;
+    v.sc = c.sc;
+    v.s = c.scS;
+    v.progress = c.progress;
+    v.place = c.place;
+    v.air = (s.flags & F_AIR) !== 0;
+    v.falling = (s.flags & F_FALLING) !== 0;
+    v.finished = c.finished;
+    v.active = c.status === 'online';
+    v.drift = s.drift;
   }
 
-  // ---------------------------------------------------------------------------------------- items & hits
+  /** a player asks to use the ability in a slot (the combat world decides whether it fires) */
+  onUse(id: number, slot: number, dir: Dir, seq: number) {
+    if (this.phase !== 'racing' || !this.cars.has(id)) return false;
+    return this.combat.use(id, slot, dir, seq);
+  }
 
-  onItem(id: number, e: ItemEvent, now: number): boolean {
+  /** a player's own car hit a wall or fell: the damage is computed here, from plausible numbers only */
+  onImpact(id: number, what: 'wall' | 'fall', speed: number, now: number) {
     const c = this.cars.get(id);
-    if (!c || this.phase !== 'racing' || !this.info.items) return false;
-    if (e.shot <= c.lastShot || now - c.lastItemAt < 120) return false;
-    if (Math.hypot(e.x - c.s.x, e.z - c.s.z) > 25) return false;
-    if (e.target !== -1 && (e.target === id || !this.cars.has(e.target))) return false;
-    if (e.kind === 'ice' && c.iceLeft > 0) c.iceLeft--;
-    else if (c.credits > 0) {
-      c.credits--;
-      c.iceLeft = e.kind === 'ice' ? 2 : 0;
-    } else {
-      log.debug(`match ${this.id}: ${c.entry.name} used an item without picking one up`);
-      return false;
+    if (!c || this.phase !== 'racing' || !Number.isFinite(speed) || speed < 0 || now - c.lastImpact < 300) return false;
+    if (speed > c.vmax + 10) return false;
+    if (what === 'fall') {
+      const gap = this.track.gap;
+      const nearGap = !!gap && this.track.ahead(gap.gapStart - 40, c.lastD) < gap.gapEnd - gap.gapStart + 80;
+      if (!nearGap && !(c.s.flags & F_FALLING)) return false;
     }
-    c.lastShot = e.shot;
-    c.lastItemAt = now;
-    if (e.kind === 'missile' || e.kind === 'ice' || e.kind === 'bomb' || e.kind === 'oil') {
-      c.shots.set(e.shot, { kind: e.kind, at: now, used: false });
-      if (c.shots.size > 40) {
-        for (const [k, s] of c.shots) if (s.used || now - s.at > SHOT_TTL_HAZARD) c.shots.delete(k);
-        while (c.shots.size > 40) c.shots.delete(c.shots.keys().next().value!);
+    c.lastImpact = now;
+    this.combat.reportImpact(id, what, speed);
+    return true;
+  }
+
+  /**
+   * A player's car touched another one. Accepted only when the host saw the two cars together and
+   * the closing speed is possible for them; the combat world counts one contact once per pair.
+   */
+  onBump(id: number, other: number, rel: number, now: number) {
+    const a = this.cars.get(id);
+    const b = this.cars.get(other);
+    if (!a || !b || a === b || this.phase !== 'racing' || !Number.isFinite(rel) || rel <= 0 || now - a.lastBump < 150) return false;
+    const sa = Math.abs(a.s.speed);
+    const sb = Math.abs(b.s.speed);
+    if (Math.hypot(a.s.x - b.s.x, a.s.z - b.s.z) > 4 + (sa + sb) * 0.3) return false;
+    a.lastBump = now;
+    return this.combat.collide(id, other, Math.min(rel, sa + sb + 4));
+  }
+
+  /** runs the combat up to `now` and sends what happened */
+  private stepCombat(now: number) {
+    const dt = Math.min(0.25, Math.max(0, (now - this.combatAt) / 1000));
+    this.combatAt = now;
+    for (const c of this.cars.values()) this.syncView(c);
+    if (dt > 0) this.combat.tick(dt);
+    const ev = this.combat.drain();
+    if (ev.length) {
+      this.host.broadcast({ t: 'ce', ev: packEvents(ev) });
+      if (ev.some((e) => e.type === 'score' || e.type === 'hit')) this.standingsDirty = true;
+    }
+    if (now >= this.combatSnapAt) {
+      this.combatSnapAt = Math.max(now - COMBAT_SNAP_MS, this.combatSnapAt + COMBAT_SNAP_MS);
+      this.host.broadcast({ t: 'cs', s: this.snaps.next(this.combat, now) });
+    }
+    for (const c of this.cars.values()) {
+      const p = this.combat.players.get(c.entry.id);
+      if (p && (p.score.total !== c.points || p.hits !== c.hits)) {
+        c.points = p.score.total;
+        c.hits = p.hits;
+        this.standingsDirty = true;
       }
     }
-    this.host.broadcast({ t: 'item', from: id, e }, id);
-    return true;
-  }
-
-  /** a victim reports being hit; the host checks the shot really exists and was not used yet */
-  onHit(victimId: number, ownerId: number, shot: number, kind: HitKind, now: number): boolean {
-    if (this.phase !== 'racing' || victimId === ownerId) return false;
-    const owner = this.cars.get(ownerId);
-    if (!owner || !this.cars.has(victimId)) return false;
-    const s = owner.shots.get(shot);
-    const ttl = kind === 'bomb' || kind === 'oil' ? SHOT_TTL_HAZARD : SHOT_TTL_PROJECTILE;
-    if (!s || s.used || s.kind !== kind || now - s.at > ttl) return false;
-    s.used = true;
-    owner.points++;
-    owner.hits++;
-    this.standingsDirty = true;
-    this.host.broadcast({ t: 'hit', victim: victimId, owner: ownerId, shot, kind });
-    return true;
   }
 
   // ---------------------------------------------------------------------------------------- tick
@@ -544,9 +596,13 @@ export class Match {
       }
       return;
     }
-    if (this.phase === 'countdown' && now >= this.goAt) this.phase = 'racing';
+    if (this.phase === 'countdown' && now >= this.goAt) {
+      this.phase = 'racing';
+      this.combatAt = now;
+    }
 
     this.rank();
+    if (this.phase === 'racing') this.stepCombat(now);
     this.flushSnapshot(now);
     if (this.standingsDirty && now - this.lastStandings >= NET.STANDINGS_MIN_MS) {
       this.standingsDirty = false;
@@ -599,8 +655,9 @@ export class Match {
   }
 
   private rank() {
+    const byScore = this.battle || this.settings.mode === 'combat';
     const sorted = [...this.cars.values()].sort((a, b) => {
-      if (this.battle) return b.points - a.points || b.hits - a.hits || a.entry.slot - b.entry.slot;
+      if (byScore) return b.points - a.points || (this.battle ? 0 : b.progress - a.progress) || b.hits - a.hits || a.entry.slot - b.entry.slot;
       if (a.finished && b.finished) return (a.finishTime ?? 0) - (b.finishTime ?? 0);
       if (a.finished) return -1;
       if (b.finished) return 1;
@@ -637,9 +694,11 @@ export class Match {
       .sort((a, b) => a.place - b.place)
       .map((c) => {
         const base = PLACE_REWARD[c.place - 1] ?? 7;
+        const sc = this.combat.players.get(c.entry.id)?.score ?? { racing: 0, combat: 0, skill: 0, total: c.points };
+        // coins: the place and the score both pay; points alone are worth less than winning
         const coins = this.battle
-          ? Math.round(c.points * 40 + base * 0.6 * (this.durationMs / 120000))
-          : Math.round((c.finished ? base * lapMul : base * 0.4) + c.hits * 15);
+          ? Math.round(sc.total / 12 + base * 0.6 * (this.durationMs / 120000))
+          : Math.round((c.finished ? base * lapMul : base * 0.4) + sc.total / (this.settings.mode === 'combat' ? 15 : 25));
         return {
           id: c.entry.id,
           name: c.entry.name,
@@ -647,18 +706,22 @@ export class Match {
           color: carColor(c.entry.carId, c.entry.paint),
           place: c.place,
           time: c.finished ? c.finishTime : null,
-          points: c.points,
+          points: sc.total,
           hits: c.hits,
           coins,
+          score: { racing: sc.racing, combat: sc.combat, skill: sc.skill },
+          avatar: c.entry.avatar,
+          uid: c.entry.uid,
         };
       });
-    log.info(`match ${this.id} over: ${rows.map((r) => `${r.place}. ${r.name}`).join(', ')}`);
+    log.info(`match ${this.id} over: ${rows.map((r) => `${r.place}. ${r.name} (${r.points})`).join(', ')}; ${this.combat.history.length} combat events`);
     this.host.onEnd(rows);
   }
 
   /** debug / tests */
   inspect(id: number) {
     const c = this.cars.get(id);
-    return c ? { progress: c.progress, cp: c.cp, lap: c.lap, finished: c.finished, violations: c.violations, credits: c.credits, place: c.place } : null;
+    const p = this.combat.players.get(id);
+    return c ? { progress: c.progress, cp: c.cp, lap: c.lap, finished: c.finished, violations: c.violations, place: c.place, hp: p?.hp ?? 0, slots: p?.slots.map((x) => x?.ability ?? null) ?? [] } : null;
   }
 }

@@ -3,6 +3,7 @@ import { NET } from '../../net/config';
 import { lanUrl } from '../../net/lanService';
 import { t } from '../../i18n';
 import { exportGarage, type SaveData } from '../../store/save';
+import { openLink, useDesktopRelease } from '../../net/releases';
 
 const LAST_KEY = 'rmr-lan-address';
 
@@ -87,16 +88,55 @@ export function LanGuide({ save }: { save: SaveData }) {
           <p>2. {t('mp.webPlayer2')}</p>
           <p>3. {t('mp.webPlayer3')}</p>
         </section>
-        <section className="panel space-y-2 p-5 text-sm text-white/70">
-          <div className="font-display text-base text-white">👑 {t('mp.webHost')}</div>
-          <p>1. {t('mp.webHost1')}</p>
-          <p>
-            2. {t('mp.webHost2')} <code className="select-text rounded bg-white/10 px-1.5 py-0.5 font-mono text-white/90">npm start</code>
-          </p>
-          <p>3. {t('mp.webHost3')}</p>
-        </section>
+        <HostSteps />
       </div>
       <p className="text-center text-xs text-white/45">{t('mp.webWhy')}</p>
     </div>
+  );
+}
+
+/**
+ * What the organizer needs: the desktop app when a release is published (one download, the LAN
+ * server starts by itself), otherwise the project with Node.js.
+ */
+function HostSteps() {
+  const rel = useDesktopRelease();
+  const code = (text: string) => <code className="select-text rounded bg-white/10 px-1.5 py-0.5 font-mono text-white/90">{text}</code>;
+  return (
+    <section className="panel space-y-2 p-5 text-sm text-white/70">
+      <div className="font-display text-base text-white">👑 {t('mp.webHost')}</div>
+      {rel.state === 'ready' ? (
+        <>
+          <button onClick={() => openLink(rel.release.url)} className="btn-primary w-full !py-2.5 text-sm">
+            ⬇ {t('mp.webDownload', { v: rel.release.version })}
+            {rel.release.sizeMb > 0 && <span className="ml-1 opacity-70">· {rel.release.sizeMb} MB</span>}
+          </button>
+          <p>1. {t('mp.webApp1')}</p>
+          <p>2. {t('mp.webApp2')}</p>
+          <p>3. {t('mp.webApp3')}</p>
+          <p className="text-xs text-white/45">{t('mp.webAppNote')}</p>
+        </>
+      ) : (
+        <>
+          <p>1. {t('mp.webNode1')}</p>
+          <p>
+            2. {t('mp.webNode2')}
+            {rel.state === 'none' && rel.source && (
+              <>
+                {' '}
+                <button onClick={() => openLink(rel.source!)} className="font-bold text-sky-300 underline underline-offset-2">
+                  GitHub
+                </button>
+              </>
+            )}
+          </p>
+          <p>
+            3. {t('mp.webNode3')} {code('npm install')} → {code('npm start')}
+          </p>
+          <p>4. {t('mp.webHost3')}</p>
+          {rel.state === 'none' && <p className="text-xs text-white/45">{t('mp.webNoApp')}</p>}
+        </>
+      )}
+    </section>
   );
 }

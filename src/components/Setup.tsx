@@ -2,9 +2,11 @@ import { useState } from 'react';
 import { Choice, CoinBadge, ScreenShell, TopBar, TrackThumb } from './ui';
 import { ARENA_MAP, RACE_MAPS, THEMES, mapDesc, mapName, themeName } from '../data/maps';
 import { getCar } from '../data/cars';
-import { t, useLang } from '../i18n';
+import { t, useLang, type TKey } from '../i18n';
 import type { SaveData } from '../store/save';
 import type { Difficulty, RaceConfig, ThemeId } from '../game/types';
+import { PERKS } from '../game/combat/config';
+import AbilityIcon from './AbilityIcon';
 
 /** what the player chooses here; App adds car paint, driver and settings */
 /** bots to race against (the grid holds 15 cars) */
@@ -16,9 +18,13 @@ interface Props {
   save: SaveData;
   onBack: () => void;
   onGarage: () => void;
+  /** opens the profile, where the perks are chosen */
+  onProfile: () => void;
   onDifficulty: (d: Difficulty) => void;
   onStart: (cfg: RaceSetup) => void;
 }
+
+type SetupMode = 'race' | 'combat' | 'battle';
 
 const DIFFS: Difficulty[] = ['easy', 'medium', 'hard', 'impossible'];
 const DIFF_STYLE: Record<Difficulty, string> = {
@@ -29,9 +35,9 @@ const DIFF_STYLE: Record<Difficulty, string> = {
 };
 const DIFF_ICON: Record<Difficulty, string> = { easy: '🙂', medium: '😎', hard: '😤', impossible: '😈' };
 
-export default function Setup({ save, onBack, onGarage, onDifficulty, onStart }: Props) {
+export default function Setup({ save, onBack, onGarage, onProfile, onDifficulty, onStart }: Props) {
   useLang();
-  const [mode, setMode] = useState<'race' | 'battle'>('race');
+  const [mode, setMode] = useState<SetupMode>('race');
   const [mapId, setMapId] = useState(RACE_MAPS[0].id);
   const [laps, setLaps] = useState(3);
   const [arenaTheme, setArenaTheme] = useState<ThemeId>('city');
@@ -43,10 +49,11 @@ export default function Setup({ save, onBack, onGarage, onDifficulty, onStart }:
   const paint = save.paints[car.id];
 
   const start = () => {
-    const common = { difficulty, opponents, items: mode === 'battle' ? true : items };
-    if (mode === 'race') {
+    // combat race and score attack are about the abilities: they are always on there
+    const common = { difficulty, opponents, items: mode === 'race' ? items : true };
+    if (mode !== 'battle') {
       const m = RACE_MAPS.find((x) => x.id === mapId)!;
-      onStart({ mapId, theme: m.theme, mode: { kind: 'race', laps }, ...common });
+      onStart({ mapId, theme: m.theme, mode: mode === 'combat' ? { kind: 'combat', laps } : { kind: 'race', laps }, ...common });
     } else {
       onStart({ mapId: 'arena', theme: arenaTheme, mode: { kind: 'battle', duration: minutes * 60 }, ...common });
     }
@@ -57,10 +64,11 @@ export default function Setup({ save, onBack, onGarage, onDifficulty, onStart }:
       <TopBar title={t('setup.title')} onBack={onBack} right={<CoinBadge coins={save.coins} />} />
       <div className="mx-auto max-w-7xl space-y-6 px-4 pb-32 sm:px-8">
         {/* mode */}
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           {(
             [
               ['race', t('mode.race'), t('mode.raceSub')],
+              ['combat', t('mode.combat'), t('mode.combatSub')],
               ['battle', t('mode.battle'), t('mode.battleSub')],
             ] as const
           ).map(([id, title, sub]) => (
@@ -99,7 +107,30 @@ export default function Setup({ save, onBack, onGarage, onDifficulty, onStart }:
           </div>
         </section>
 
-        {mode === 'race' ? (
+        {/* perks taken into the race (chosen in the profile) */}
+        <section className="panel flex flex-wrap items-center gap-3 p-3 sm:p-4">
+          <h2 className="font-display text-lg uppercase tracking-wider text-white/80">{t('setup.perks')}</h2>
+          <div className="flex min-w-0 flex-1 flex-wrap gap-2">
+            {save.perks.length ? (
+              save.perks.map((id) => {
+                const def = PERKS.find((p) => p.id === id);
+                return def ? (
+                  <span key={id} className="flex items-center gap-1.5 rounded-full bg-white/10 py-1 pl-1 pr-3 text-sm font-bold ring-1 ring-white/15">
+                    <AbilityIcon id={def.ability} className="h-6 w-6" />
+                    {t(`perk.${id}` as TKey)}
+                  </span>
+                ) : null;
+              })
+            ) : (
+              <span className="text-sm text-white/50">{t('setup.perksNone')}</span>
+            )}
+          </div>
+          <button onClick={onProfile} className="btn-ghost !px-4 !py-2 text-sm">
+            {t('setup.perksEdit')}
+          </button>
+        </section>
+
+        {mode !== 'battle' ? (
           <>
             <section>
               <h2 className="mb-3 font-display text-lg uppercase tracking-wider text-white/80">{t('setup.track')}</h2>
@@ -146,14 +177,18 @@ export default function Setup({ save, onBack, onGarage, onDifficulty, onStart }:
               </section>
               <section>
                 <h2 className="mb-3 font-display text-lg uppercase tracking-wider text-white/80">{t('setup.items')}</h2>
-                <Choice
-                  value={items ? 'on' : 'off'}
-                  onPick={(v) => setItems(v === 'on')}
-                  options={[
-                    { id: 'on', label: `📦 ${t('common.on')}` },
-                    { id: 'off', label: t('common.off') },
-                  ]}
-                />
+                {mode === 'race' ? (
+                  <Choice
+                    value={items ? 'on' : 'off'}
+                    onPick={(v) => setItems(v === 'on')}
+                    options={[
+                      { id: 'on', label: t('common.on') },
+                      { id: 'off', label: t('common.off') },
+                    ]}
+                  />
+                ) : (
+                  <p className="rounded-2xl bg-white/5 px-4 py-3 text-sm text-white/60 ring-1 ring-white/10">{t('setup.itemsAlways')}</p>
+                )}
               </section>
             </div>
           </>

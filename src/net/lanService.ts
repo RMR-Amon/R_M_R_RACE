@@ -15,7 +15,8 @@
  *              organizer's address instead (a plain navigation, which is allowed).
  */
 import { useSyncExternalStore } from 'react';
-import { GAME_ID, GAME_VERSION, NET, PROTOCOL_VERSION } from './config';
+import { GAME_ID, NET, PROTOCOL_VERSION } from './config';
+import { CONTENT_HASH } from './compat';
 import { desktopApi, desktopLan, subscribeDesktop } from './desktop';
 import type { AgentMsg, DiscoveredRoom, HostInfo, RoomListing } from './protocol';
 
@@ -200,8 +201,8 @@ class RoomWatcher {
       }
       if (m.t !== 'rooms' || !Array.isArray(m.rooms)) return;
       const first = this.v.state !== 'online';
-      // an open tab may be older than a restarted server
-      const list = m.rooms.map((r) => ({ ...r, compatible: r.compatible && r.version === GAME_VERSION }));
+      // an open tab may be older than a restarted server: this page checks every room against itself
+      const list = m.rooms.map((r) => ({ ...r, compatible: sameBuild(r) }));
       this.set({ state: 'online', rooms: list, self: m.self, at: performance.now() });
       if (first) void this.probeAll();
     };
@@ -278,6 +279,9 @@ export async function pingHost(hostPort: string, timeoutMs = 2000): Promise<Host
 
 export const rooms = new RoomWatcher();
 
+/** a room of a host that runs the same protocol and game data as this page */
+export const sameBuild = (r: { proto?: number; content?: string }) => r.proto === PROTOCOL_VERSION && r.content === CONTENT_HASH;
+
 export const useRooms = (): WatchView => useSyncExternalStore(rooms.subscribe, () => rooms.view, () => rooms.view);
 
 /**
@@ -295,7 +299,11 @@ export async function probeHost(input: string): Promise<DiscoveredRoom[]> {
     const res = await fetch(`http://${hostPort}/api/rooms`, { signal: ctl.signal, cache: 'no-store' });
     const data = (await res.json()) as { game?: string; proto?: number; rooms?: RoomListing[] };
     if (data.game !== GAME_ID || !Array.isArray(data.rooms)) throw new Error('not an RMR_race host');
-    return data.rooms.map((r) => ({ ...r, address, port: Number(port), compatible: data.proto === PROTOCOL_VERSION && r.version === GAME_VERSION }));
+    return data.rooms.map((r) => {
+      // hosts from before 2.0 list no protocol / fingerprint per room
+      const room = { ...r, proto: r.proto ?? data.proto ?? 0, content: r.content ?? '', address, port: Number(port) };
+      return { ...room, compatible: sameBuild(room) };
+    });
   } finally {
     clearTimeout(timer);
   }

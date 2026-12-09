@@ -12,6 +12,7 @@
  */
 import { DurableObject } from 'cloudflare:workers';
 import { GAME_ID, ONLINE_PROTOCOL, WS_PING, WS_PONG } from '../../src/net/config';
+import { CONTENT_HASH, buildInfo } from '../../src/net/compat';
 import { CODE_ALPHABET, CODE_LENGTH, cleanCode, cleanSettings, isObj, type ErrorCode, type MmServerMsg, type RoomKind, type RoomSettings } from '../../src/net/protocol';
 import { RACE_MAP_IDS, mapTheme } from '../../server/gameData';
 import { Bucket, closeSocket, errorCode, isLimitError, isPid, randomHex, sendText, settings, type Env, type Settings } from './env';
@@ -142,8 +143,9 @@ export class Matchmaker extends DurableObject<Env> {
     if (!a) return closeSocket(ws, 1011, 'no state');
     const now = Date.now();
     if (msg.t === 'hello') {
-      if (msg.game !== GAME_ID || msg.proto !== ONLINE_PROTOCOL) {
-        this.err(ws, 'version');
+      if (msg.game !== GAME_ID || msg.proto !== ONLINE_PROTOCOL || msg.content !== CONTENT_HASH) {
+        // with this server's build the page can tell whether the site or the server has to update
+        this.send(ws, { t: 'error', code: 'version', build: buildInfo(ONLINE_PROTOCOL) });
         return closeSocket(ws, 4002, 'version');
       }
       if (!isPid(msg.pid)) return this.err(ws, 'badMessage');

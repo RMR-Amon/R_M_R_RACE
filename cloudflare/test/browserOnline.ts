@@ -262,7 +262,8 @@ async function main() {
     await name(D, 'Dina');
     await D.click('Join', `document.querySelector('form')`);
     await D.waitText("I'm ready", 10000);
-    await A.click('Candy', `document.querySelector('fieldset')`).catch(() => A.click('Battle'));
+    // the host changes the mode: a private score attack in the arena (before 2.0 this mode was "Battle")
+    await A.click('Score attack', `document.querySelector('fieldset')`);
     await B.click("I'm ready");
     await D.click("I'm ready");
     await A.waitText('Everybody is ready', 8000);

@@ -15,15 +15,15 @@
  */
 import { DurableObject } from 'cloudflare:workers';
 import { GAME_ID, NET, ONLINE, ONLINE_PROTOCOL, WS_PING, WS_PONG } from '../../src/net/config';
+import { CONTENT_HASH, buildInfo } from '../../src/net/compat';
 import {
-  cleanItemEvent,
   cleanProfile,
   cleanSettings,
   isInt,
+  isNum,
   isObj,
   isToken,
   type ErrorCode,
-  type HitKind,
   type NoticeKey,
   type PlayerInfo,
   type PlayerStatus,
@@ -40,7 +40,6 @@ import { CAR_IDS, DEFAULT_LOOK, RACE_MAP_IDS } from '../../server/gameData';
 import { Match, type MatchHost, type MatchOptions, type MatchSave } from '../../server/match';
 import { Bucket, SEAT_MS, closeSocket, isLimitError, randomHex, sendText, settings, type Env, type Settings } from './env';
 
-const HIT_KINDS: readonly HitKind[] = ['missile', 'ice', 'bomb', 'oil'];
 const CHECKPOINT_MS = 3000;
 /** a socket must say hello within this time */
 const HELLO_MS = 8000;
@@ -391,7 +390,9 @@ export class GameRoom extends DurableObject<Env> implements MatchHost {
   }
 
   private fail(ws: WebSocket, code: ErrorCode) {
-    sendText(ws, JSON.stringify({ t: 'error', code } satisfies ServerMsg));
+    // a version error carries this server's build: the page tells whether the site or the server is behind
+    const msg: ServerMsg = code === 'version' ? { t: 'error', code, build: buildInfo(ONLINE_PROTOCOL) } : { t: 'error', code };
+    sendText(ws, JSON.stringify(msg));
     closeSocket(ws, 4002, code);
   }
 
@@ -408,7 +409,8 @@ export class GameRoom extends DurableObject<Env> implements MatchHost {
   private onHello(ws: WebSocket, msg: Record<string, unknown>, now: number) {
     const d = this.d!;
     if (msg.t !== 'hello') return this.fail(ws, 'badMessage');
-    if (msg.game !== GAME_ID || msg.proto !== ONLINE_PROTOCOL) return this.fail(ws, 'version');
+    if (msg.game !== GAME_ID) return this.fail(ws, 'badMessage');
+    if (msg.proto !== ONLINE_PROTOCOL || msg.content !== CONTENT_HASH) return this.fail(ws, 'version');
     if (msg.join === 'ticket') {
       if (!isToken(msg.ticket, 32)) return this.fail(ws, 'badMessage');
       const seat = d.seats.find((x) => x.ticket === msg.ticket && x.until > now);
@@ -418,6 +420,24 @@ export class GameRoom extends DurableObject<Env> implements MatchHost {
       if (d.status !== 'lobby') return this.fail(ws, 'inProgress');
       // a ticket works once
       d.seats = d.seats.filter((x) => x !== seat);
+      // one seat per player: the same player (the same secret player id) joining the room again from
+      // another window takes the seat over — never a second entry; the old window is told why
+      const twin = d.players.find((x) => x.pid === seat.pid);
+      if (twin) {
+        const old = this.byPlayer.get(twin.id);
+        if (old) sendText(old, JSON.stringify({ t: 'error', code: 'replaced' } satisfies ServerMsg));
+        twin.profile = profile;
+        twin.ready = false;
+        twin.status = 'online';
+        twin.token = randomHex(16);
+        d.activity = now;
+        this.bind(ws, twin, now);
+        this.save();
+        sendText(ws, JSON.stringify({ t: 'welcome', you: twin.id, token: twin.token, room: this.state(), time: now } satisfies ServerMsg));
+        this.broadcast({ t: 'notice', key: 'back', name: profile.name }, twin.id);
+        this.dirty = true;
+        return;
+      }
       let id = 0;
       while (d.players.some((x) => x.id === id)) id++;
       const p: PlayerRec = { id, pid: seat.pid, token: randomHex(16), profile, ready: false, status: 'online', joinedAt: now, dropAt: 0, away: false };
@@ -523,13 +543,20 @@ export class GameRoom extends DurableObject<Env> implements MatchHost {
       case 'loaded':
         this.match?.onLoaded(p.id);
         return;
-      case 'item': {
-        const e = cleanItemEvent(msg.e);
-        if (e) this.match?.onItem(p.id, e, now);
+      // combat: the client only asks — the match's combat world decides what happens
+      case 'use':
+        if (isInt(msg.slot, 0, 2) && (msg.dir === 1 || msg.dir === -1) && isInt(msg.seq, 1, 2 ** 31)) {
+          this.match?.onUse(p.id, msg.slot, msg.dir, msg.seq);
+          // what came of it (the shot, or why not) goes out now, not with the next tick: with the
+          // tick gap of a bigger race and nobody else sending, it could wait for the sweep alarm
+          this.lastTick = 0;
+        }
         return;
-      }
-      case 'hit':
-        if (isInt(msg.owner, 0, 255) && isInt(msg.shot, 0, 0xffffff) && HIT_KINDS.includes(msg.kind as HitKind)) this.match?.onHit(p.id, msg.owner, msg.shot, msg.kind as HitKind, now);
+      case 'impact':
+        if ((msg.what === 'wall' || msg.what === 'fall') && isNum(msg.speed)) this.match?.onImpact(p.id, msg.what, msg.speed, now);
+        return;
+      case 'bump':
+        if (isInt(msg.other, 0, 255) && isNum(msg.rel)) this.match?.onBump(p.id, msg.other, msg.rel, now);
         return;
       default:
         return;

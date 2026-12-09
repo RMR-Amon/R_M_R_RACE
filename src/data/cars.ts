@@ -1,5 +1,6 @@
 import type { CarDef, CarParams, Paint } from '../game/types';
 import { t, type TKey } from '../i18n';
+import { kmh, msFromKmh } from '../game/physics';
 
 /**
  * Thirty real racing cars, cheapest first (the order of the garage). The price follows the whole
@@ -22,18 +23,17 @@ const car = (id: string, name: string, year: number, body: CarDef['body'], engin
   stats: { speed: Math.max(1, Math.min(10, Math.round(5 + (Math.min(TOP_KMH, realKmh) - 200) / 20))), accel: s[0], handling: s[1], braking: s[2], weight: s[3] },
 });
 
-/** no car is faster than this in the game (km/h), whatever its real top speed */
+/** real top speeds above this count as this much when the cars are compared (km/h) */
 export const TOP_KMH = 300;
+
 /**
- * km/h shown per m/s of the simulation. The tracks, jumps and shortcuts are built for the
- * simulation's speeds (at most 47 m/s without nitro), so the speedometer shows them on the real
- * scale: the fastest cars reach 300 km/h, a 210 km/h rally car 210 km/h.
+ * Top speed in the game (m/s). The simulation keeps the speeds the tracks, jumps and shortcuts were
+ * built for (the 1.4 model: 38 … 47 m/s, nitro +32 %); a faster real car is faster in the game too.
+ * The speedometer shows these real speeds (× 3.6), never a scaled number.
  */
-export const KMH_PER_MS = TOP_KMH / 47;
-/** the simulation's top speed (m/s): nitro and jumps never take a car above TOP_KMH */
-export const MAX_MS = TOP_KMH / KMH_PER_MS;
-/** top speed of a car in the game (km/h) */
-export const gameKmh = (def: CarDef) => Math.min(TOP_KMH, def.realKmh);
+export const topSpeed = (def: CarDef) => 38 + (Math.min(TOP_KMH, Math.max(200, def.realKmh)) - 200) * 0.09;
+/** top speed of a car in the game (km/h), as the speedometer shows it */
+export const gameKmh = (def: CarDef) => Math.round(kmh(topSpeed(def)));
 
 export const CARS: CarDef[] = [
   car('polo', 'Volkswagen Polo R WRC', 2016, 'rally', 'i4', '#f4f4f4', '#0b1f4d', 1, 0, 201, [8, 8, 6, 4]),
@@ -97,7 +97,7 @@ export const carDesc = (c: CarDef) => t(`car.${c.id}` as TKey);
 export const paintedCar = (def: CarDef, paint?: Paint): CarDef => (paint ? { ...def, color: paint.color, accent: paint.accent } : def);
 
 /**
- * Converts the car into physics. The real top speed (capped at TOP_KMH) gives the top speed;
+ * Converts the car into physics. The real top speed (capped at TOP_KMH) orders the top speeds;
  * the 1..10 stats the rest: accel → engine force (heavier cars pull less),
  * handling → steering rate, tyre grip and drift control, braking → brake force,
  * weight → collision mass (pushes others, resists being shoved and keeps more speed in hits).
@@ -107,7 +107,7 @@ export function carParams(def: CarDef): CarParams {
   const s = def.stats;
   const gears = def.engine === 'electric' || def.engine === 'single' ? 1 : def.engine === 'f1' || def.engine === 'f1h' ? 8 : def.engine === 'diesel' ? 5 : def.body === 'rally' ? 5 : 6;
   return {
-    maxSpeed: gameKmh(def) / KMH_PER_MS, // 31.3 .. 47 (shown as 201 .. 300 km/h)
+    maxSpeed: topSpeed(def), // 38 .. 47 m/s (137 .. 169 km/h on the speedometer)
     accel: (6 + s.accel * 0.95) * (1.08 - s.weight * 0.016), // ≈ 8 .. 16.5
     turnRate: 0.92 + s.handling * 0.08, // 1.0 .. 1.72 rad/s
     brake: 14 + s.braking * 2.4, // 23.6 .. 38
@@ -123,7 +123,7 @@ export function zeroTo100(def: CarDef): number {
   const p = carParams(def);
   let v = 0;
   let time = 0;
-  const target = 100 / KMH_PER_MS;
+  const target = msFromKmh(100);
   while (v < target && time < 30) {
     const ratio = v / p.maxSpeed;
     v += p.accel * (1 - ratio * ratio * 0.85) * 0.01;

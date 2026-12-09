@@ -5,6 +5,7 @@
 import { Track } from '../src/game/track';
 import { ARENA_MAP, RACE_MAPS, getMap } from '../src/data/maps';
 import { CARS, carParams, getCar } from '../src/data/cars';
+import { legalTopSpeed } from '../src/game/physics';
 import { DEFAULT_LOOK } from '../src/data/cosmetics';
 
 export { DEFAULT_LOOK, getCar };
@@ -25,11 +26,11 @@ export function trackFor(mapId: string): Track {
 }
 
 /**
- * Highest speed (m/s) a car can legally reach: top speed × nitro (1.32) × flight (1.12) plus the
- * kick of a boost pad and some slack for collisions.
+ * Highest speed (m/s) a car can legally reach: top speed × nitro plus the kick of a boost pad and
+ * some slack for collisions (the same constants the browsers drive with, physics.ts).
  */
 export function speedLimit(carId: string): number {
-  return carParams(getCar(carId)).maxSpeed * 1.32 * 1.12 + 6;
+  return legalTopSpeed(carParams(getCar(carId)));
 }
 
 export const carColor = (carId: string, paint: { color: string } | null) => paint?.color ?? getCar(carId).color;

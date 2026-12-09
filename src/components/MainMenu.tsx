@@ -5,6 +5,7 @@ import { getCar, paintedCar } from '../data/cars';
 import { LANGS, t, useLang } from '../i18n';
 import type { SaveData, TouchControlsMode } from '../store/save';
 import type { Quality } from '../game/types';
+import { levelOf } from '../data/progress';
 
 interface Props {
   save: SaveData;
@@ -13,10 +14,11 @@ interface Props {
   onStory: () => void;
   onGarage: () => void;
   onMultiplayer: () => void;
+  onProfile: () => void;
   onToggleSound: () => void;
 }
 
-export default function MainMenu({ save, update, onPlay, onStory, onGarage, onMultiplayer, onToggleSound }: Props) {
+export default function MainMenu({ save, update, onPlay, onStory, onGarage, onMultiplayer, onProfile, onToggleSound }: Props) {
   useLang();
   const [settings, setSettings] = useState(false);
   const car = paintedCar(getCar(save.selectedCar), save.paints[save.selectedCar]);
@@ -24,7 +26,21 @@ export default function MainMenu({ save, update, onPlay, onStory, onGarage, onMu
     <ScreenShell>
       <div className="mx-auto flex min-h-[100dvh] max-w-6xl flex-col px-4 pb-6 pt-4 sm:px-8">
         <header className="flex items-center justify-between gap-2">
-          <CoinBadge coins={save.coins} />
+          <div className="flex min-w-0 items-center gap-2">
+            <CoinBadge coins={save.coins} />
+            {/* the profile: avatar, name and level */}
+            <button
+              onClick={onProfile}
+              aria-label={t('menu.profile')}
+              className="flex min-w-0 items-center gap-2 rounded-full bg-white/10 py-1 pl-1 pr-3 ring-1 ring-white/15 transition hover:bg-white/15"
+            >
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-gradient-to-br from-pink-500/50 to-violet-600/50 text-lg">{save.avatar}</span>
+              <span className="min-w-0 text-left leading-tight">
+                <span className="block max-w-[7rem] truncate text-sm font-black sm:max-w-[10rem]">{save.netName.trim() || t('mp.defaultName')}</span>
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-amber-200">{t('profile.level', { n: levelOf(save.xp) })}</span>
+              </span>
+            </button>
+          </div>
           <div className="flex gap-2">
             <FullscreenButton className="btn-ghost grid place-items-center !px-2.5 !py-1.5 text-lg sm:!px-3 sm:!py-2 sm:text-xl" />
             <button onClick={() => setSettings(true)} className="btn-ghost !px-2.5 !py-1.5 text-lg sm:!px-3 sm:!py-2 sm:text-xl" aria-label={t('menu.settings')}>

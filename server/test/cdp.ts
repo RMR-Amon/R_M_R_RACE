@@ -47,6 +47,8 @@ export function send(method: string, params: Record<string, unknown> = {}, sessi
 export const errors: string[] = [];
 export const outside: string[] = [];
 export const sockets: string[] = [];
+/** the address every page was opened with */
+const pageUrls = new Map<string, string>();
 
 export class Page {
   constructor(
@@ -67,13 +69,18 @@ export class Page {
       if (m.method === 'Runtime.consoleAPICalled' && a.type === 'error') errors.push(`${name}: ${a.args.map((x: { value?: string; description?: string }) => x.value ?? x.description).join(' ')}`.slice(0, 300));
       if (m.method === 'Network.requestWillBeSent' && /^https?:/.test(a.request.url)) {
         const h = new URL(a.request.url).hostname;
-        if (h !== 'localhost' && !/^(127|10|192\.168|172|169\.254|100)\./.test(h) && h !== 'r-m-r-race.netlify.app') outside.push(a.request.url);
+        if (h !== 'localhost' && !/^(127|10|192\.168|172|169\.254|100)\./.test(h) && h !== 'r-m-r-race.netlify.app') {
+          // the public website may ask GitHub whether a desktop release exists; LAN pages ask nothing
+          const siteAsksReleases = h === 'api.github.com' && pageUrls.get(name)?.startsWith('https://');
+          if (!siteAsksReleases) outside.push(`${name}: ${a.request.url}`);
+        }
       }
       if (m.method === 'Network.webSocketCreated') sockets.push(`${name} ${a.url}`);
     });
     for (const d of ['Runtime', 'Page', 'Network']) await send(`${d}.enable`, {}, sessionId);
     await send('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId);
     if (prepare) await prepare(p);
+    pageUrls.set(name, url);
     await p.goto(url);
     return p;
   }

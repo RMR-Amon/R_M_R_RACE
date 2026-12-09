@@ -1,4 +1,7 @@
 import type { RaceLink } from '../net/raceLink';
+import type { AbilityId, PerkId } from './combat/config';
+import type { Scores } from './combat/world';
+import type { Bindings } from './bindings';
 
 export type ThemeId = 'city' | 'desert' | 'ocean' | 'pixel' | 'candy' | 'snow' | 'jungle' | 'volcano' | 'harbor' | 'autumn';
 
@@ -49,13 +52,16 @@ export interface CarParams {
   gears: number;
 }
 
-export type ItemType = 'missile' | 'bomb' | 'oil' | 'boost' | 'shield' | 'ice' | 'fly';
-
 export type Difficulty = 'easy' | 'medium' | 'hard' | 'impossible';
 
 export type Quality = 'low' | 'medium' | 'high';
 
-export type GameMode = { kind: 'race'; laps: number } | { kind: 'battle'; duration: number };
+/**
+ * race: first over the line wins (abilities optional); combat: a race where racing, fighting and
+ * skill points all count and the total score decides; battle: score attack in the arena, against
+ * the clock.
+ */
+export type GameMode = { kind: 'race'; laps: number } | { kind: 'combat'; laps: number } | { kind: 'battle'; duration: number };
 
 export type Accessory = 'glasses' | 'shades' | 'cap' | 'crown' | 'headphones' | 'scarf' | 'chain' | 'mohawk' | 'cape';
 
@@ -91,6 +97,13 @@ export interface RaceConfig {
   rival?: { carId: string; name: string; look: DriverLook };
   intro: boolean;
   quality: Quality;
+  /** perks the player takes into the race (see combat/config.ts) */
+  perks?: PerkId[];
+  /** the player's profile name and avatar (single player: shown on the leaderboard) */
+  playerName?: string;
+  avatar?: string;
+  /** the player's keyboard / gamepad bindings (default: DEFAULT_BINDINGS) */
+  bindings?: Bindings;
   /** LAN multiplayer: link to the match on the host (absent in single player) */
   net?: RaceLink;
 }
@@ -100,12 +113,64 @@ export interface StandingRow {
   name: string;
   isPlayer: boolean;
   color: string;
+  carId: string;
   place: number;
   lap: number;
+  /** total score (racing + combat + skill) */
   points: number;
+  /** health 0..100 */
+  hp: number;
+  /** shield points left (0: none) */
+  shield: number;
   finished: boolean;
   /** LAN: the player's connection dropped (the host keeps the slot for a while) */
   offline?: boolean;
+  avatar?: string;
+}
+
+/** one slot of the player's inventory as the HUD shows it */
+export interface SlotHud {
+  ability: AbilityId;
+  charges: number;
+  /** seconds until it can be used (cooldown of the ability or the global one) */
+  wait: number;
+  /** the slot a new pickup would replace (all three full) */
+  oldest: boolean;
+}
+
+/** a line of the event feed (points, hits, pickups) */
+export interface FeedItem {
+  id: number;
+  text: string;
+  /** points scored (shown big) */
+  pts?: number;
+  tone: 'good' | 'bad' | 'info';
+  /** the ability involved (its picture is shown) */
+  ability?: AbilityId;
+}
+
+export interface CombatHud {
+  hp: number;
+  hpMax: number;
+  shield: number;
+  shieldMax: number;
+  shieldRear: boolean;
+  /** abilities on (false: a pure race — health and collisions still count) */
+  abilities: boolean;
+  slots: (SlotHud | null)[];
+  selected: number;
+  dir: 1 | -1;
+  score: Scores;
+  combo: number;
+  /** combo multiplier the next attack gets */
+  comboMul: number;
+  disabled: number;
+  critical: boolean;
+  shocked: boolean;
+  /** a homing shot is locked on the player */
+  /** a homing rocket locked on this car: how far, and whether it comes from the front (a backward one) */
+  incoming: { dist: number; front: boolean } | null;
+  feed: FeedItem[];
 }
 
 export interface HudState {
@@ -119,22 +184,13 @@ export interface HudState {
   laps: number;
   time: number;
   timeLeft: number;
-  item: ItemType | null;
-  itemCharges: number;
-  rouletting: boolean;
+  /** nitro burning: seconds left */
   boost: number;
-  shield: number;
-  frozen: boolean;
-  /** seconds of flight left (lucky-block "fly") */
-  fly: number;
-  /** drift intensity 0..1 (>= ~0.5 is a "good" drift that can dodge missiles) */
+  /** drift intensity 0..1 (>= ~0.55 is a drift good enough to shake off a homing shunt) */
   drift: number;
-  /** a missile is homing on the player: fuse seconds left + distance in metres */
-  incoming: { time: number; dist: number } | null;
-  /** the player's own missile in flight: fuse seconds left */
-  ownMissile: number | null;
   mirrors: boolean;
   points: number;
+  combat: CombatHud;
   mistakes: number;
   difficulty: Difficulty;
   standings: StandingRow[];
@@ -151,9 +207,12 @@ export interface ResultRow {
   carName: string;
   place: number;
   time: number | null;
+  /** total score */
   points: number;
   hits: number;
   coins: number;
+  /** the score by category */
+  score?: Scores;
 }
 
 export interface RaceResult {
@@ -164,4 +223,10 @@ export interface RaceResult {
   playerPlace: number;
   mistakes: number;
   storyLevel?: number;
+  /** metres the player drove (profile statistics) */
+  distance?: number;
+  /** the player crossed the line (or the arena time ran out) */
+  finished?: boolean;
+  /** a LAN / online match */
+  online?: boolean;
 }

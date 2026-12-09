@@ -8,6 +8,7 @@
  * The Worker itself only checks the request and passes it on; it keeps no state.
  */
 import { GAME_ID, GAME_VERSION, ONLINE_PROTOCOL } from '../../src/net/config';
+import { CONTENT_HASH } from '../../src/net/compat';
 import { errorCode, refuseSocket, settings, type Env } from './env';
 
 export { GameRoom } from './gameRoom';
@@ -51,7 +52,7 @@ export default {
       const cors: Record<string, string> = allowed ? { 'access-control-allow-origin': origin!, vary: 'origin' } : {};
       const simulate = cfg.debug && url.searchParams.has('simulateQuota');
       if (simulate) return json({ ok: false, error: 'SERVICE_LIMIT_REACHED' }, 503, cors);
-      return json({ ok: true, game: GAME_ID, proto: ONLINE_PROTOCOL, version: GAME_VERSION, origin: allowed }, 200, cors);
+      return json({ ok: true, game: GAME_ID, proto: ONLINE_PROTOCOL, version: GAME_VERSION, content: CONTENT_HASH, origin: allowed }, 200, cors);
     }
 
     if (!allowed) return refuseSocket('badOrigin');

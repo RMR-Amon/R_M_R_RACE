@@ -1,31 +1,25 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { CARS, KMH_PER_MS, MAX_MS, TOP_KMH, carParams, getCar, paintedCar } from '../data/cars';
+import { CARS, carParams, getCar, paintedCar } from '../data/cars';
+import { PHYSICS, groundSpeed, kmh, stepSpeed } from './physics';
 import { getMap, mapName } from '../data/maps';
 import { randomLook } from '../data/cosmetics';
-import { t } from '../i18n';
+import { t, type TKey } from '../i18n';
 import { Gearbox, audio, engineRange } from './audio';
 import { buildCar, type CarModel } from './carModel';
 import { HIP_H, buildDriver, type DriverModel } from './driver';
 import { PostFX } from './post';
 import { SkidMarks } from './skids';
 import { buildEnvironment, type Environment } from './environment';
-import { Input, type FireDir } from './input';
-import {
-  FLY_TIME,
-  MISSILE_FUSE,
-  itemBoxAssets,
-  makeBomb,
-  makeIceCube,
-  makeIceShot,
-  makeLabel,
-  makeMissile,
-  makeNameTag,
-  makeOil,
-  makeShieldBubble,
-  makeWings,
-  resetItemAssets,
-} from './items';
+import { Input } from './input';
+import { NameTag, makeLabel } from './nameTag';
+import { VehicleRig, makeRigAssets, type RigState } from './vehicleFx';
+import { CombatWorld, replaceSlot, type CombatEvent, type CombatPlayer, type Effect, type Scores } from './combat/world';
+import { CombatMirror, type CombatState } from './combat/view';
+import { CombatFx } from './combat/render';
+import { aiChoose } from './combat/ai';
+import { ABILITY_INFO, abilityName } from './combat/info';
+import { COMBAT_RULES as R, COMBO, MODE_RULES, PERKS, cleanPerks, type AbilityId, type CombatMode, type PerkId } from './combat/config';
 import { Particles } from './particles';
 import { clamp, damp, makeRng, wrapAngle } from './rng';
 import { THEME_STYLES } from './themes';
@@ -34,40 +28,13 @@ import { CAR_SCALE, CURB_W, SC_CURB, SC_HALF, SC_NOSE, Track, WALL_GAP, type Pro
 import { buildTrackVisuals, type TrackVisuals } from './trackMesh';
 import { gridSpot, startProgress as gridStartProgress } from './grid';
 import type { RaceEvent, RaceLink } from '../net/raceLink';
-import {
-  F2_FLY,
-  F2_INVULN,
-  F2_SPIN,
-  F2_TELEPORT,
-  F_AIR,
-  F_BOOST,
-  F_BRAKE,
-  F_DRIFT,
-  F_FALLING,
-  F_FROZEN,
-  F_SHIELD,
-  F_THROTTLE,
-  newCarState,
-  type HitKind,
-  type ItemEvent,
-} from '../net/protocol';
-import type {
-  CarDef,
-  CarParams,
-  Difficulty,
-  DriverLook,
-  HudState,
-  ItemType,
-  RaceConfig,
-  RaceResult,
-  ResultRow,
-  StandingRow,
-} from './types';
+import { AVATARS, F2_INVULN, F2_SPIN, F2_TELEPORT, F_AIR, F_BOOST, F_BRAKE, F_DRIFT, F_FALLING, F_SHIELD, F_THROTTLE, newCarState } from '../net/protocol';
+import type { CarDef, CarParams, Difficulty, DriverLook, FeedItem, HudState, RaceConfig, RaceResult, ResultRow, SlotHud, StandingRow } from './types';
 
-/** translate helper for scopes where `t` is a local (the missile target) */
-const t_ = t;
+/** what the last race measured for the profile (read when the results arrive, also from a LAN / online host) */
+export const lastRun = { distance: 0 };
 
-const GRAV = 24;
+const GRAV = PHYSICS.GRAVITY;
 /** the chase camera moves back only part of CAR_SCALE, so the bigger car also looks bigger on screen */
 const CHASE = 1.15;
 /** collision radius of a car (cars are drawn CAR_SCALE times real size, see track.ts) */
@@ -78,17 +45,17 @@ const BARRIER_REBUILD = 5;
 /** breaking the thin wall at a shortcut entrance costs this much speed (km/h) */
 const GATE_SLOW_KMH = 10;
 const GATE_REBUILD = 6;
-/** drift intensity needed to shake off a homing missile */
-const GOOD_DRIFT = 0.55;
-const FLY_HEIGHT = 6.5;
+/** drift intensity needed to shake off a homing shunt (the combat world checks it) */
+const GOOD_DRIFT = R.SHUNT.DODGE_DRIFT;
 /** on "impossible" the race can only be won with at most this many mistakes */
 const MAX_MISTAKES = 3;
-/** a missile target must be at least this far ahead of the shooter along the road (m) */
-const MISSILE_MIN_LEAD = 7;
-/** how far down the road a missile can lock on (m) */
-const MISSILE_RANGE = 380;
-/** widest angle (rad) a missile may fly away from the road direction — it can never turn back */
-const MISSILE_MAX_ANGLE = 1.0;
+/** steering left in the air (share of the road one): a jump can still be lined up for the landing */
+const AIR_STEER = 0.4;
+/** a wall touched slower than this across it is a scrape: not reported (m/s) */
+const WALL_REPORT = 6;
+/** shortest time between two impact reports of one car, and two bump reports of one pair (s) */
+const IMPACT_EVERY = 0.4;
+const BUMP_EVERY = 0.3;
 
 interface DiffTuning {
   /** fraction of the car's top speed the bot aims for */
@@ -97,10 +64,14 @@ interface DiffTuning {
   corner: number;
   /** lazy weaving across the road */
   wobble: number;
-  /** seconds between item-use decisions */
+  /** seconds between two looks at the ability slots */
   itemDelay: [number, number];
-  /** chance to try a drift-dodge against a homing missile */
+  /** chance to try a drift-dodge against a homing shunt */
   dodge: number;
+  /** 0..1: how readily a bot attacks */
+  aggression: number;
+  /** perks a bot takes into the race */
+  perks: number;
   /** speed factor when far ahead of / behind the player */
   rubberAhead: number;
   rubberBehind: number;
@@ -114,10 +85,10 @@ interface DiffTuning {
 }
 
 const DIFF: Record<Difficulty, DiffTuning> = {
-  easy: { skill: [0.8, 0.86], corner: 0.8, wobble: 0.5, itemDelay: [1.4, 2.8], dodge: 0.1, rubberAhead: 0.86, rubberBehind: 1.0, slips: 0.08, pads: false, shortcut: 0.1, coinMul: 0.8 },
-  medium: { skill: [0.9, 0.95], corner: 0.9, wobble: 0.25, itemDelay: [0.6, 1.3], dodge: 0.3, rubberAhead: 0.93, rubberBehind: 1.05, slips: 0.025, pads: false, shortcut: 0.3, coinMul: 1 },
-  hard: { skill: [0.97, 1.0], corner: 0.95, wobble: 0.1, itemDelay: [0.3, 0.8], dodge: 0.55, rubberAhead: 0.97, rubberBehind: 1.07, slips: 0.006, pads: true, shortcut: 0.6, coinMul: 1.3 },
-  impossible: { skill: [1.0, 1.03], corner: 1.0, wobble: 0, itemDelay: [0.2, 0.5], dodge: 0.75, rubberAhead: 1.0, rubberBehind: 1.1, slips: 0, pads: true, shortcut: 0.85, coinMul: 1.7 },
+  easy: { skill: [0.8, 0.86], corner: 0.8, wobble: 0.5, itemDelay: [1.4, 2.8], dodge: 0.1, aggression: 0.3, perks: 0, rubberAhead: 0.86, rubberBehind: 1.0, slips: 0.08, pads: false, shortcut: 0.1, coinMul: 0.8 },
+  medium: { skill: [0.9, 0.95], corner: 0.9, wobble: 0.25, itemDelay: [0.6, 1.3], dodge: 0.3, aggression: 0.55, perks: 1, rubberAhead: 0.93, rubberBehind: 1.05, slips: 0.025, pads: false, shortcut: 0.3, coinMul: 1 },
+  hard: { skill: [0.97, 1.0], corner: 0.95, wobble: 0.1, itemDelay: [0.3, 0.8], dodge: 0.55, aggression: 0.8, perks: 2, rubberAhead: 0.97, rubberBehind: 1.07, slips: 0.006, pads: true, shortcut: 0.6, coinMul: 1.3 },
+  impossible: { skill: [1.0, 1.03], corner: 1.0, wobble: 0, itemDelay: [0.2, 0.5], dodge: 0.75, aggression: 1, perks: 2, rubberAhead: 1.0, rubberBehind: 1.1, slips: 0, pads: true, shortcut: 0.85, coinMul: 1.7 },
 };
 
 /** intro timeline (seconds, per driver before their stagger delay) */
@@ -155,8 +126,8 @@ interface AiState {
   /** best race progress so far and when it was reached (a bot that makes no headway is put back) */
   bestProg: number;
   bestT: number;
-  /** missile the AI already decided how to react to */
-  dodgeFor: Projectile | null;
+  /** homing shot (id) the bot already decided how to react to */
+  dodgeFor: number;
   willDodge: boolean;
   /** > 0 while the bot is making a driving mistake */
   slipT: number;
@@ -176,9 +147,12 @@ interface Racer {
   def: CarDef;
   params: CarParams;
   model: CarModel;
-  tag: THREE.Sprite | null;
-  shieldMesh: THREE.Mesh;
-  iceMesh: THREE.Mesh;
+  /** nitro flames, suspension, shield bubble, damage looks */
+  rig: VehicleRig;
+  tag: NameTag | null;
+  avatar: string;
+  /** id in the combat (the host's player id online, the grid slot in single player) */
+  cid: number;
   x: number;
   y: number;
   z: number;
@@ -203,12 +177,20 @@ interface Racer {
   finished: boolean;
   finishTime: number;
   place: number;
-  item: ItemType | null;
-  itemCharges: number;
-  rouletteT: number;
+  /** nitro (ability or boost pad) and how hard it pulls */
   boostT: number;
-  shieldT: number;
-  frozenT: number;
+  boostPull: number;
+  /** air brake (nitro backwards): time left, deceleration and the speed it stops at */
+  brakeT: number;
+  brakeDecel: number;
+  brakeFloor: number;
+  /** crossed a shock field: slowed to this share of the top speed */
+  shockT: number;
+  shockSlow: number;
+  /** health at zero: no power until the car recovers */
+  disabledT: number;
+  /** a jolt makes the steering twitch */
+  wobbleT: number;
   spinT: number;
   spinVis: number;
   fallingT: number;
@@ -221,9 +203,11 @@ interface Racer {
   rollVis: number;
   pitchVis: number;
   lastThrottle: number;
-  flyT: number;
-  wings: THREE.Group;
-  /** "missile incoming" marker above bots */
+  /** last time this car's wall hit / fall was reported to the combat (this.time) */
+  lastImpact: number;
+  /** metres driven */
+  dist: number;
+  /** "homing shot locked on" marker above bots */
   warn: THREE.Sprite;
   driftT: number;
   /** 0..1, how well the car is drifting right now */
@@ -244,36 +228,6 @@ interface Racer {
   offline: boolean;
 }
 
-interface Projectile {
-  kind: 'missile' | 'ice';
-  owner: Racer;
-  target: Racer | null;
-  x: number;
-  y: number;
-  z: number;
-  heading: number;
-  speed: number;
-  /** remaining seconds; for missiles this is the self-destruct fuse */
-  life: number;
-  index: number;
-  mesh: THREE.Group;
-  /** track distance / lateral offset of the missile */
-  d: number;
-  lat: number;
-  /** racer that escaped this missile with a drift (can no longer be hit by it) */
-  dodged: Racer | null;
-  label: ReturnType<typeof makeLabel> | null;
-  /** seconds until an unlocked missile looks for a new target ahead of it */
-  retargetT: number;
-  /** LAN: shot id of the item (-1 in single player) */
-  shot: number;
-  /** 1 = flies with the race, -1 = fired backwards at a rival behind */
-  dir: FireDir;
-  /** shortcut it is flying along (-1 = main road) and the distance along it */
-  sc: number;
-  s: number;
-}
-
 interface Debris {
   mesh: THREE.Mesh;
   vx: number;
@@ -289,34 +243,6 @@ export interface MirrorViews {
   left: HTMLElement;
   rear: HTMLElement;
   right: HTMLElement;
-}
-
-interface Hazard {
-  kind: 'bomb' | 'oil';
-  owner: Racer;
-  x: number;
-  y: number;
-  z: number;
-  /** road position (hazards never move, so this is computed once) */
-  d: number;
-  lat: number;
-  armT: number;
-  mesh: THREE.Group;
-  t: number;
-  /** LAN: shot id of the item (-1 in single player) */
-  shot: number;
-}
-
-interface ItemBox {
-  x: number;
-  y: number;
-  z: number;
-  lat: number;
-  d: number;
-  active: boolean;
-  respawn: number;
-  /** grow-in animation after a respawn (1 = full size) */
-  scale: number;
 }
 
 interface Flash {
@@ -351,12 +277,30 @@ export class Game {
   private smoke: Particles;
   private racers: Racer[] = [];
   private player!: Racer;
-  private projectiles: Projectile[] = [];
-  private hazards: Hazard[] = [];
-  private boxes: ItemBox[] = [];
-  /** all lucky blocks are drawn with one instanced mesh */
-  private boxMesh: THREE.InstancedMesh | null = null;
+  /** combat id → car */
+  private readonly byCidMap = new Map<number, Racer>();
   private flashes: Flash[] = [];
+  /** explosion flashes are reused (one shared sphere) */
+  private readonly flashPool: THREE.Mesh[] = [];
+  private readonly flashGeo = new THREE.SphereGeometry(1, 20, 14);
+  // ---- combat
+  /** single player: the combat world runs here; LAN / online: the host's copy (CombatMirror) */
+  private world: CombatWorld | null = null;
+  private mirror: CombatMirror | null = null;
+  private combat!: CombatState;
+  private combatFx!: CombatFx;
+  private readonly rigAssets = makeRigAssets();
+  private readonly rigState: RigState = { nitro: 0, shield: 0, shieldLeft: 0, health: 1, disabled: false, revs: 0 };
+  private readonly abilities: boolean;
+  private readonly mode: CombatMode;
+  /** the slot the player uses next and the direction it goes */
+  private selSlot = 0;
+  private selDir: 1 | -1 = 1;
+  /** the event feed of the HUD (newest first) */
+  private feed: (FeedItem & { until: number })[] = [];
+  private feedId = 0;
+  /** online: when each pair contact was last reported (other player id → this.time) */
+  private readonly bumpAt = new Map<number, number>();
   private debris: Debris[] = [];
   private debrisGeo = new THREE.BoxGeometry(1, 1, 1);
   /** grow-in animation of rebuilt barricades (1 = fully built) */
@@ -386,7 +330,28 @@ export class Game {
   private slowT = 0;
   private fastT = 0;
   /** mirror rectangles in canvas pixels, refreshed on layout changes (no per-frame DOM reads) */
-  private mirrorRects: { cam: THREE.PerspectiveCamera; x: number; y: number; w: number; h: number }[] = [];
+  private mirrorRects: {
+    cam: THREE.PerspectiveCamera;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    /** the mirror's texture (medium / high) and the part of it the view uses, in pixels */
+    rt: THREE.WebGLRenderTarget | null;
+    tw: number;
+    th: number;
+    drawn: boolean;
+  }[] = [];
+  /**
+   * Medium / high: every mirror is drawn into its own texture (linear HDR, like the main view, so the
+   * tone mapping and the colours match it) and then copied into its frame. A texture keeps its last
+   * picture, so on slow frames the two side mirrors take turns while the rear view is drawn every
+   * frame. Low: the mirrors are drawn straight into their frames every frame.
+   */
+  private readonly mirrorTargets = new Map<THREE.PerspectiveCamera, THREE.WebGLRenderTarget>();
+  private mirrorBlit: { scene: THREE.Scene; cam: THREE.OrthographicCamera; mat: THREE.MeshBasicMaterial; geo: THREE.PlaneGeometry } | null = null;
+  private mirrorStagger = false;
+  private mirrorTurn = false;
   /** objects hidden for the mirror views only (restored right after them) */
   private readonly mirrorHidden: THREE.Object3D[] = [];
   private orientTimer = 0;
@@ -419,10 +384,6 @@ export class Game {
   private readonly duration: number;
   private readonly mapName: string;
   private tmpV = new THREE.Vector3();
-  private tmpS = new THREE.Vector3();
-  private tmpQ = new THREE.Quaternion();
-  private tmpE = new THREE.Euler();
-  private tmpM = new THREE.Matrix4();
   private tmpV2 = new THREE.Vector2();
   private cfg: RaceConfig;
   private cb: GameCallbacks;
@@ -451,8 +412,11 @@ export class Game {
     this.mapName = mapName(map);
     this.diff = DIFF[cfg.difficulty];
     this.battle = cfg.mode.kind === 'battle';
-    this.laps = cfg.mode.kind === 'race' ? cfg.mode.laps : 0;
+    this.laps = cfg.mode.kind === 'battle' ? 0 : cfg.mode.laps;
     this.duration = cfg.mode.kind === 'battle' ? cfg.mode.duration : 0;
+    this.mode = cfg.mode.kind === 'battle' ? 'score' : cfg.mode.kind === 'combat' ? 'combat' : 'race';
+    this.abilities = this.net ? this.net.info.items : cfg.items;
+    lastRun.distance = 0;
     const theme = cfg.theme;
     const st = THEME_STYLES[theme];
     const mobile = isTouch();
@@ -507,15 +471,31 @@ export class Game {
     });
     this.camera.layers.enable(1);
     this.scene.add(this.skids.mesh);
-    if (q !== 'low') this.post = new PostFX(this.renderer, this.scene, this.camera, q);
+    if (q !== 'low') {
+      this.post = new PostFX(this.renderer, this.scene, this.camera, q);
+      const samples = q === 'high' ? 4 : 2;
+      for (const cam of [this.mirrorCams.rear, this.mirrorCams.left, this.mirrorCams.right]) {
+        // sized to the frame in measureMirrors
+        this.mirrorTargets.set(cam, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples }));
+      }
+      const geo = new THREE.PlaneGeometry(2, 2);
+      // never without a texture: the shader is compiled once, with a texture (see warmShaders)
+      const mat = new THREE.MeshBasicMaterial({ map: this.mirrorTargets.get(this.mirrorCams.rear)!.texture, depthTest: false, depthWrite: false });
+      const quad = new THREE.Mesh(geo, mat);
+      quad.position.z = -0.5;
+      quad.frustumCulled = false;
+      const blitScene = new THREE.Scene();
+      blitScene.add(quad);
+      this.mirrorBlit = { scene: blitScene, cam: new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), mat, geo };
+    }
     this.particles = new Particles(2500, true);
     this.smoke = new Particles(1200, false);
     this.scene.add(this.particles.points, this.smoke.points);
 
     this.barrierScale = this.track.barriers.map(() => 1);
     this.gateScale = this.track.shortcuts.map(() => 1);
-    this.buildItemBoxes();
     this.spawnRacers();
+    this.setupCombat();
     this.buildMinimap();
 
     // camera starts behind the player
@@ -532,7 +512,10 @@ export class Game {
     window.addEventListener('orientationchange', this.onOrientation);
     window.visualViewport?.addEventListener('resize', this.onOrientation);
     this.resize();
+    this.warmShaders();
+    this.warmMirrors();
 
+    if (cfg.bindings) this.input.setBindings(cfg.bindings);
     this.input.onPause = () => this.cb.onPauseRequest();
     this.input.onMirrors = () => this.cb.onToggleMirrors?.();
     this.input.attach();
@@ -556,31 +539,88 @@ export class Game {
 
   // ======================================================================== setup
 
-  private buildItemBoxes() {
-    if (!this.cfg.items) return;
-    const add = (x: number, z: number, lat: number, d: number) =>
-      this.boxes.push({ x, y: 1.6, z, lat, d, active: true, respawn: 0, scale: 1 });
-    if (this.track.oval) {
-      for (const p of this.track.arenaBoxes) add(p.x, p.z, 0, -1);
-    } else {
-      const hw = this.track.halfWidth;
-      const lats = this.battle ? [-0.7, -0.42, -0.14, 0.14, 0.42, 0.7] : [-0.66, -0.33, 0, 0.33, 0.66];
-      for (const d of this.track.itemRows) {
-        for (const f of lats) {
-          const lat = f * hw;
-          const p = this.track.pointAt(d, lat);
-          add(p.x, p.z, lat, d);
-        }
+  /**
+   * Starts compiling the shader of every material in the scene, hidden effects included, for both
+   * ways the scene is drawn: into the post-processing target (the main view and the mirror textures on
+   * medium / high) and straight to the screen (everything on low). The browser compiles them in the
+   * background while the intro or the countdown runs. Without this the first frame with the
+   * mirrors compiled ~18 shaders at once (a 2 s freeze at the start on integrated graphics) and the
+   * first shot, mine or shock field of a race stalled the game again for up to ~0.9 s.
+   */
+  private warmShaders() {
+    const r = this.renderer;
+    const prev = r.getRenderTarget();
+    try {
+      if (this.post) {
+        r.setRenderTarget(this.post.composer.renderTarget1);
+        r.compile(this.scene, this.camera);
       }
+      r.setRenderTarget(null);
+      r.compile(this.scene, this.camera);
+      if (this.mirrorBlit) r.compile(this.mirrorBlit.scene, this.mirrorBlit.cam);
+    } catch {
+      // only a head start: every shader is still compiled when it is first drawn
+    } finally {
+      r.setRenderTarget(prev);
     }
-    if (!this.boxes.length) return;
-    const { box, boxMat } = itemBoxAssets();
-    const mesh = new THREE.InstancedMesh(box, boxMat, this.boxes.length);
-    mesh.castShadow = true;
-    mesh.frustumCulled = false;
-    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.boxMesh = mesh;
-    this.scene.add(mesh);
+  }
+
+  /**
+   * The first frame with the mirrors stalled for ~0.25 s at the start of the countdown on integrated
+   * graphics: the mirror textures were created then and the cars behind the player were sent to the
+   * GPU for the first time. Drawing the mirror views once here moves that work into the set-up of the
+   * race. Low draws them straight to the screen: a throwaway texture of the same kind does the same
+   * work unseen.
+   */
+  private warmMirrors() {
+    if (!this.mirrorsOn || !this.mirrorRects.length) return;
+    if (this.mirrorBlit) {
+      this.renderMirrors('textures');
+      // drawn without shadows (no shadow map yet): the first real frame draws all of them again
+      for (const m of this.mirrorRects) m.drawn = false;
+      // and the copy once through an empty scissor (nothing reaches the screen, still black): the first
+      // use of its shader waits for the GPU to catch up
+      const r = this.renderer;
+      r.setScissorTest(true);
+      r.setScissor(0, 0, 0, 0);
+      r.render(this.mirrorBlit.scene, this.mirrorBlit.cam);
+      r.setScissorTest(false);
+    } else {
+      const rt = new THREE.WebGLRenderTarget(64, 64, { samples: 4 });
+      this.renderMirrors(rt);
+      rt.dispose();
+    }
+  }
+
+  /**
+   * Combat: in single player the combat world runs in this page (the very code the LAN host and the
+   * online rooms run); in multiplayer the host decides everything and this game shows its copy.
+   */
+  private setupCombat() {
+    for (const r of this.racers) this.byCidMap.set(r.cid, r);
+    if (this.net) {
+      this.mirror = new CombatMirror(this.track, this.racers.map((r) => r.cid), this.abilities);
+      this.combat = this.mirror;
+    } else {
+      this.world = new CombatWorld(
+        this.track,
+        { match: 'local', mode: this.mode, seed: Math.floor(this.rng.next() * 0x7fffffff), abilities: this.abilities, laps: this.laps },
+        this.racers.map((r) => ({ id: r.cid, mass: r.params.mass, perks: r.isPlayer ? cleanPerks(this.cfg.perks) : this.botPerks(this.diff.perks) })),
+      );
+      this.combat = this.world;
+    }
+    this.combatFx = new CombatFx(this.scene, this.particles);
+  }
+
+  /** `n` random perks for a bot (at most one per ability, like a player) */
+  private botPerks(n: number): PerkId[] {
+    const pool = [...PERKS];
+    const out: PerkId[] = [];
+    while (out.length < n && pool.length) {
+      const p = pool.splice(Math.floor(this.rng.next() * pool.length), 1)[0];
+      if (!out.some((id) => PERKS.find((q) => q.id === id)?.ability === p.ability)) out.push(p.id);
+    }
+    return cleanPerks(out);
   }
 
   private spawnRacers() {
@@ -617,11 +657,12 @@ export class Game {
       const lat = spot.lat;
       const pos = { x: spot.x, z: spot.z, heading: spot.heading };
       const isRival = !!rival && ai === 0;
-      const name = isPlayer ? t('you') : isRival ? rival!.name : names[ai % names.length];
+      const name = isPlayer ? this.cfg.playerName?.trim() || t('you') : isRival ? rival!.name : names[ai % names.length];
       const look = isPlayer ? this.cfg.driver : isRival ? rival!.look : randomLook(this.rng);
       const startProgress = this.battle ? d : -this.track.ahead(d, 0);
       const skill = this.rng.range(this.diff.skill[0], this.diff.skill[1]) * (isRival ? 1.02 : 1);
-      this.makeRacer(k, isPlayer, def, name, look, pos, lat, startProgress, skill, -1);
+      const avatar = isPlayer ? this.cfg.avatar ?? AVATARS[0] : isRival ? '👑' : AVATARS[(ai * 5 + 3) % AVATARS.length];
+      this.makeRacer(k, isPlayer, def, name, look, pos, lat, startProgress, skill, -1, avatar);
     }
   }
 
@@ -633,7 +674,8 @@ export class Game {
       const def = paintedCar(getCar(e.carId), e.paint ?? undefined);
       const spot = gridSpot(this.track, e.slot, roster.length, this.battle);
       const progress = gridStartProgress(this.track, spot, this.battle);
-      const r = this.makeRacer(e.slot, isPlayer, def, isPlayer ? t('you') : e.name, e.look, spot, spot.lat, progress, this.diff.skill[0], e.id);
+      // every car shows its player's profile name (the HUD marks the local player)
+      const r = this.makeRacer(e.slot, isPlayer, def, e.name, e.look, spot, spot.lat, progress, this.diff.skill[0], e.id, e.avatar);
       r.remote = !isPlayer;
     }
     // rejoining a race that is already running: continue where the host last saw the car
@@ -664,24 +706,14 @@ export class Game {
     startProgress: number,
     skill: number,
     netId: number,
+    avatar = '',
   ): Racer {
     const model = buildCar(def, this.cfg.quality);
     model.root.scale.setScalar(CAR_SCALE);
     this.scene.add(model.root);
-    const shieldMesh = makeShieldBubble();
-    shieldMesh.position.y = 1.0;
-    shieldMesh.visible = false;
-    model.root.add(shieldMesh);
-    const iceMesh = makeIceCube();
-    iceMesh.position.y = 1.0;
-    iceMesh.visible = false;
-    model.root.add(iceMesh);
-    const wings = makeWings();
-    wings.visible = false;
-    wings.scale.setScalar(0.001);
-    model.body.add(wings);
+    const rig = new VehicleRig(def, model, this.rigAssets);
     const warnLabel = makeLabel(150, 64);
-    warnLabel.draw('🚀 !', '#dc2626');
+    warnLabel.draw('🎯 !', '#dc2626');
     // labels hang on the scaled car root: keep their on-screen size and sit them just above the roof
     warnLabel.sprite.scale.set(2.3 / CAR_SCALE, 1 / CAR_SCALE, 1);
     warnLabel.sprite.position.y = 3.6;
@@ -689,12 +721,11 @@ export class Game {
     model.root.add(warnLabel.sprite);
     const driver = buildDriver(look);
     driver.root.scale.setScalar(model.driverScale * CAR_SCALE);
-    let tag: THREE.Sprite | null = null;
+    // a tag over every other car (the player's own car is in the middle of the screen anyway)
+    let tag: NameTag | null = null;
     if (!isPlayer) {
-      tag = makeNameTag(name, def.color);
-      tag.scale.divideScalar(CAR_SCALE);
-      tag.position.y = 2.75;
-      model.root.add(tag);
+      tag = new NameTag(name, def.color, avatar, CAR_SCALE);
+      model.root.add(tag.sprite);
     }
     const proj = this.track.project(pos.x, pos.z);
     const r: Racer = {
@@ -704,9 +735,10 @@ export class Game {
       def,
       params: carParams(def),
       model,
+      rig,
       tag,
-      shieldMesh,
-      iceMesh,
+      avatar,
+      cid: netId >= 0 ? netId : k,
       x: pos.x,
       y: 0,
       z: pos.z,
@@ -728,12 +760,15 @@ export class Game {
       finished: false,
       finishTime: 0,
       place: k + 1,
-      item: null,
-      itemCharges: 0,
-      rouletteT: 0,
       boostT: 0,
-      shieldT: 0,
-      frozenT: 0,
+      boostPull: 1,
+      brakeT: 0,
+      brakeDecel: 0,
+      brakeFloor: 0,
+      shockT: 0,
+      shockSlow: 1,
+      disabledT: 0,
+      wobbleT: 0,
       spinT: 0,
       spinVis: 0,
       fallingT: 0,
@@ -746,8 +781,8 @@ export class Game {
       rollVis: 0,
       pitchVis: 0,
       lastThrottle: 0,
-      flyT: 0,
-      wings,
+      lastImpact: -Infinity,
+      dist: 0,
       warn: warnLabel.sprite,
       driftT: 0,
       driftAmt: 0,
@@ -765,7 +800,7 @@ export class Game {
         stuckT: 0,
         bestProg: -Infinity,
         bestT: 0,
-        dodgeFor: null,
+        dodgeFor: -1,
         willDodge: false,
         slipT: 0,
         wpX: 0,
@@ -873,18 +908,23 @@ export class Game {
       }
     });
     this.racers.forEach((r) => {
-      r.tag?.material.map?.dispose();
+      r.tag?.dispose();
       (r.warn.material as THREE.SpriteMaterial).map?.dispose();
+      r.rig.dispose();
     });
-    for (const p of this.projectiles) p.label?.sprite.material.map?.dispose();
+    this.combatFx.dispose();
+    this.rigAssets.dispose();
+    this.flashGeo.dispose();
     this.debrisGeo.dispose();
     this.post?.dispose();
+    for (const t of this.mirrorTargets.values()) t.dispose();
+    this.mirrorBlit?.geo.dispose();
+    this.mirrorBlit?.mat.dispose();
     // drivers still walking in the intro are not inside a car
     for (const r of this.racers) if (!r.seated) r.driver.dispose();
     this.scene.environment?.dispose();
     this.pmrem.dispose();
     disposeTextureCache();
-    resetItemAssets();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
     this.renderer.domElement.remove();
@@ -930,7 +970,14 @@ export class Game {
       if (b.width < 8 || b.height < 8) continue;
       const x = b.left - cr.left;
       const y = cr.height - (b.top - cr.top) - b.height;
-      this.mirrorRects.push({ cam, x, y, w: b.width, h: b.height });
+      const rt = this.mirrorTargets.get(cam) ?? null;
+      const pr = this.renderer.getPixelRatio();
+      const tw = Math.max(1, Math.round(b.width * pr));
+      const th = Math.max(1, Math.round(b.height * pr));
+      // the textures only grow: when dynamic resolution lowers the pixel ratio a view uses a corner of
+      // its texture (recreating the textures stalled the frame for ~40 ms)
+      if (rt && (tw > rt.width || th > rt.height)) rt.setSize(Math.max(tw, rt.width), Math.max(th, rt.height));
+      this.mirrorRects.push({ cam, x, y, w: b.width, h: b.height, rt, tw, th, drawn: false });
       const aspect = b.width / b.height;
       if (Math.abs(cam.aspect - aspect) > 0.01) {
         cam.aspect = aspect;
@@ -974,25 +1021,37 @@ export class Game {
     let dt = (now - this.last) / 1000;
     this.last = now;
     if (!this.paused && dt > 0 && dt < 0.5) this.adaptResolution(dt);
-    if (dt > 0.05) dt = 0.05;
+    if (dt > PHYSICS.MAX_FRAME) dt = PHYSICS.MAX_FRAME;
     if (dt <= 0) return;
-    if (!this.paused) {
+    // the gamepad is read even while paused (its Start button resumes)
+    this.input.pollGamepad();
+    if (this.paused) this.input.consumeCommands();
+    else {
       if (this.net) this.handleNetEvents(this.net.drain());
-      // sub-step physics for stability at low frame rates
-      const steps = Math.ceil(dt / (1 / 90));
+      if (this.mirror) this.netCombat(dt);
+      this.handleCommands();
+      // fixed-size sub-steps: the same driving at 30 and at 144 frames per second
+      const steps = Math.ceil(dt / PHYSICS.SUBSTEP);
       const h = dt / steps;
       for (let i = 0; i < steps; i++) this.step(h);
       if (this.net && this.phase !== 'intro') this.sendNetState();
       this.updateVisuals(dt);
     }
     this.crowdDetail();
+    const mirrors = this.mirrorsOn && this.mirrorViews && this.phase !== 'intro' && this.mirrorRects.length > 0;
+    // medium / high: the mirror textures are drawn before the main view, so the screen itself is then
+    // drawn in one go (on phone GPUs going back to a half-drawn screen means reloading all of it); the
+    // mirrors use the shadow map of the previous frame
+    if (mirrors && this.mirrorBlit) this.renderMirrors('textures');
     this.renderer.shadowMap.needsUpdate = true;
     if (this.post) this.post.render(dt);
     else this.renderer.render(this.scene, this.camera);
-    if (this.mirrorsOn && this.mirrorViews && this.phase !== 'intro') this.renderMirrors();
+    if (mirrors) {
+      if (this.mirrorBlit) this.copyMirrors(this.mirrorBlit);
+      else this.renderMirrors('screen');
+    }
   };
 
-  /** Rear-view camera + both side mirrors, rendered into the frames at the top of the HUD */
   /** big fields: drivers of far-away cars are not drawn (decided every frame, so nothing stays hidden) */
   private crowdDetail() {
     const crowd = this.racers.length > CROWD;
@@ -1003,8 +1062,12 @@ export class Game {
     }
   }
 
-  private renderMirrors() {
-    if (!this.mirrorRects.length) return;
+  /**
+   * Rear-view camera + both side mirrors, for the frames at the top of the HUD: into their textures
+   * (medium / high, see mirrorTargets), straight into the frames (low), or all into one throwaway
+   * target (warmMirrors).
+   */
+  private renderMirrors(to: 'textures' | 'screen' | THREE.WebGLRenderTarget) {
     const p = this.player;
     // big fields: the small mirror views skip cars that would be specks and drivers that would be dots
     const hidden = this.mirrorHidden;
@@ -1042,19 +1105,61 @@ export class Game {
     // point sprites are sized for the full screen and would look huge in the small mirrors
     this.particles.points.visible = false;
     this.smoke.points.visible = false;
-    r.setScissorTest(true);
-    for (const m of this.mirrorRects) {
-      r.setViewport(m.x, m.y, m.w, m.h);
-      r.setScissor(m.x, m.y, m.w, m.h);
-      r.render(this.scene, m.cam);
+    if (to === 'textures') {
+      // below ~48 frames/s the side mirrors are redrawn every other frame, one at a time (in a full
+      // field each costs about as much as the main view); every frame again above ~56
+      if (this.frameAvg > 1 / 48) this.mirrorStagger = true;
+      else if (this.frameAvg < 1 / 56) this.mirrorStagger = false;
+      this.mirrorTurn = !this.mirrorTurn;
+      for (const m of this.mirrorRects) {
+        if (!m.rt) continue;
+        if (this.mirrorStagger && m.drawn && m.cam !== cams.rear && (m.cam === cams.left) !== this.mirrorTurn) continue;
+        m.rt.viewport.set(0, 0, m.tw, m.th);
+        r.setRenderTarget(m.rt);
+        r.render(this.scene, m.cam);
+        m.drawn = true;
+      }
+      r.setRenderTarget(null);
+    } else if (to !== 'screen') {
+      r.setRenderTarget(to);
+      for (const m of this.mirrorRects) r.render(this.scene, m.cam);
+      r.setRenderTarget(null);
+    } else {
+      r.setScissorTest(true);
+      for (const m of this.mirrorRects) {
+        r.setViewport(m.x, m.y, m.w, m.h);
+        r.setScissor(m.x, m.y, m.w, m.h);
+        r.render(this.scene, m.cam);
+      }
+      r.setScissorTest(false);
+      const size = r.getSize(this.tmpV2);
+      r.setViewport(0, 0, size.x, size.y);
     }
-    r.setScissorTest(false);
-    const size = r.getSize(this.tmpV2);
-    r.setViewport(0, 0, size.x, size.y);
     this.particles.points.visible = true;
     this.smoke.points.visible = true;
     for (const o of hidden) o.visible = true;
     hidden.length = 0;
+  }
+
+  /**
+   * Medium / high: the mirror textures into their frames. The copy applies the tone mapping and the
+   * sRGB output, as the post-processing does for the main view, so the colours match it.
+   */
+  private copyMirrors(blit: NonNullable<Game['mirrorBlit']>) {
+    const r = this.renderer;
+    r.setScissorTest(true);
+    for (const m of this.mirrorRects) {
+      if (!m.rt || !m.drawn) continue;
+      r.setViewport(m.x, m.y, m.w, m.h);
+      r.setScissor(m.x, m.y, m.w, m.h);
+      const tex = m.rt.texture;
+      tex.repeat.set(m.tw / m.rt.width, m.th / m.rt.height);
+      blit.mat.map = tex;
+      r.render(blit.scene, blit.cam);
+    }
+    r.setScissorTest(false);
+    const size = r.getSize(this.tmpV2);
+    r.setViewport(0, 0, size.x, size.y);
   }
 
   private step(dt: number) {
@@ -1063,7 +1168,7 @@ export class Game {
 
     if (this.phase === 'intro') {
       this.introT += dt;
-      if (this.input.consumeFire() || this.introT >= this.introLen) this.endIntro();
+      if (this.introT >= this.introLen) this.endIntro();
       return;
     }
 
@@ -1100,8 +1205,6 @@ export class Game {
       if (!racing) ctl = { throttle: 0, brake: 0, steer: 0, drift: false };
       else if (r.isPlayer && !r.finished && !this.autopilot) {
         ctl = { throttle: this.input.throttle, brake: this.input.brake, steer: this.input.steer, drift: this.input.drift };
-        const fire = this.input.consumeFire();
-        if (fire) this.useItem(r, fire);
       } else ctl = this.aiControl(r, dt);
       r.lastThrottle = ctl.throttle;
       r.lastBrake = ctl.brake;
@@ -1111,11 +1214,10 @@ export class Game {
     this.carCollisions();
     this.updateBarriers(dt);
     this.updateGates(dt);
-    this.updateProjectiles(dt);
-    this.updateHazards(dt);
-    this.updateBoxes(dt);
+    if (this.world && racing) this.stepWorld(dt);
     this.rank();
     this.checkEnd(dt);
+    lastRun.distance = this.player.dist;
   }
 
   // ======================================================================== physics
@@ -1125,21 +1227,13 @@ export class Game {
     const tr = this.track;
 
     r.boostT = Math.max(0, r.boostT - dt);
-    r.shieldT = Math.max(0, r.shieldT - dt);
+    r.brakeT = Math.max(0, r.brakeT - dt);
+    r.shockT = Math.max(0, r.shockT - dt);
+    r.wobbleT = Math.max(0, r.wobbleT - dt);
+    r.disabledT = Math.max(0, r.disabledT - dt);
     r.invulnT = Math.max(0, r.invulnT - dt);
     r.hitCooldown = Math.max(0, r.hitCooldown - dt);
     r.padCooldown = Math.max(0, r.padCooldown - dt);
-    if (r.rouletteT > 0) r.rouletteT -= dt;
-    if (r.flyT > 0) {
-      r.flyT -= dt;
-      // never touch down above the chasm: keep hovering until it is behind us
-      if (r.flyT <= 0 && tr.gap && (tr.inGap(r.lastD) || tr.inGap(r.lastD + 8))) r.flyT = 0.05;
-      if (r.flyT <= 0) {
-        r.flyT = 0;
-        r.airborne = true;
-        r.vy = 0;
-      }
-    }
 
     if (r.fallingT > 0) {
       r.fallingT -= dt;
@@ -1152,10 +1246,11 @@ export class Game {
     }
 
     let { throttle, brake, steer: steerIn } = ctl;
-    if (r.frozenT > 0) {
-      r.frozenT -= dt;
-      r.speed *= Math.exp(-3.5 * dt);
-      throttle = brake = steerIn = 0;
+    // disabled (health at zero): no power and hardly any steering until the car recovers
+    if (r.disabledT > 0) {
+      throttle = brake = 0;
+      steerIn *= 0.3;
+      r.speed *= Math.exp(-1.6 * dt);
     }
     if (r.spinT > 0) {
       r.spinT -= dt;
@@ -1168,48 +1263,39 @@ export class Game {
       const target = Math.round(r.spinVis / (Math.PI * 2)) * Math.PI * 2;
       r.spinVis += (target - r.spinVis) * damp(10, dt);
     }
+    // a jolt makes the steering twitch for a moment
+    if (r.wobbleT > 0) steerIn = clamp(steerIn + Math.sin(this.time * 26 + r.id) * 0.45, -1, 1);
 
     // smooth steering input -> no jerky, sharp turns
     const steerRate = steerIn === 0 ? 7 : 3.2;
     r.steer += (steerIn - r.steer) * damp(steerRate, dt);
 
     // drift: hold the drift key while steering at speed — less grip, sharper turn, the tail slides out
-    const drifting =
-      ctl.drift && !r.airborne && r.flyT <= 0 && r.spinT <= 0 && r.frozenT <= 0 && Math.abs(r.speed) > 12 && Math.abs(steerIn) > 0.2;
+    const drifting = ctl.drift && !r.airborne && r.spinT <= 0 && r.disabledT <= 0 && Math.abs(r.speed) > 12 && Math.abs(steerIn) > 0.2;
     r.driftT = drifting ? r.driftT + dt : 0;
     if (drifting) r.speed *= Math.exp(-0.12 * dt);
     // phones drift with brake + steer (a handbrake turn): the brake then only scrubs a little speed
     if (drifting && brake > 0) brake *= 0.2;
 
-    const boosting = r.boostT > 0;
-    const maxS = p.maxSpeed * r.rubber * (boosting ? 1.32 : 1) * (r.flyT > 0 ? 1.12 : 1);
-
-    if (throttle > 0) {
-      if (r.speed < 0) r.speed += p.brake * dt;
-      else if (r.speed < maxS) {
-        const ratio = r.speed / maxS;
-        r.speed += p.accel * (1 - ratio * ratio * 0.85) * throttle * dt;
-      }
-    }
-    if (brake > 0) {
-      if (r.speed > 0.5) r.speed -= p.brake * dt;
-      else r.speed = Math.max(-p.maxSpeed * 0.3, r.speed - p.accel * 0.6 * dt);
-    }
-    if (!throttle && !brake && !boosting) {
-      const drag = (2.2 + Math.abs(r.speed) * 0.04) * dt;
-      r.speed -= Math.sign(r.speed) * Math.min(Math.abs(r.speed), drag);
-    }
-    // braking beats the boost (it used to push the car on into the next bend whatever the driver did)
-    if (boosting && r.frozenT <= 0 && brake <= 0) r.speed = Math.min(maxS, r.speed + p.accel * 1.6 * dt);
-    if (r.speed > maxS) r.speed -= (r.speed - maxS) * damp(1.2, dt);
-    // nothing (nitro, jumps, pads, being shoved) takes a car past 300 km/h
-    if (r.speed > MAX_MS) r.speed = MAX_MS;
+    const boosting = r.boostT > 0 && r.disabledT <= 0;
+    // the longitudinal model lives in physics.ts (shared with the server's checks and the tests);
+    // a shock field and a badly damaged car lower the top speed for real
+    const critical = this.hpOf(r) <= R.HEALTH.CRITICAL;
+    const top =
+      p.maxSpeed *
+      r.rubber *
+      (boosting ? PHYSICS.NITRO_TOP : 1) *
+      (r.shockT > 0 ? r.shockSlow : 1) *
+      (critical ? R.HEALTH.CRITICAL_SPEED : 1);
+    r.speed = stepSpeed(r.speed, p, { throttle, brake, nitro: boosting, pull: r.boostPull, top }, dt);
+    // air brake (nitro backwards): a hard stop down to its floor, never into reverse
+    if (r.brakeT > 0 && r.speed > r.brakeFloor) r.speed = Math.max(r.brakeFloor, r.speed - r.brakeDecel * dt);
 
     // steering: gentle at low and high speed
     const absS = Math.abs(r.speed);
     const low = clamp(absS / 7, 0, 1);
     const high = 1 - 0.32 * clamp(absS / p.maxSpeed, 0, 1.2);
-    const air = r.airborne ? 0.25 : 1;
+    const air = r.airborne ? AIR_STEER : 1;
     const dir = r.speed >= 0 ? 1 : -1;
     r.heading -= r.steer * p.turnRate * low * high * air * dir * (drifting ? 1.35 : 1) * dt;
 
@@ -1237,6 +1323,7 @@ export class Game {
     r.vz += (fz * r.speed - r.vz) * k;
     r.x += r.vx * dt;
     r.z += r.vz * dt;
+    r.dist += Math.hypot(r.vx, r.vz) * dt;
 
     // drift quality: needs both time in the slide and a real slip angle
     {
@@ -1256,6 +1343,8 @@ export class Game {
     r.lastD = pr.d;
     r.trackIndex = pr.index;
     r.lat = pr.lat;
+    // left a shortcut at its far end: driven through (a racing bonus)
+    if (r.sc >= 0 && pr.sc < 0 && r.scS > tr.shortcuts[r.sc].length * 0.75 && this.world) this.world.shortcutTaken(r.cid);
     r.sc = pr.sc;
     r.scS = pr.s;
 
@@ -1272,22 +1361,19 @@ export class Game {
     }
 
     // ---------- curbs: the rumble strips shake the car and cost a little speed
-    if (!tr.oval && !r.airborne && r.flyT <= 0 && Math.abs(pr.lat) > (pr.sc >= 0 ? SC_HALF : tr.halfWidth) + 0.3) {
+    if (!tr.oval && !r.airborne && Math.abs(pr.lat) > (pr.sc >= 0 ? SC_HALF : tr.halfWidth) + 0.3) {
       r.speed *= Math.exp(-0.25 * dt);
       if (r.isPlayer && absS > 8) this.shake = Math.max(this.shake, 0.07);
+      // the suspension works over the rumble strips
+      if (absS > 8 && this.rng.chance(dt * 12)) r.rig.impact(0.5);
     }
 
-    // ---------- vertical: flight, ramp, jump, cliff
-    if (r.flyT > 0) {
-      const target = Math.max(0, tr.heightAt(pr.d)) + FLY_HEIGHT + Math.sin(this.time * 2.2 + r.id) * 0.25;
-      r.y += (target - r.y) * damp(2.5, dt);
-      r.vy = 0;
-      r.airborne = false;
-    } else this.vertical(r, pr.d, dt, pr.sc >= 0 ? undefined : pr.lat);
+    // ---------- vertical: ramp, jump, cliff
+    this.vertical(r, pr.d, dt, pr.sc >= 0 ? undefined : pr.lat);
 
     // AI stuck detection
     if (!r.isPlayer || r.finished) {
-      if (this.phase !== 'countdown' && absS < 2.5 && r.frozenT <= 0 && r.spinT <= 0) r.ai.stuckT += dt;
+      if (this.phase !== 'countdown' && absS < 2.5 && r.disabledT <= 0 && r.spinT <= 0) r.ai.stuckT += dt;
       else r.ai.stuckT = Math.max(0, r.ai.stuckT - dt * 2);
       if (r.ai.stuckT > 4) this.respawnAt(r, r.lastD, 0);
       // a bot that has made no headway for a long time (circling, or wedged so that it never stands
@@ -1337,6 +1423,8 @@ export class Game {
       r.y += r.vy * dt;
       if (r.y <= ground) {
         const hard = r.vy < -9;
+        // the landing goes into the suspension
+        r.rig.impact(-r.vy * 0.3);
         r.y = ground;
         r.vy = 0;
         r.airborne = false;
@@ -1360,8 +1448,8 @@ export class Game {
     if (tr.inGap(d) && r.y < -0.4) {
       r.fallingT = 1.6;
       this.stats.falls++;
-      r.frozenT = 0;
       r.spinT = 0;
+      this.reportImpact(r, 'fall', Math.hypot(r.vx, r.vz));
       if (r.isPlayer) {
         this.flash(t('msg.fell'));
         audio.fall();
@@ -1376,12 +1464,12 @@ export class Game {
     r.z -= nz * over;
     const vn = r.vx * nx + r.vz * nz;
     if (vn <= 0) return;
-    // with a shield the car glances off the wall without losing speed
-    const shielded = r.shieldT > 0;
-    const bounce = shielded ? 1 : 1.4;
-    r.vx -= nx * vn * bounce;
-    r.vz -= nz * vn * bounce;
-    if (!shielded) r.speed *= Math.max(0.6, 1 - vn * 0.022);
+    r.vx -= nx * vn * 1.4;
+    r.vz -= nz * vn * 1.4;
+    r.speed *= Math.max(0.6, 1 - vn * 0.022);
+    // a real knock damages the car (the combat world / the host works out how much)
+    if (vn > WALL_REPORT) this.reportImpact(r, 'wall', vn);
+    if (vn > 4) r.rig.impact(vn * 0.08);
     const th = roadHeading + (r.speed < 0 ? Math.PI : 0);
     r.heading += wrapAngle(th - r.heading) * Math.min(0.5, vn * 0.03);
     if (vn > 3 && !r.airborne) {
@@ -1392,7 +1480,7 @@ export class Game {
         this.shake = Math.max(this.shake, Math.min(0.6, vn * 0.05));
         audio.crash();
         r.hitCooldown = 0.4;
-        if (vn > 10 && !shielded) this.addMistake();
+        if (vn > 10) this.addMistake();
       }
     }
   }
@@ -1450,11 +1538,11 @@ export class Game {
     nz /= nl;
     const vn = r.vx * nx + r.vz * nz;
     if (vn <= 0) return;
-    const shielded = r.shieldT > 0;
-    const bounce = shielded ? 1 : 1.4;
-    r.vx -= nx * vn * bounce;
-    r.vz -= nz * vn * bounce;
-    if (!shielded) r.speed *= Math.max(0.6, 1 - vn * 0.022);
+    r.vx -= nx * vn * 1.4;
+    r.vz -= nz * vn * 1.4;
+    r.speed *= Math.max(0.6, 1 - vn * 0.022);
+    if (vn > WALL_REPORT) this.reportImpact(r, 'wall', vn);
+    if (vn > 4) r.rig.impact(vn * 0.08);
     // turn the nose along the wall
     let tx = -nz;
     let tz = nx;
@@ -1584,7 +1672,6 @@ export class Game {
     r.heading = p.heading;
     r.airborne = false;
     r.fallingT = 0;
-    r.flyT = 0;
     r.invulnT = 2;
     r.ai.stuckT = 0;
     r.teleported = true;
@@ -1629,7 +1716,7 @@ export class Game {
     // the thin wall across a shortcut entrance bursts on contact (and costs 10 km/h)
     for (let gi = 0; gi < tr.shortcuts.length; gi++) {
       const g = tr.shortcuts[gi].gate;
-      if (g.brokenT > 0 || r.y > 2.4 || r.flyT > 0) continue;
+      if (g.brokenT > 0 || r.y > 2.4) continue;
       const dx = r.x - g.x;
       const dz = r.z - g.z;
       if (dx * dx + dz * dz > 144) continue;
@@ -1640,7 +1727,7 @@ export class Game {
     }
 
     // boost pads (on the main road)
-    if (r.padCooldown <= 0 && !r.airborne && r.flyT <= 0 && r.sc < 0) {
+    if (r.padCooldown <= 0 && !r.airborne && r.sc < 0) {
       for (const b of tr.boosts) {
         let on: boolean;
         if (b.x !== undefined) {
@@ -1653,6 +1740,7 @@ export class Game {
         // a car backing out over a pad is not thrown forward again (bots reversing out of a jam
         // got a push every 0.6 s and never got off the pad)
         if (on && r.speed >= 0) {
+          if (r.boostT <= 0) r.boostPull = 1;
           r.boostT = Math.max(r.boostT, 1.8);
           r.speed += 3;
           r.padCooldown = 0.6;
@@ -1666,27 +1754,6 @@ export class Game {
       }
     }
 
-    // item boxes
-    for (const box of this.boxes) {
-      if (!box.active) continue;
-      const dx = r.x - box.x;
-      const dz = r.z - box.z;
-      if (dx * dx + dz * dz > 2.9 * 2.9 || Math.abs(r.y + 1 - box.y) > 3) continue;
-      box.active = false;
-      box.respawn = this.battle ? 2.5 : 4;
-      this.particles.burst(box.x, box.y, box.z, 26, 9, ['#f472b6', '#22d3ee', '#facc15', '#a3e635'], 0.7, 0.6, 6);
-      // another player's box is opened on their own screen; here it only disappears
-      if (!r.remote && !r.item && r.rouletteT <= 0) {
-        this.stats.boxes++;
-        r.item = this.rollItem(r);
-        r.itemCharges = r.item === 'ice' ? 3 : 1;
-        r.rouletteT = 1.1;
-        r.ai.itemT = this.rng.range(this.diff.itemDelay[0], this.diff.itemDelay[1]);
-        r.ai.holdT = 0;
-        if (r.isPlayer) audio.pickup();
-      }
-    }
-    void dt;
   }
 
   private smashBarrier(bi: number, r: Racer) {
@@ -1696,7 +1763,8 @@ export class Game {
     const dirX = hitSpeed > 0.5 ? r.vx / hitSpeed : Math.sin(r.heading);
     const dirZ = hitSpeed > 0.5 ? r.vz / hitSpeed : Math.cos(r.heading);
     const cap = BARRIER_SLOW_KMH / 3.6;
-    const shielded = r.shieldT > 0;
+    // the shield bubble ploughs straight through
+    const shielded = this.bubbleUp(r);
     if (shielded) {
       // the shield ploughs straight through: no speed lost, boost kept
     } else {
@@ -1861,30 +1929,6 @@ export class Game {
     }
   }
 
-  private rollItem(r: Racer): ItemType {
-    const n = this.racers.length;
-    const frac = this.battle ? 0.5 : (r.place - 1) / (n - 1);
-    const w: [ItemType, number][] = this.battle
-      ? [['missile', 1.5], ['ice', 1.5], ['bomb', 1.2], ['oil', 1.0], ['boost', 0.7], ['shield', 0.9], ['fly', 0.6]]
-      : [
-          ['missile', 0.5 + 2 * frac],
-          ['ice', 1.2],
-          ['bomb', 1.2 - 0.4 * frac],
-          ['oil', 1.4 - 0.6 * frac],
-          ['boost', 0.6 + 1.8 * frac],
-          ['shield', 1.0],
-          // flight is a bit rarer than everything else
-          ['fly', 0.5 + 0.35 * frac],
-        ];
-    const total = w.reduce((a, x) => a + x[1], 0);
-    let v = this.rng.next() * total;
-    for (const [it, wt] of w) {
-      v -= wt;
-      if (v <= 0) return it;
-    }
-    return 'boost';
-  }
-
   private carCollisions() {
     const rs = this.racers;
     for (let i = 0; i < rs.length; i++) {
@@ -1921,6 +1965,12 @@ export class Game {
           b.vz += nz * imp * tb;
           if (!a.remote) a.speed = a.vx * Math.sin(a.heading) + a.vz * Math.cos(a.heading);
           if (!b.remote) b.speed = b.vx * Math.sin(b.heading) + b.vz * Math.cos(b.heading);
+          // a real crash damages both cars (heavier ones less): counted by the combat world / the host
+          if (rel >= R.DAMAGE.COLLISION_MIN) this.reportBump(a, b, rel);
+          if (rel > 3) {
+            a.rig.impact(rel * 0.06);
+            b.rig.impact(rel * 0.06);
+          }
           if (rel > 5) {
             this.particles.burst(a.x + nx * CAR_R, 0.9, a.z + nz * CAR_R, 10, 7, ['#ffd166', '#ffffff'], 0.45, 0.35, 14);
             if (a.isPlayer || b.isPlayer) {
@@ -1933,211 +1983,420 @@ export class Game {
     }
   }
 
-  // ======================================================================== items
+  // ======================================================================== combat
 
-  /**
-   * A missile flies along the road in ONE direction only: forward (dir 1) or, fired backwards
-   * (dir -1), against the race towards the cars behind. Its target is the nearest rival that is
-   * clearly on that side along the road: at least MISSILE_MIN_LEAD metres away from `fromD`, so a
-   * car driving level with the shooter is skipped. With nobody on that side the missile flies
-   * straight down the road without a lock.
-   */
-  private findMissileTarget(
-    r: Racer,
-    opts: {
-      from?: { x: number; z: number; heading: number; d: number };
-      minLead?: number;
-      range?: number;
-      exclude?: Racer | null;
-      dir?: FireDir;
-    } = {},
-  ): Racer | null {
-    const tr = this.track;
-    const from = opts.from ?? { x: r.x, z: r.z, heading: r.heading, d: r.lastD };
-    const minLead = opts.minLead ?? MISSILE_MIN_LEAD;
-    const range = opts.range ?? MISSILE_RANGE;
-    const exclude = opts.exclude ?? null;
-    const dir = opts.dir ?? 1;
-    let best: Racer | null = null;
-    if (tr.oval) {
-      // open arena: nearest rival inside a cone in front of (or behind) the shooter
-      const fx = Math.sin(from.heading) * dir;
-      const fz = Math.cos(from.heading) * dir;
-      let bestD = range;
-      for (const o of this.racers) {
-        if (o === r || o === exclude || o.fallingT > 0 || o.flyT > 0) continue;
-        const dx = o.x - from.x;
-        const dz = o.z - from.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist < 4 || (dx * fx + dz * fz) / dist < 0.45) continue;
-        if (dist < bestD) {
-          bestD = dist;
-          best = o;
-        }
-      }
-      return best;
-    }
-    let bestA = range;
-    for (const o of this.racers) {
-      if (o === r || o === exclude || o.fallingT > 0 || o.flyT > 0 || (o.finished && !this.battle)) continue;
-      const a = dir > 0 ? tr.ahead(from.d, o.lastD) : tr.ahead(o.lastD, from.d);
-      if (a < minLead || a > bestA) continue;
-      bestA = a;
-      best = o;
-    }
-    return best;
+  /** the combat state of a car (health, shield, slots...), from the world or the host's copy */
+  private stateOf(r: Racer) {
+    return this.combat?.players.get(r.cid);
   }
 
-  /**
-   * Uses the held item. `dir` only matters for the missile and the ice shots: 1 fires them forward,
-   * -1 backwards (the missile hunts the nearest rival behind, ice flies straight out of the tail).
-   * Everything else works the same either way.
-   */
-  private useItem(r: Racer, dir: FireDir = 1) {
-    if (!r.item || r.rouletteT > 0 || r.fallingT > 0 || r.frozenT > 0) return;
-    const fx = Math.sin(r.heading);
-    const fz = Math.cos(r.heading);
-    const item = r.item;
-    let consumed = true;
-    this.stats.items++;
-    // LAN: every item the local player uses is announced to the other players
-    const online = !!this.net && r === this.player;
-    const shot = online ? this.net!.nextShot() : -1;
-    let ev: ItemEvent = { kind: item, shot, x: r.x, y: r.y, z: r.z, heading: r.heading, speed: r.speed, target: -1, dir: 1 };
-    switch (item) {
-      case 'missile': {
-        const target = this.findMissileTarget(r, { dir });
-        // launched from the nose (or the tail), pointing along the road in the chosen direction,
-        // whatever way the car itself is facing
-        const sx = r.x + fx * 3.2 * dir;
-        const sz = r.z + fz * 3.2 * dir;
-        let heading = dir > 0 ? r.heading : wrapAngle(r.heading + Math.PI);
-        if (!this.track.oval) {
-          const pr = this.track.project(sx, sz, r.trackIndex);
-          const road = this.track.roadHeading(pr) + (dir > 0 ? 0 : Math.PI);
-          heading = road + clamp(wrapAngle(heading - road), -0.5, 0.5);
-        }
-        // forward the car's own speed adds to the missile's; backwards the cars behind come to meet it
-        const speed = dir > 0 ? Math.max(55, Math.max(0, r.speed) + 22) : 52;
-        this.launchMissile(r, sx, r.y + 1.3, sz, heading, speed, target, shot, dir);
-        ev = { ...ev, x: sx, y: r.y + 1.3, z: sz, heading, speed, target: target?.netId ?? -1, dir };
-        break;
+  private hpOf(r: Racer) {
+    return this.stateOf(r)?.hp ?? R.HEALTH.MAX;
+  }
+
+  /** the forward shield bubble is up (it ploughs through barricades) */
+  private bubbleUp(r: Racer) {
+    const p = this.stateOf(r);
+    return !!p && p.shield > 0 && p.shieldT > 0 && !p.shieldRear;
+  }
+
+  /** this game moves the car: effects of hits are applied to it here (online: only the own car) */
+  private drives(r: Racer) {
+    return !r.remote;
+  }
+
+  /** keys, gamepad and touch buttons: choose a slot, turn the direction, use the slot */
+  private handleCommands() {
+    const cmds = this.input.consumeCommands();
+    if (!cmds.length) return;
+    if (this.phase === 'intro') {
+      // any "use" skips the intro
+      if (cmds.some((c) => c.k === 'use')) this.endIntro();
+      return;
+    }
+    const n = R.SLOTS;
+    for (const c of cmds) {
+      switch (c.k) {
+        case 'slot':
+          this.selSlot = clamp(c.i, 0, n - 1);
+          break;
+        case 'prev':
+          this.selSlot = this.nextSlot(-1);
+          break;
+        case 'next':
+          this.selSlot = this.nextSlot(1);
+          break;
+        case 'flip':
+          this.selDir = this.selDir > 0 ? -1 : 1;
+          break;
+        case 'use':
+          this.useSlot(c.dir || this.selDir);
+          break;
       }
-      case 'ice': {
-        const x = r.x + fx * 3 * dir;
-        const z = r.z + fz * 3 * dir;
-        // ice is not guided: it flies straight out of the nose, or straight out of the tail
-        // (the way the car points), and hits whatever is in its way
-        const heading = dir > 0 ? r.heading : wrapAngle(r.heading + Math.PI);
-        const speed = dir > 0 ? Math.max(80, r.speed + 40) : 62;
-        this.launchIce(r, x, r.y + 1.2, z, heading, speed, shot, dir);
-        ev = { ...ev, x, y: r.y + 1.2, z, heading, speed, dir };
-        r.itemCharges--;
-        consumed = r.itemCharges <= 0;
-        break;
+    }
+  }
+
+  /** the next slot in a direction that holds something (or simply the next one when all are empty) */
+  private nextSlot(step: 1 | -1) {
+    const n = R.SLOTS;
+    const p = this.stateOf(this.player);
+    for (let k = 1; k <= n; k++) {
+      const i = (this.selSlot + step * k + n * 2) % n;
+      if (!p || p.slots[i]) return i;
+    }
+    return (this.selSlot + step + n) % n;
+  }
+
+  /** an empty selected slot gives way to one that holds something */
+  private fixSelection() {
+    const p = this.stateOf(this.player);
+    if (!p || p.slots[this.selSlot]) return;
+    for (let k = 1; k < p.slots.length; k++) {
+      const i = (this.selSlot + k) % p.slots.length;
+      if (p.slots[i]) {
+        this.selSlot = i;
+        return;
       }
-      case 'bomb':
-      case 'oil': {
-        const x = r.x - fx * 4.5;
-        const z = r.z - fz * 4.5;
-        this.dropHazard(r, item, x, z, shot);
-        ev = { ...ev, x, z };
-        if (r.isPlayer) audio.drop();
-        break;
+    }
+  }
+
+  /** the player uses the selected slot forward (1) or backward (-1); the combat decides if it fires */
+  private useSlot(dir: 1 | -1) {
+    if (!this.abilities || (this.phase !== 'racing' && this.phase !== 'finished')) return;
+    const me = this.player;
+    if (this.world) {
+      this.world.use(me.cid, this.selSlot, dir);
+      return;
+    }
+    if (!this.net) return;
+    // a slot the host's last word says is empty is not asked for: it would only refuse
+    if (!this.stateOf(me)?.slots[this.selSlot]) {
+      audio.deny();
+      this.flash(t('deny.empty'));
+      return;
+    }
+    this.net.sendUse(this.selSlot, dir);
+  }
+
+  /** single player: the combat world sees the cars as they are now, runs, and shows what happened */
+  private stepWorld(dt: number) {
+    const w = this.world!;
+    for (const r of this.racers) {
+      const p = w.players.get(r.cid);
+      if (p) this.syncView(r, p);
+    }
+    w.tick(dt);
+    const ev = w.drain();
+    for (let i = 0; i < ev.length; i++) this.onCombatEvent(ev[i]);
+    for (const r of this.racers) {
+      const p = w.players.get(r.cid);
+      if (p) {
+        r.points = p.score.total;
+        r.hits = p.hits;
       }
+    }
+  }
+
+  /** what the combat world knows about a car (the same fields the host fills from car states) */
+  private syncView(r: Racer, p: CombatPlayer) {
+    const v = p.car;
+    v.x = r.x;
+    v.y = r.y;
+    v.z = r.z;
+    v.vx = r.vx;
+    v.vz = r.vz;
+    v.heading = r.heading;
+    v.speed = r.speed;
+    v.d = r.lastD;
+    v.lat = r.lat;
+    v.index = r.trackIndex;
+    v.sc = r.sc;
+    v.s = r.scS;
+    v.progress = r.progress;
+    v.place = r.place;
+    v.air = r.airborne;
+    v.falling = r.fallingT > 0;
+    v.finished = r.finished;
+    v.active = true;
+    v.drift = r.driftAmt;
+  }
+
+  /** LAN / online: the host's combat snapshots and events, in the order they came */
+  private netCombat(dt: number) {
+    const m = this.mirror!;
+    const list = this.net!.takeCombat();
+    for (let i = 0; i < list.length; i++) {
+      const u = list[i];
+      if (u.snap) m.apply(u.snap);
+      else m.push(u.events);
+    }
+    m.advance(dt);
+    const ev = m.drain();
+    for (let i = 0; i < ev.length; i++) this.onCombatEvent(ev[i]);
+  }
+
+  /** a wall hit or a fall of a car this game drives: the combat (or the host) works out the damage */
+  private reportImpact(r: Racer, what: 'wall' | 'fall', speed: number) {
+    if (!this.drives(r) || this.phase === 'countdown' || this.phase === 'intro') return;
+    if (this.time - r.lastImpact < IMPACT_EVERY) return;
+    r.lastImpact = this.time;
+    if (this.world) this.world.reportImpact(r.cid, what, speed);
+    else if (this.net && r === this.player) this.net.sendImpact(what, Math.round(speed * 10) / 10);
+  }
+
+  /** two cars crashed into each other with this closing speed (m/s) */
+  private reportBump(a: Racer, b: Racer, rel: number) {
+    if (this.phase === 'countdown' || this.phase === 'intro') return;
+    if (this.world) {
+      // the world counts one contact of a pair once
+      this.world.collide(a.cid, b.cid, rel);
+      return;
+    }
+    if (!this.net) return;
+    // online every driver reports the contacts of the own car; the host counts each one once
+    const other = a === this.player ? b : b === this.player ? a : null;
+    if (!other) return;
+    const last = this.bumpAt.get(other.cid) ?? -Infinity;
+    if (this.time - last < BUMP_EVERY) return;
+    this.bumpAt.set(other.cid, this.time);
+    this.net.sendBump(other.cid, Math.round(rel * 10) / 10);
+  }
+
+  /** what a hit or an ability does to a car this game drives */
+  private applyFx(r: Racer, fx: Effect) {
+    switch (fx.k) {
+      case 'launch':
+        r.airborne = true;
+        r.vy = Math.max(r.vy, fx.vy);
+        r.spinT = Math.max(r.spinT, fx.spin);
+        r.speed *= fx.speed;
+        r.vx *= fx.speed;
+        r.vz *= fx.speed;
+        break;
+      case 'spin':
+        r.spinT = Math.max(r.spinT, fx.spin);
+        r.speed *= fx.speed;
+        break;
+      case 'jolt':
+        r.speed *= fx.speed;
+        r.wobbleT = Math.max(r.wobbleT, fx.wobble);
+        break;
+      case 'push':
+        r.vx += fx.ix;
+        r.vz += fx.iz;
+        r.speed = r.vx * Math.sin(r.heading) + r.vz * Math.cos(r.heading);
+        r.rig.impact(2);
+        break;
+      case 'shock':
+        r.shockT = fx.t;
+        r.shockSlow = fx.slow;
+        break;
       case 'boost':
-        r.boostT = 3;
-        if (r.isPlayer) {
-          audio.boost();
-          this.flash(t('msg.nitro'));
+        r.boostT = Math.max(r.boostT, fx.t);
+        r.boostPull = fx.pull;
+        r.brakeT = 0;
+        break;
+      case 'brake':
+        r.brakeT = fx.t;
+        r.brakeDecel = fx.decel;
+        r.brakeFloor = fx.floor;
+        r.boostT = 0;
+        break;
+      case 'disable':
+        r.disabledT = fx.t;
+        r.boostT = 0;
+        r.spinT = Math.max(r.spinT, 0.6);
+        break;
+      case 'recover':
+        r.disabledT = 0;
+        r.invulnT = Math.max(r.invulnT, R.HEALTH.RECOVER_INVULN);
+        break;
+      case 'clear':
+        r.shockT = 0;
+        r.spinT = 0;
+        r.wobbleT = 0;
+        break;
+    }
+  }
+
+  /** a line in the HUD's event feed */
+  private pushFeed(text: string, tone: FeedItem['tone'], pts?: number, mul?: number, ability?: AbilityId | null) {
+    this.feed.unshift({ id: ++this.feedId, text: mul && mul > 1 ? `${text} ×${Math.round(mul * 10) / 10}` : text, pts, tone, ability: ability ?? undefined, until: this.time + 3.2 });
+    if (this.feed.length > 5) this.feed.length = 5;
+  }
+
+  /**
+   * Something happened in the combat (decided by the world here, or by the host): show it, and
+   * apply what it does to the cars this game drives. Every event is handled exactly once.
+   */
+  private onCombatEvent(e: CombatEvent) {
+    const me = this.player;
+    const src = e.src >= 0 ? this.byCidMap.get(e.src) : undefined;
+    const dst = e.dst >= 0 ? this.byCidMap.get(e.dst) : undefined;
+    const mine = !!src && src === me;
+    const atMe = !!dst && dst === me;
+    if (e.fx && dst && this.drives(dst)) this.applyFx(dst, e.fx);
+    const ex = e.x ?? 0;
+    const ez = e.z ?? 0;
+    switch (e.type) {
+      case 'pickup': {
+        // src -1: a pickup came back
+        if (e.src < 0 || !e.ability) break;
+        this.particles.burst(ex, (src?.y ?? 0) + 1.6, ez, 18, 7, [ABILITY_INFO[e.ability].color, '#ffffff'], 0.6, 0.5, 6);
+        if (mine) {
+          this.stats.boxes++;
+          audio.pickup();
+          this.pushFeed(abilityName(e.ability), 'info', undefined, undefined, e.ability);
+          // nothing selected yet: select what was just picked up
+          const slot = typeof e.combo === 'number' ? e.combo : -1;
+          if (slot >= 0 && !this.stateOf(me)?.slots[this.selSlot]) this.selSlot = slot;
         }
         break;
-      case 'shield':
-        r.shieldT = 6;
-        if (r.isPlayer) audio.shield();
+      }
+      case 'deny':
+        if (mine) {
+          audio.deny();
+          this.flash(t(`deny.${e.why ?? 'empty'}` as TKey));
+        }
         break;
-      case 'fly':
-        r.flyT = FLY_TIME;
-        r.spinT = 0;
-        r.frozenT = 0;
-        r.airborne = false;
-        if (r.isPlayer) {
-          audio.takeoff();
-          this.flash(t('msg.fly'));
-        } else if (this.near(r, 60)) audio.takeoff();
+      case 'use':
+        if (mine) this.stats.items++;
+        break;
+      case 'launch':
+        if (src && this.near(src, 70)) {
+          if (e.ability === 'bolt') audio.bolt();
+          else audio.shoot();
+        }
+        break;
+      case 'hit':
+        this.showHit(e, src, dst);
+        break;
+      case 'block':
+        if (typeof e.shield !== 'number' && e.ability === 'shunt') {
+          // a drift shook off a homing shunt (src: the driver who dodged, dst: the shooter)
+          if (src) this.particles.burst(src.x, src.y + 0.6, src.z, 16, 6, ['#fbbf24', '#60a5fa', '#ffffff'], 0.5, 0.4, 8);
+          if (mine) {
+            audio.dodge();
+            this.flash(t('msg.dodged'));
+          } else if (atMe && src) this.flash(t('msg.dodgedOther', { name: src.name }));
+          break;
+        }
+        if (src) this.particles.burst(src.x, src.y + 1.2, src.z, 26, 9, ['#7dd3fc', '#ffffff'], 0.6, 0.45);
+        if (mine || atMe) audio.shield();
+        if (mine) this.flash(t('msg.shieldBlock'));
+        break;
+      case 'intercept':
+      case 'miss':
+        if (typeof e.x === 'number') this.particles.burst(ex, 1.5, ez, 14, 6, ['#fde68a', '#ffffff'], 0.4, 0.35, 8);
+        break;
+      case 'shieldUp':
+        if (dst && (atMe || this.near(dst, 60))) audio.shield();
+        break;
+      case 'shieldBreak':
+        if (dst) this.particles.burst(dst.x, dst.y + 1.2, dst.z, 40, 11, ['#38bdf8', '#e0f2fe', '#ffffff'], 0.7, 0.5);
+        if (atMe) this.flash(t('msg.shieldBreak'));
+        break;
+      case 'mineDrop':
+        if (src && (mine || this.near(src, 60))) audio.drop();
+        break;
+      case 'mineHit':
+        if (typeof e.x === 'number') this.explosion(ex, (dst?.y ?? 0) + 1, ez);
+        break;
+      case 'shockField':
+        if (mine || atMe) audio.shock();
+        if (atMe) this.flash(t('msg.shockWarn'));
+        break;
+      case 'shockHit':
+        if (dst) this.particles.burst(dst.x, dst.y + 1.4, dst.z, 30, 8, ['#a5f3fc', '#22d3ee', '#ffffff'], 0.5, 0.4);
+        if (atMe) this.flash(t('msg.shocked'));
+        break;
+      case 'barge':
+        if (src) {
+          this.combatFx.wave(e.x ?? src.x, src.y, e.z ?? src.z, e.dmg ?? R.BARGE.RADIUS);
+          if (mine || this.near(src, 80)) audio.barge();
+          if (mine) this.shake = Math.max(this.shake, 0.35);
+        }
+        break;
+      case 'repair':
+        if (dst) {
+          this.particles.burst(dst.x, dst.y + 1, dst.z, 28, 5, ['#86efac', '#22c55e', '#ffffff'], 0.7, 0.6, -3);
+          if (atMe || this.near(dst, 50)) audio.repair();
+        }
+        break;
+      case 'disable':
+        if (dst) {
+          this.explosion(dst.x, dst.y + 1, dst.z);
+          this.smoke.burst(dst.x, dst.y + 1, dst.z, 26, 4, ['#111827', '#374151', '#4b5563'], 2.6, 1.2, -1.5);
+        }
+        if (atMe) {
+          audio.disabled();
+          this.flash(t('msg.disabled'));
+        } else if (mine && dst) this.flash(t('msg.youDisabled', { name: dst.name }));
+        break;
+      case 'recover':
+        if (atMe) this.flash(t('msg.recovered'));
+        break;
+      case 'nitro':
+        if (dst && (atMe || this.near(dst, 50))) audio.boost();
+        if (atMe) this.shake = Math.max(this.shake, 0.15);
+        break;
+      case 'brake':
+        if (dst && (atMe || this.near(dst, 50))) audio.airBrake();
+        break;
+      case 'score':
+        if (mine && e.score) this.pushFeed(t(`sc.${e.reason ?? 'hit'}` as TKey), 'good', e.score, e.combo, e.ability);
+        break;
+      default:
         break;
     }
-    if (online) this.net!.sendItem(ev);
-    if (consumed) {
-      r.item = null;
-      r.itemCharges = 0;
+  }
+
+  private showHit(e: CombatEvent, src: Racer | undefined, dst: Racer | undefined) {
+    if (!dst) return;
+    const me = this.player;
+    const heavy = e.kind === 'projectile' || e.kind === 'explosion' || e.kind === 'hazard';
+    if (heavy && e.ability !== 'barge' && e.ability !== 'shock' && e.ability !== 'bolt') this.explosion(dst.x, dst.y + 1, dst.z);
+    else this.particles.burst(dst.x, dst.y + 1, dst.z, e.ability === 'bolt' ? 12 : 16, 8, ['#ffd166', '#ffffff'], 0.45, 0.35, 12);
+    this.stats.hits++;
+    const dmg = Math.round(e.dmg ?? 0);
+    if (dst === me) {
+      this.shake = Math.max(this.shake, heavy ? (e.ability === 'bolt' ? 0.3 : 0.8) : Math.min(0.5, dmg * 0.04));
+      if (heavy) audio.hit();
+      if (dmg >= 3) this.pushFeed(`−${dmg} ${t('hud.hp')}`, 'bad', undefined, undefined, e.ability);
+      if (e.ability && e.ability !== 'bolt' && e.ability !== 'shock') this.flash(t('msg.hitBy', { what: abilityName(e.ability) }));
+      // driving into a mine is the player's own mistake
+      if (e.ability === 'mine') this.addMistake();
+    } else if (src === me && e.ability && e.ability !== 'bolt') {
+      this.flash(t('msg.hitOn', { name: dst.name }));
     }
   }
 
-  private launchMissile(
-    owner: Racer,
-    x: number,
-    y: number,
-    z: number,
-    heading: number,
-    speed: number,
-    target: Racer | null,
-    shot: number,
-    dir: FireDir = 1,
-  ) {
-    const mesh = makeMissile();
-    // fuse countdown floating above the missile
-    const label = makeLabel(150, 60);
-    label.sprite.scale.set(2.3, 0.92, 1);
-    label.sprite.position.y = 1.5;
-    mesh.add(label.sprite);
-    this.scene.add(mesh);
-    const pr = this.track.project(x, z, owner.trackIndex);
-    this.projectiles.push({
-      kind: 'missile', owner, target,
-      x, y, z, heading,
-      speed, life: MISSILE_FUSE,
-      index: pr.index, mesh, d: pr.d, lat: pr.lat, dodged: null, label, retargetT: 0, shot, dir, sc: pr.sc, s: pr.s,
-    });
-    if (owner.isPlayer || this.near(owner, 60)) audio.shoot();
+  /** a homing shot is locked on this car (the marker over bots, the radar for the player) */
+  private lockDist(r: Racer): number {
+    return this.lockOn(r).dist;
   }
 
-  private launchIce(
-    owner: Racer,
-    x: number,
-    y: number,
-    z: number,
-    heading: number,
-    speed: number,
-    shot: number,
-    dir: FireDir = 1,
-  ) {
-    const mesh = makeIceShot();
-    this.scene.add(mesh);
-    const pr = this.track.project(x, z, owner.trackIndex);
-    this.projectiles.push({
-      kind: 'ice', owner, target: null,
-      x, y, z, heading, speed, life: dir > 0 ? 1.5 : 1.9,
-      index: pr.index, mesh, d: pr.d, lat: pr.lat, dodged: null, label: null, retargetT: 0, shot, dir, sc: pr.sc, s: pr.s,
-    });
-    if (owner.isPlayer || this.near(owner, 60)) audio.ice();
-  }
-
-  private dropHazard(owner: Racer, kind: 'bomb' | 'oil', x: number, z: number, shot: number) {
-    const mesh = kind === 'bomb' ? makeBomb() : makeOil();
-    const pr = this.track.project(x, z, owner.trackIndex);
-    const y = Math.max(0, this.track.groundAt(pr.d));
-    mesh.position.set(x, y, z);
-    this.scene.add(mesh);
-    this.hazards.push({ kind, owner, x, y, z, d: pr.d, lat: pr.lat, armT: 0.6, mesh, t: 0, shot });
-    // keep the track from filling up
-    if (this.hazards.length > 14) this.removeHazard(this.hazards[0]);
+  /** the nearest homing rocket locked on this car, and whether it comes from the front */
+  private lockOn(r: Racer): { dist: number; front: boolean } {
+    let best = Infinity;
+    let front = false;
+    const shots = this.combat.shots;
+    for (let i = 0; i < shots.length; i++) {
+      const s = shots[i];
+      if (s.kind === 'bolt' || s.target !== r.cid) continue;
+      const d = Math.hypot(s.x - r.x, s.z - r.z);
+      if (d < best) {
+        best = d;
+        front = (s.x - r.x) * Math.sin(r.heading) + (s.z - r.z) * Math.cos(r.heading) > 0;
+      }
+    }
+    return { dist: best, front };
   }
 
   // ======================================================================== LAN multiplayer
 
   private byNetId(id: number): Racer | undefined {
-    return this.racers.find((r) => r.netId === id);
+    return this.byCidMap.get(id);
   }
 
   /** another player's car: position and visual state come from the interpolated snapshots */
@@ -2155,15 +2414,14 @@ export class Game {
     r.steer = s.steer;
     const f = s.flags;
     const f2 = s.flags2;
+    const wasAir = r.airborne;
     r.lastThrottle = f & F_THROTTLE ? 1 : 0;
     r.lastBrake = f & F_BRAKE ? 1 : 0;
     r.boostT = f & F_BOOST ? 1 : 0;
-    r.shieldT = f & F_SHIELD ? 2 : 0;
-    r.frozenT = f & F_FROZEN ? 1 : 0;
     r.airborne = (f & F_AIR) !== 0;
     r.fallingT = f & F_FALLING ? 0.8 : 0;
-    r.flyT = f2 & F2_FLY ? 1 : 0;
     r.spinT = f2 & F2_SPIN ? 0.5 : 0;
+    if (wasAir && !r.airborne) r.rig.impact(3);
     r.invulnT = f2 & F2_INVULN ? 1 : 0;
     r.driftAmt = s.drift;
     r.spinVis = s.spin;
@@ -2194,11 +2452,10 @@ export class Game {
       (p.lastBrake > 0 ? F_BRAKE : 0) |
       (p.driftT > 0 ? F_DRIFT : 0) |
       (p.boostT > 0 ? F_BOOST : 0) |
-      (p.shieldT > 0 ? F_SHIELD : 0) |
-      (p.frozenT > 0 ? F_FROZEN : 0) |
+      (this.bubbleUp(p) ? F_SHIELD : 0) |
       (p.airborne ? F_AIR : 0) |
       (p.fallingT > 0 ? F_FALLING : 0);
-    s.flags2 = (p.flyT > 0 ? F2_FLY : 0) | (p.spinT > 0 ? F2_SPIN : 0) | (p.invulnT > 0 ? F2_INVULN : 0) | (p.teleported ? F2_TELEPORT : 0);
+    s.flags2 = (p.spinT > 0 ? F2_SPIN : 0) | (p.invulnT > 0 ? F2_INVULN : 0) | (p.teleported ? F2_TELEPORT : 0);
     s.drift = p.driftAmt;
     s.spin = p.spinVis;
     if (this.net!.pushLocal(s)) p.teleported = false;
@@ -2207,20 +2464,6 @@ export class Game {
   private handleNetEvents(events: RaceEvent[]) {
     for (const ev of events) {
       switch (ev.k) {
-        case 'item': {
-          const owner = this.byNetId(ev.from);
-          if (owner?.remote) this.spawnRemoteItem(owner, ev.e);
-          break;
-        }
-        case 'hit': {
-          // the item that hit is gone on every screen
-          const h = this.hazards.find((x) => x.shot === ev.shot && x.owner.netId === ev.owner);
-          if (h) this.removeHazard(h);
-          const pi = this.projectiles.findIndex((x) => x.shot === ev.shot && x.owner.netId === ev.owner);
-          if (pi >= 0) this.removeProjectile(pi);
-          if (ev.owner === this.net!.localId) this.flash(this.battle ? t('msg.plusPoint') : t('msg.hit'));
-          break;
-        }
         case 'left': {
           const r = this.byNetId(ev.id);
           if (r?.remote) this.removeRacer(r);
@@ -2252,40 +2495,15 @@ export class Game {
     }
   }
 
-  /** replays an item another player used */
-  private spawnRemoteItem(owner: Racer, e: ItemEvent) {
-    switch (e.kind) {
-      case 'missile':
-        this.launchMissile(owner, e.x, e.y, e.z, e.heading, e.speed, e.target >= 0 ? this.byNetId(e.target) ?? null : null, e.shot, e.dir);
-        break;
-      case 'ice':
-        this.launchIce(owner, e.x, e.y, e.z, e.heading, e.speed, e.shot, e.dir);
-        break;
-      case 'bomb':
-      case 'oil':
-        this.dropHazard(owner, e.kind, e.x, e.z, e.shot);
-        if (this.near(owner, 50)) audio.drop();
-        break;
-      case 'fly':
-        if (this.near(owner, 60)) audio.takeoff();
-        break;
-      default:
-        // nitro / shield are visible through the car's state flags
-        break;
-    }
-  }
-
   /** a player left the match: their car disappears */
   private removeRacer(r: Racer) {
     const i = this.racers.indexOf(r);
     if (i < 0 || r === this.player) return;
     this.racers.splice(i, 1);
-    for (const p of this.projectiles) {
-      if (p.target === r) p.target = null;
-      if (p.dodged === r) p.dodged = null;
-    }
+    this.byCidMap.delete(r.cid);
     for (let k = 0; k < 2; k++) this.skids.lift(String(r.id * 4 + k));
-    r.tag?.material.map?.dispose();
+    r.tag?.dispose();
+    r.rig.dispose();
     (r.warn.material as THREE.SpriteMaterial).map?.dispose();
     if (!r.seated) r.driver.dispose();
     this.scene.remove(r.model.root);
@@ -2315,7 +2533,7 @@ export class Game {
           if (r.isPlayer) {
             this.phase = 'finished';
             audio.finish();
-            this.flash(r.place === 1 ? t('msg.win') : t('msg.finish', { place: r.place }));
+            this.flash(this.finishMessage(r.place));
           }
         }
       }
@@ -2336,274 +2554,24 @@ export class Game {
     return (r.x - p.x) ** 2 + (r.z - p.z) ** 2 < dist * dist;
   }
 
-  /** returns true if the hit landed */
-  private applyHit(target: Racer, kind: ItemType, owner: Racer): boolean {
-    // online, another player's car only SHOWS the hit here — their own game applies it for real
-    const shown = !!this.net && target.remote;
-    if (target.shieldT > 0 || target.invulnT > 0) {
-      this.particles.burst(target.x, target.y + 1.2, target.z, 30, 10, ['#7dd3fc', '#ffffff'], 0.6, 0.5);
-      if (target.isPlayer) this.flash(t('msg.shieldBlock'));
-      if (target.isPlayer || owner.isPlayer) audio.shield();
-      return false;
-    }
-    switch (kind) {
-      case 'missile':
-      case 'bomb':
-        if (!shown) {
-          target.airborne = true;
-          target.vy = kind === 'bomb' ? 11 : 9;
-          target.spinT = 1.2;
-          target.speed *= 0.25;
-          target.vx *= 0.3;
-          target.vz *= 0.3;
-        }
-        this.explosion(target.x, target.y + 1, target.z);
-        break;
-      case 'oil':
-        if (!shown) {
-          target.spinT = 1.4;
-          target.speed *= 0.6;
-        }
-        this.smoke.burst(target.x, 0.4, target.z, 14, 4, ['#111827', '#1f2937'], 1.4, 0.7);
-        if (target.isPlayer || this.near(target, 50)) audio.splat();
-        break;
-      case 'ice':
-        if (!shown) {
-          target.frozenT = 1.5;
-          target.spinT = 0;
-        }
-        this.particles.burst(target.x, target.y + 1.2, target.z, 30, 9, ['#cffafe', '#67e8f9', '#ffffff'], 0.7, 0.7, 4);
-        if (target.isPlayer || this.near(target, 60)) audio.ice();
-        break;
-      default:
-        break;
-    }
-    this.stats.hits++;
-    if (shown) return true;
-    // online the host counts hits and points (the shooter hears about it from the host)
-    if (owner !== target && !this.net) {
-      owner.hits++;
-      owner.points++;
-      if (owner.isPlayer) this.flash(this.battle ? t('msg.plusPoint') : t('msg.hit'));
-    }
-    if (target.isPlayer) {
-      const msg: Partial<Record<ItemType, string>> = {
-        missile: t('msg.hitMissile'),
-        bomb: t('msg.hitBomb'),
-        oil: t('msg.hitOil'),
-        ice: t('msg.hitIce'),
-      };
-      this.flash(msg[kind] ?? t('msg.hit'));
-      this.shake = Math.max(this.shake, kind === 'ice' ? 0.3 : 0.9);
-      // driving into a bomb or an oil slick is the player's own mistake
-      if (kind === 'oil' || kind === 'bomb') this.addMistake();
-    }
-    return true;
-  }
-
   private explosion(x: number, y: number, z: number) {
     this.particles.burst(x, y, z, 60, 18, ['#fff3b0', '#ffb703', '#fb8500', '#ef233c'], 1.4, 0.7, 4, 4);
     this.smoke.burst(x, y, z, 24, 6, ['#4b5563', '#374151', '#6b7280'], 3, 1.4, -2);
-    const mesh = new THREE.Mesh(
-      new THREE.SphereGeometry(1, 20, 14),
-      new THREE.MeshBasicMaterial({ color: '#ffb703', transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }),
-    );
+    // the fireball comes from a pool (one shared sphere, a material per ball for its fade)
+    let mesh = this.flashPool.pop();
+    if (!mesh) {
+      mesh = new THREE.Mesh(this.flashGeo, new THREE.MeshBasicMaterial({ color: '#ffb703', transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }));
+      this.scene.add(mesh);
+    }
+    mesh.visible = true;
     mesh.position.set(x, y, z);
-    this.scene.add(mesh);
+    mesh.scale.setScalar(1);
     this.flashes.push({ mesh, life: 0.45, max: 0.45, size: 6 });
     const d = Math.hypot(x - this.player.x, z - this.player.z);
     if (d < 60) {
       this.shake = Math.max(this.shake, 1 - d / 60);
       audio.explosion();
     }
-  }
-
-  private updateProjectiles(dt: number) {
-    const tr = this.track;
-    for (let i = this.projectiles.length - 1; i >= 0; i--) {
-      const p = this.projectiles[i];
-      p.life -= dt;
-      // only the missile steers; ice keeps the heading it was fired with
-      if (p.kind === 'missile') this.steerMissile(p, dt);
-      p.x += Math.sin(p.heading) * p.speed * dt;
-      p.z += Math.cos(p.heading) * p.speed * dt;
-      const pr = tr.project(p.x, p.z, p.index);
-      p.index = pr.index;
-      p.sc = pr.sc;
-      p.s = pr.s;
-      if (p.kind === 'missile') {
-        p.d = pr.d;
-        p.lat = pr.lat;
-        // the missile stays between the walls: it follows the road and never cuts across the map
-        const lim = tr.halfWidth + CURB_W - 0.8 + tr.extraAt(pr.index, pr.lat);
-        if (tr.oval) {
-          if (tr.ovalValue(p.x, p.z) > 1) p.life = 0;
-        } else if (pr.sc < 0 && Math.abs(pr.lat) > lim) {
-          const s = tr.samples[pr.index];
-          const side = Math.sign(pr.lat);
-          const over = Math.abs(pr.lat) - lim;
-          p.x -= s.nx * side * over;
-          p.z -= s.nz * side * over;
-          p.lat = side * lim;
-          const along = Math.atan2(s.tx, s.tz) + (p.dir > 0 ? 0 : Math.PI);
-          p.heading += wrapAngle(along - p.heading) * 0.5;
-        }
-        p.label?.draw(`⏱ ${Math.max(0, p.life).toFixed(1)}`, p.life < 2 ? '#dc2626' : '#111827');
-      }
-      const groundY = Math.max(0, pr.sc >= 0 ? 0 : tr.groundAt(pr.d, pr.lat));
-      p.y += (groundY + 1.3 - p.y) * damp(6, dt);
-      p.mesh.position.set(p.x, p.y, p.z);
-      p.mesh.rotation.set(0, p.heading, 0);
-      if (p.kind === 'ice') p.mesh.children[0].rotation.set(this.time * 6, this.time * 8, 0);
-
-      // trails
-      if (p.kind === 'missile') {
-        this.smoke.emit(p.x - Math.sin(p.heading) * 1.4, p.y, p.z - Math.cos(p.heading) * 1.4, 0, 0.5, 0, '#d1d5db', 1.2, 0.7, 0, 1.5);
-        this.particles.emit(p.x - Math.sin(p.heading) * 1.4, p.y, p.z - Math.cos(p.heading) * 1.4, 0, 0, 0, '#ffb703', 0.9, 0.15);
-      } else {
-        this.particles.emit(p.x, p.y, p.z, (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2, '#a5f3fc', 0.6, 0.35);
-      }
-
-      let dead = p.life <= 0;
-      if (p.kind === 'ice') {
-        const nose = pr.sc >= 0 && tr.noseSide(tr.shortcuts[pr.sc], pr.s) === Math.sign(pr.lat) ? SC_NOSE : 0;
-        const edge = pr.sc >= 0 ? SC_HALF + SC_CURB + nose : tr.halfWidth + CURB_W + tr.extraAt(pr.index, pr.lat);
-        if (tr.oval ? tr.ovalValue(p.x, p.z) > 1 : Math.abs(pr.lat) > edge) dead = true;
-      }
-      if (!dead) {
-        for (const r of this.racers) {
-          if (r === p.owner && p.life > (p.kind === 'missile' ? MISSILE_FUSE - 0.4 : 1.3)) continue;
-          if (r.fallingT > 0 || r === p.dodged) continue;
-          if ((r.x - p.x) ** 2 + (r.z - p.z) ** 2 < 2.6 * 2.6 && Math.abs(r.y + 1 - p.y) < 2.5) {
-            const landed = this.applyHit(r, p.kind, p.owner);
-            // online the victim reports the hit; the host checks the shot and scores it
-            if (landed && this.net && r === this.player && p.owner.remote && p.shot >= 0) this.net.sendHit(p.owner.netId, p.shot, p.kind);
-            dead = true;
-            break;
-          }
-        }
-      }
-      if (dead) {
-        if (p.kind === 'ice') this.particles.burst(p.x, p.y, p.z, 14, 6, ['#cffafe', '#67e8f9'], 0.5, 0.4, 6);
-        else if (p.life <= 0) {
-          // fuse ran out before reaching the target: self-destruct
-          this.explosion(p.x, p.y, p.z);
-          if (p.owner.isPlayer) this.flash(t('msg.missileGone'));
-        }
-        this.removeProjectile(i);
-      }
-    }
-  }
-
-  private removeProjectile(i: number) {
-    const p = this.projectiles[i];
-    p.label?.sprite.material.map?.dispose();
-    this.scene.remove(p.mesh);
-    p.mesh.traverse((o) => {
-      const m = o as THREE.Mesh;
-      m.geometry?.dispose();
-      (m.material as THREE.Material | undefined)?.dispose();
-    });
-    this.projectiles.splice(i, 1);
-  }
-
-  /**
-   * Steering of a homing missile: it follows the road (in its own direction: with the race, or
-   * against it when fired backwards) towards a target in FRONT of it and switches to a direct lock
-   * only on the final approach. It never turns back: a target that slips past the missile is
-   * dropped, and the heading is clamped to the road direction.
-   */
-  private steerMissile(p: Projectile, dt: number) {
-    const tr = this.track;
-    const hw = tr.halfWidth;
-    const dir = p.dir;
-    p.speed = Math.min(dir > 0 ? 85 : 70, p.speed + 30 * dt);
-    if (p.target && (p.target.fallingT > 0 || p.target.flyT > 0)) p.target = null;
-    /** road distance from the missile to a car, measured in the missile's flying direction */
-    const along = (o: Racer) => (dir > 0 ? tr.ahead(p.d, o.lastD) : tr.ahead(o.lastD, p.d));
-    // the target slipped behind the missile (it braked hard, was overtaken or drove past): let it go
-    if (p.target) {
-      if (tr.oval) {
-        const dx = p.target.x - p.x;
-        const dz = p.target.z - p.z;
-        const dl = Math.hypot(dx, dz) || 1;
-        if ((dx * Math.sin(p.heading) + dz * Math.cos(p.heading)) / dl < -0.2) p.target = null;
-      } else if (along(p.target) > tr.length / 2) p.target = null;
-    }
-    // an unlocked missile keeps scanning the road ahead of itself
-    if (!p.target) {
-      p.retargetT -= dt;
-      if (p.retargetT <= 0) {
-        p.retargetT = 0.25;
-        p.target = this.findMissileTarget(p.owner, {
-          from: { x: p.x, z: p.z, heading: dir > 0 ? p.heading : wrapAngle(p.heading + Math.PI), d: p.d },
-          minLead: 2,
-          range: 160,
-          exclude: p.dodged,
-          dir,
-        });
-      }
-    }
-    const t = p.target;
-    let ax: number;
-    let az: number;
-    let turn = 4.5;
-    if (t) {
-      const dist = Math.hypot(t.x - p.x, t.z - p.z);
-      const ahead = along(t);
-      // in the open arena there is no road to follow: home in directly
-      if (tr.oval || (dist < 28 && ahead < 45)) {
-        // final approach: direct homing with a limited turn rate
-        ax = t.x + t.vx * 0.08;
-        az = t.z + t.vz * 0.08;
-        turn = tr.oval ? 2.6 : 3.0;
-        // a good drift shakes off the lock
-        if (dist < 16 && t.driftAmt >= GOOD_DRIFT) {
-          p.dodged = t;
-          p.target = null;
-          this.smoke.burst(t.x, 0.5, t.z, 14, 6, ['#e5e7eb', '#cbd5e1'], 1.6, 0.7);
-          if (t.isPlayer) {
-            this.flash(t_('msg.dodged'));
-            audio.dodge();
-          } else if (p.owner.isPlayer) this.flash(t_('msg.dodgedOther', { name: t.name }));
-        }
-      } else if (p.sc >= 0) {
-        const pt = this.alongShortcut(p, 14 + p.speed * 0.25);
-        ax = pt.x;
-        az = pt.z;
-      } else {
-        // aim at a point further down the road, sliding sideways towards the target's lane
-        const look = 14 + p.speed * 0.25;
-        const k = clamp(1 - ahead / 140, 0.1, 1);
-        const lat = clamp(p.lat + ((t.sc >= 0 ? 0 : t.lat) - p.lat) * k, -hw + 1, hw - 1);
-        const pt = tr.pointAt(p.d + look * dir, lat);
-        ax = pt.x;
-        az = pt.z;
-      }
-    } else if (tr.oval) {
-      ax = p.x + Math.sin(p.heading) * 20;
-      az = p.z + Math.cos(p.heading) * 20;
-    } else if (p.sc >= 0) {
-      const pt = this.alongShortcut(p, 20);
-      ax = pt.x;
-      az = pt.z;
-    } else {
-      const pt = tr.pointAt(p.d + 20 * dir, clamp(p.lat, -hw + 1.5, hw - 1.5));
-      ax = pt.x;
-      az = pt.z;
-    }
-    let desired = Math.atan2(ax - p.x, az - p.z);
-    if (!tr.oval) {
-      // one way only: never point more than MISSILE_MAX_ANGLE away from the road in its direction
-      const road = tr.roadHeading(p) + (dir > 0 ? 0 : Math.PI);
-      desired = road + clamp(wrapAngle(desired - road), -MISSILE_MAX_ANGLE, MISSILE_MAX_ANGLE);
-    }
-    p.heading += clamp(wrapAngle(desired - p.heading), -turn * dt, turn * dt);
-  }
-
-  /** a point `look` metres further along the shortcut a missile is on (in its flying direction) */
-  private alongShortcut(p: Projectile, look: number) {
-    return this.shortcutPoint(this.track.shortcuts[p.sc], p.s + look * p.dir);
   }
 
   /** a point on a shortcut's centre line; past either end it continues on the main road */
@@ -2681,53 +2649,6 @@ export class Game {
     return -1;
   }
 
-  private removeHazard(h: Hazard) {
-    this.scene.remove(h.mesh);
-    h.mesh.traverse((o) => {
-      const m = o as THREE.Mesh;
-      m.geometry?.dispose();
-      (m.material as THREE.Material | undefined)?.dispose();
-    });
-    this.hazards.splice(this.hazards.indexOf(h), 1);
-  }
-
-  private updateHazards(dt: number) {
-    for (let i = this.hazards.length - 1; i >= 0; i--) {
-      const h = this.hazards[i];
-      h.armT -= dt;
-      h.t += dt;
-      if (h.kind === 'bomb') {
-        const light = h.mesh.getObjectByName('light') as THREE.Mesh | undefined;
-        if (light) light.visible = Math.sin(h.t * 12) > 0;
-      }
-      if (h.armT > 0) continue;
-      const radius = h.kind === 'bomb' ? 2.5 : 2.9;
-      for (const r of this.racers) {
-        if (r.fallingT > 0 || r.y > 2) continue;
-        if ((r.x - h.x) ** 2 + (r.z - h.z) ** 2 < radius * radius) {
-          const landed = this.applyHit(r, h.kind, h.owner);
-          if (landed && this.net && r === this.player && h.owner.remote && h.shot >= 0) this.net.sendHit(h.owner.netId, h.shot, h.kind as HitKind);
-          if (h.kind === 'bomb' && r.shieldT > 0) this.explosion(h.x, 1, h.z);
-          // one-time use: bomb and oil disappear after a single hit
-          this.removeHazard(h);
-          break;
-        }
-      }
-    }
-  }
-
-  private updateBoxes(dt: number) {
-    for (const b of this.boxes) {
-      if (!b.active) {
-        b.respawn -= dt;
-        if (b.respawn <= 0) {
-          b.active = true;
-          b.scale = 0.01;
-        }
-      }
-    }
-  }
-
   // ======================================================================== AI
 
   private aiControl(r: Racer, dt: number): Controls {
@@ -2775,19 +2696,19 @@ export class Game {
       if (best) lane = best.lat;
     }
 
-    // grab item boxes when empty-handed
-    if (!r.item) {
+    // a free slot: drive through the nearest pickup of the next row
+    if (this.wantsPickup(r)) {
       for (const row of tr.itemRows) {
         const a = tr.ahead(d, row);
         if (a > 6 && a < 70) {
           let bestLat = lane;
           let bestDiff = Infinity;
-          for (const b of this.boxes) {
-            if (b.d !== row || !b.active) continue;
-            const diff = Math.abs(b.lat - r.lat);
+          for (const k of this.combat.pickups) {
+            if (!k.active || Math.abs(k.d - row) > 1) continue;
+            const diff = Math.abs(k.lat - r.lat);
             if (diff < bestDiff) {
               bestDiff = diff;
-              bestLat = b.lat;
+              bestLat = k.lat;
             }
           }
           lane = bestLat;
@@ -2833,10 +2754,19 @@ export class Game {
       const a = tr.ahead(d, b.d);
       if (a > 0 && a < 60) avoid(b.lat, b.width / 2);
     }
-    for (const h of this.hazards) {
-      if (h.owner === r && h.armT > 0) continue;
-      const a = tr.ahead(d, h.d);
-      if (a > 0 && a < 40) avoid(h.lat, 2.6);
+    // mines and shock fields on the road (a bot sees them like a driver does)
+    const w = this.world;
+    if (w) {
+      for (const m of w.mines) {
+        if (m.d < 0 || w.time < m.landAt) continue;
+        const a = tr.ahead(d, m.d);
+        if (a > 0 && a < 40) avoid(m.lat, m.radius * 0.8);
+      }
+      for (const f of w.fields) {
+        if (f.d < 0 || f.owner === r.cid) continue;
+        const a = tr.ahead(d, f.d);
+        if (a > 0 && a < 55) avoid(f.lat, f.radius * 0.8);
+      }
     }
     lane = clamp(lane, -hw + 2.5, hw - 2.5);
     ai.lane += (lane - ai.lane) * damp(1.6, dt);
@@ -2888,25 +2818,17 @@ export class Game {
 
     if (ai.stuckT > 1.5) ({ throttle, brake, steer } = this.unstick(r, steer));
 
-    // a missile is coming: some bots try to shake it off with a drift
+    // a homing shunt is coming: some bots try to shake it off with a drift
     let drift = false;
-    for (const pj of this.projectiles) {
-      if (pj.kind !== 'missile' || pj.target !== r) continue;
-      if ((pj.x - r.x) ** 2 + (pj.z - r.z) ** 2 > 42 * 42) continue;
-      if (ai.dodgeFor !== pj) {
-        ai.dodgeFor = pj;
-        ai.willDodge = this.rng.chance(df.dodge);
-      }
-      if (ai.willDodge && absS > 13) {
-        drift = true;
-        throttle = 1;
-        brake = 0;
-        steer = Math.abs(steer) > 0.25 ? Math.sign(steer) : 1;
-      }
+    if (this.dodging(r, absS)) {
+      drift = true;
+      throttle = 1;
+      brake = 0;
+      steer = Math.abs(steer) > 0.25 ? Math.sign(steer) : 1;
     }
 
     if (!this.battle && !r.isPlayer) r.rubber += (this.rubberTarget(r) - r.rubber) * damp(0.5, dt);
-    this.aiItems(r, dt, Math.max(maxCurv, scCurv));
+    this.aiAbilities(r, dt, Math.max(maxCurv, scCurv));
     return { throttle, brake, steer, drift };
   }
 
@@ -2924,16 +2846,56 @@ export class Game {
     return gap > 120 ? df.rubberAhead : gap < -120 ? df.rubberBehind : 1;
   }
 
-  private aiItems(r: Racer, dt: number, curv: number) {
+  /** a bot with a free slot goes for the pickups */
+  private wantsPickup(r: Racer) {
+    if (!this.abilities) return false;
+    const p = this.world?.players.get(r.cid);
+    return !!p && p.slots.some((x) => x === null);
+  }
+
+  /** a bot holding something to attack with (hunts rivals in the arena) */
+  private armed(r: Racer) {
+    const p = this.world?.players.get(r.cid);
+    return !!p && p.slots.some((x) => !!x && (x.ability === 'shunt' || x.ability === 'bolt' || x.ability === 'barge'));
+  }
+
+  /** a homing shunt locked on this bot is close: whether the bot drifts to shake it off */
+  private dodging(r: Racer, absS: number) {
+    const w = this.world;
+    if (!w) return false;
     const ai = r.ai;
-    if (!r.item || r.rouletteT > 0) return;
-    ai.itemT -= dt;
-    ai.holdT += dt;
-    if (ai.itemT <= 0) {
-      ai.itemT = this.rng.range(this.diff.itemDelay[0], this.diff.itemDelay[1]);
-      const dir = this.aiWantsItem(r, curv);
-      if (dir) this.useItem(r, dir);
+    for (const s of w.shots) {
+      if (s.dead || s.kind !== 'shunt' || s.target !== r.cid) continue;
+      if ((s.x - r.x) ** 2 + (s.z - r.z) ** 2 > 42 * 42) continue;
+      if (ai.dodgeFor !== s.id) {
+        ai.dodgeFor = s.id;
+        ai.willDodge = this.rng.chance(this.diff.dodge);
+      }
+      if (ai.willDodge && absS > 13) return true;
     }
+    return false;
+  }
+
+  /** bots use their slots by the same rules as players: they ask the combat world, which can refuse */
+  private aiAbilities(r: Racer, dt: number, curv: number) {
+    const w = this.world;
+    // the player's car is driven by the AI after the finish, but never fights for the player
+    if (!w || !this.abilities || (r.isPlayer && !this.autopilot)) return;
+    const p = w.players.get(r.cid);
+    if (!p) return;
+    const ai = r.ai;
+    if (p.slots.some((x) => x !== null)) ai.holdT += dt;
+    else ai.holdT = 0;
+    ai.itemT -= dt;
+    if (ai.itemT > 0) return;
+    ai.itemT = this.rng.range(this.diff.itemDelay[0], this.diff.itemDelay[1]);
+    const tr = this.track;
+    let bend = curv;
+    if (!tr.oval) for (let k = 0; k < 150 && bend < 0.012; k += 6) bend = Math.max(bend, Math.abs(tr.sampleAt(r.lastD + k).curv));
+    // nitro is kept for later before a shortcut's narrow entrance and before the big jump
+    const busy = ai.scTake >= 0 || (!!tr.gap && tr.ahead(r.lastD, tr.gap.rampStart) < 120);
+    const c = aiChoose(w, p, { bend, busy, aggression: this.diff.aggression, held: ai.holdT });
+    if (c && w.use(r.cid, c.slot, c.dir)) ai.holdT = 0;
   }
 
   /** Battle-arena bots: hunt rivals, collect boxes, wander, keep off the wall */
@@ -2948,10 +2910,10 @@ export class Game {
     let tx: number | null = null;
     let tz = 0;
 
-    if (!r.item && r.rouletteT <= 0) {
-      // nearest active lucky block, preferring ones in front
+    if (this.wantsPickup(r)) {
+      // nearest pickup, preferring ones in front
       let best = Infinity;
-      for (const b of this.boxes) {
+      for (const b of this.combat.pickups) {
         if (!b.active) continue;
         const dx = b.x - r.x;
         const dz = b.z - r.z;
@@ -2963,7 +2925,7 @@ export class Game {
           tz = b.z;
         }
       }
-    } else if (r.item === 'missile' || r.item === 'ice') {
+    } else if (this.armed(r)) {
       // hunt the closest rival, but never ram one: two hunters used to push nose to nose until
       // they were both put back
       let best = Infinity;
@@ -3019,21 +2981,13 @@ export class Game {
     let brake = r.speed > targetSpeed + 5 ? 1 : 0;
     if (ai.stuckT > 1.5) ({ throttle, brake, steer } = this.unstick(r, steer));
     let drift = false;
-    for (const pj of this.projectiles) {
-      if (pj.kind !== 'missile' || pj.target !== r) continue;
-      if ((pj.x - r.x) ** 2 + (pj.z - r.z) ** 2 > 42 * 42) continue;
-      if (ai.dodgeFor !== pj) {
-        ai.dodgeFor = pj;
-        ai.willDodge = this.rng.chance(this.diff.dodge);
-      }
-      if (ai.willDodge && absS > 13) {
-        drift = true;
-        throttle = 1;
-        brake = 0;
-        steer = Math.abs(steer) > 0.25 ? Math.sign(steer) : 1;
-      }
+    if (this.dodging(r, absS)) {
+      drift = true;
+      throttle = 1;
+      brake = 0;
+      steer = Math.abs(steer) > 0.25 ? Math.sign(steer) : 1;
     }
-    this.aiItems(r, dt, 0);
+    this.aiAbilities(r, dt, 0);
     return { throttle, brake, steer, drift };
   }
 
@@ -3067,75 +3021,6 @@ export class Game {
     return { throttle: 0, brake: 1, steer: -steer };
   }
 
-  /** 0 = keep the item for now; otherwise the direction to use it in (1 forward, -1 backwards) */
-  private aiWantsItem(r: Racer, curv: number): FireDir | 0 {
-    const fx = Math.sin(r.heading);
-    const fz = Math.cos(r.heading);
-    const yes = (ok: boolean): FireDir | 0 => (ok ? 1 : 0);
-    switch (r.item) {
-      case 'missile': {
-        const t = this.findMissileTarget(r);
-        if (t && Math.hypot(t.x - r.x, t.z - r.z) < 220) return 1;
-        // nobody worth it in front (the leader, usually): punish the closest chaser instead
-        const back = this.findMissileTarget(r, { dir: -1, range: 120 });
-        if (back) return -1;
-        return yes(r.ai.holdT > 6);
-      }
-      case 'ice': {
-        for (const o of this.racers) {
-          if (o === r) continue;
-          const dx = o.x - r.x;
-          const dz = o.z - r.z;
-          const dist = Math.hypot(dx, dz);
-          if (dist > 75 || dist < 3) continue;
-          const dot = (dx * fx + dz * fz) / dist;
-          // the shot flies straight, so only a rival right in line is worth it
-          if (dot > 0.985) return 1;
-          if (dot < -0.985 && dist < 45) return -1;
-        }
-        return yes(r.ai.holdT > 9);
-      }
-      case 'bomb':
-      case 'oil':
-        for (const o of this.racers) {
-          if (o === r) continue;
-          const dx = o.x - r.x;
-          const dz = o.z - r.z;
-          const dist = Math.hypot(dx, dz);
-          if (dist < 35 && dx * fx + dz * fz < 0) return 1;
-        }
-        return yes(r.ai.holdT > 7);
-      case 'boost': {
-        // three seconds of boost: only with a long straight ahead, and not into a shortcut's narrow entrance
-        if (r.ai.scTake >= 0) return 0;
-        const tr = this.track;
-        let c = curv;
-        if (!tr.oval) for (let k = 0; k < 150 && c < 0.012; k += 6) c = Math.max(c, Math.abs(tr.sampleAt(r.lastD + k).curv));
-        return yes(c < 0.012 || r.ai.holdT > 9);
-      }
-      case 'fly': {
-        const tr = this.track;
-        if (tr.gap && tr.ahead(r.lastD, tr.gap.rampStart) < 60) return 1;
-        for (const b of tr.barriers) {
-          if (b.brokenT > 0) continue;
-          const a = tr.ahead(r.lastD, b.d);
-          if (a > 5 && a < 35 && Math.abs(b.lat - r.lat) < b.width / 2 + 2) return 1;
-        }
-        for (const p of this.projectiles) {
-          if (p.target === r && (p.x - r.x) ** 2 + (p.z - r.z) ** 2 < 50 * 50) return 1;
-        }
-        return yes(r.ai.holdT > 6);
-      }
-      case 'shield':
-        for (const p of this.projectiles) {
-          if (p.owner !== r && (p.target === r || p.kind === 'ice') && (p.x - r.x) ** 2 + (p.z - r.z) ** 2 < 45 * 45) return 1;
-        }
-        return yes(r.ai.holdT > 8);
-      default:
-        return 0;
-    }
-  }
-
   // ======================================================================== race state
 
   private rank() {
@@ -3143,8 +3028,10 @@ export class Game {
       this.netRank(this.net);
       return;
     }
+    // combat race and score attack: the total score decides (ties: race distance, hits)
+    const byScore = MODE_RULES[this.mode].rankBy === 'score';
     const sorted = [...this.racers].sort((a, b) => {
-      if (this.battle) return b.points - a.points || b.hits - a.hits || a.id - b.id;
+      if (byScore) return b.points - a.points || (this.battle ? 0 : b.progress - a.progress) || b.hits - a.hits || a.id - b.id;
       if (a.finished && b.finished) return a.finishTime - b.finishTime;
       if (a.finished) return -1;
       if (b.finished) return 1;
@@ -3163,7 +3050,7 @@ export class Game {
         if (r.isPlayer) {
           this.phase = 'finished';
           audio.finish();
-          this.flash(r.place === 1 ? t('msg.win') : t('msg.finish', { place: r.place }));
+          this.flash(this.finishMessage(r.place));
           this.endTimer = 6;
         }
       } else if (r.isPlayer && lap > r.lapShown) {
@@ -3199,13 +3086,15 @@ export class Game {
     this.rank();
     const placeReward = [500, 350, 250, 160, 110, 70, 50, 40, 35, 30, 26, 22, 18, 15, 12, 11, 10, 9, 8, 7];
     const lapMul = 0.5 + this.laps * 0.25;
+    // the same pay as on a LAN / online host (combat/score modes pay more for points), times the difficulty
     const rows: ResultRow[] = [...this.racers]
       .sort((a, b) => a.place - b.place)
       .map((r) => {
-        const base = placeReward[r.place - 1] ?? 50;
-        const coins = Math.round(
-          (this.battle ? r.points * 40 + base * 0.6 * (this.duration / 120) : base * lapMul + r.hits * 15) * this.diff.coinMul,
-        );
+        const base = placeReward[r.place - 1] ?? 7;
+        const sc: Scores = this.world?.players.get(r.cid)?.score ?? { racing: 0, combat: 0, skill: 0, total: r.points };
+        const pay = this.battle
+          ? sc.total / 12 + base * 0.6 * (this.duration / 120)
+          : (r.finished ? base * lapMul : base * 0.4) + sc.total / (this.mode === 'combat' ? 15 : 25);
         return {
           name: r.name,
           isPlayer: r.isPlayer,
@@ -3213,9 +3102,10 @@ export class Game {
           carName: r.def.name,
           place: r.place,
           time: r.finished ? r.finishTime : null,
-          points: r.points,
+          points: sc.total,
           hits: r.hits,
-          coins,
+          coins: Math.round(pay * this.diff.coinMul),
+          score: { ...sc },
         };
       });
     const me = rows.find((r) => r.isPlayer)!;
@@ -3228,7 +3118,15 @@ export class Game {
       playerPlace: me.place,
       mistakes: this.mistakes,
       storyLevel: this.cfg.storyLevel,
+      distance: Math.round(this.player.dist),
+      finished: this.player.finished || this.battle,
     });
+  }
+
+  /** the finish message: a win / the place, or the place by score in a combat race */
+  private finishMessage(place: number) {
+    if (MODE_RULES[this.mode].rankBy === 'score') return t('msg.finishScore', { place });
+    return place === 1 ? t('msg.win') : t('msg.finish', { place });
   }
 
   private flash(msg: string) {
@@ -3240,33 +3138,47 @@ export class Game {
   private pushHud() {
     const p = this.player;
     const L = this.track.length;
+    const cs = this.combat;
     const standings: StandingRow[] = [...this.racers]
       .sort((a, b) => a.place - b.place)
-      .map((r) => ({
-        id: r.id,
-        name: r.name,
-        isPlayer: r.isPlayer,
-        color: r.def.color,
-        place: r.place,
-        lap: clamp(Math.floor(r.progress / L) + 1, 1, Math.max(1, this.laps)),
-        points: r.points,
-        finished: r.finished,
-        offline: r.offline,
-      }));
-    let incoming: HudState['incoming'] = null;
-    let ownMissile: number | null = null;
-    for (const pj of this.projectiles) {
-      if (pj.kind !== 'missile') continue;
-      if (pj.owner === p) ownMissile = Math.max(ownMissile ?? 0, pj.life);
-      if (pj.target === p) {
-        const dist = Math.round(Math.hypot(pj.x - p.x, pj.z - p.z));
-        if (!incoming || dist < incoming.dist) incoming = { time: Math.max(0, pj.life), dist };
-      }
+      .map((r) => {
+        const st = cs?.players.get(r.cid);
+        return {
+          id: r.id,
+          name: r.name,
+          isPlayer: r.isPlayer,
+          color: r.def.color,
+          carId: r.def.id,
+          place: r.place,
+          lap: clamp(Math.floor(r.progress / L) + 1, 1, Math.max(1, this.laps)),
+          points: st ? st.score.total : r.points,
+          hp: st ? Math.round(st.hp) : R.HEALTH.MAX,
+          shield: st && st.shieldT > 0 ? Math.round(st.shield) : 0,
+          finished: r.finished,
+          offline: r.offline,
+          avatar: r.avatar,
+        };
+      });
+    // the player's combat state: health, shield, the three slots, score and combo
+    const me = cs?.players.get(p.cid);
+    const now = cs?.time ?? 0;
+    const full = !!me && me.slots.every((x) => x !== null);
+    const oldest = me && full ? replaceSlot(me.slots) : -1;
+    const slots: (SlotHud | null)[] = [];
+    for (let i = 0; i < R.SLOTS; i++) {
+      const x = me?.slots[i];
+      slots.push(x ? { ability: x.ability, charges: x.charges, wait: Math.max(0, me!.readyAt[x.ability] - now, me!.gcdUntil - now), oldest: i === oldest } : null);
     }
+    const comboOn = !!me && me.combo.count > 0 && now <= me.combo.until;
+    const lockOn = this.lockOn(p);
+    const lock = lockOn.dist;
+    while (this.feed.length && this.feed[this.feed.length - 1].until < this.time) this.feed.pop();
+    const score: Scores = me ? { ...me.score } : { racing: 0, combat: 0, skill: 0, total: 0 };
     this.cb.onHud({
       phase: this.phase,
       countdown: this.phase === 'intro' ? 0 : Math.max(0, Math.ceil(this.countdown - 1)),
-      speedKmh: Math.min(TOP_KMH, Math.round(Math.abs(p.speed) * KMH_PER_MS)),
+      // the car's real speed over the ground (what it covers per second, also in a slide), never scaled
+      speedKmh: Math.round(kmh(groundSpeed(p))),
       gear: p.gearbox.gear,
       place: p.place,
       total: this.racers.length,
@@ -3274,18 +3186,29 @@ export class Game {
       laps: this.laps,
       time: this.raceTime,
       timeLeft: Math.max(0, this.duration - this.raceTime),
-      item: p.item,
-      itemCharges: p.itemCharges,
-      rouletting: p.rouletteT > 0,
       boost: p.boostT,
-      shield: p.shieldT,
-      frozen: p.frozenT > 0,
-      fly: p.flyT,
       drift: p.driftAmt,
-      incoming,
-      ownMissile,
       mirrors: this.mirrorsOn,
-      points: p.points,
+      points: score.total,
+      combat: {
+        hp: me ? Math.round(me.hp) : R.HEALTH.MAX,
+        hpMax: R.HEALTH.MAX,
+        shield: me && me.shieldT > 0 ? Math.round(me.shield) : 0,
+        shieldMax: me ? Math.round(me.shieldMax) : 0,
+        shieldRear: !!me?.shieldRear,
+        abilities: this.abilities,
+        slots,
+        selected: this.selSlot,
+        dir: this.selDir,
+        score,
+        combo: comboOn ? me!.combo.count : 0,
+        comboMul: COMBO.STEPS[Math.min(COMBO.STEPS.length - 1, comboOn ? me!.combo.count : 0)],
+        disabled: me ? me.disabledT : 0,
+        critical: !!me && me.hp > 0 && me.hp <= R.HEALTH.CRITICAL,
+        shocked: !!me && me.shockT > 0,
+        incoming: lock < 200 ? { dist: Math.round(lock), front: lockOn.front } : null,
+        feed: this.feed.map(({ id, text, pts, tone, ability }) => ({ id, text, pts, tone, ability })),
+      },
       mistakes: this.mistakes,
       difficulty: this.cfg.difficulty,
       standings,
@@ -3301,10 +3224,12 @@ export class Game {
     const m = r.model;
     m.root.position.set(r.x, r.y, r.z);
     m.root.rotation.y = r.heading;
+    // body roll in bends and pitch under power / braking, by the car's own suspension
+    const sp = r.rig.config.suspension;
     const ratio = r.speed / r.params.maxSpeed;
-    const rollTarget = r.flyT > 0 ? r.steer * 0.28 : r.airborne ? 0 : r.steer * ratio * 0.07;
-    const accel = r.lastThrottle > 0 && r.speed < r.params.maxSpeed * 0.9 ? -0.025 : 0;
-    const pitchTarget = r.airborne ? clamp(-r.vy * 0.035, -0.4, 0.4) : accel;
+    const rollTarget = r.airborne ? 0 : r.steer * ratio * sp.roll;
+    const pitchGround = r.lastBrake > 0 && r.speed > 3 ? sp.pitch * 1.4 : r.lastThrottle > 0 && r.speed < r.params.maxSpeed * 0.9 ? -sp.pitch : 0;
+    const pitchTarget = r.airborne ? clamp(-r.vy * 0.035, -0.4, 0.4) : pitchGround;
     r.rollVis += (rollTarget - r.rollVis) * damp(6, dt || 1);
     r.pitchVis += (pitchTarget - r.pitchVis) * damp(5, dt || 1);
     m.body.rotation.set(r.pitchVis, r.spinVis, r.rollVis, 'YXZ');
@@ -3312,17 +3237,18 @@ export class Game {
     const spin = (r.speed * dt) / (m.wheelRadius * CAR_SCALE);
     for (const w of m.wheels) w.rotation.x += spin;
     for (const fp of m.frontPivots) fp.rotation.y = -r.steer * 0.45;
-    r.shieldMesh.visible = r.shieldT > 0 && (r.shieldT > 1.2 || Math.sin(this.time * 20) > 0);
-    if (r.shieldMesh.visible) r.shieldMesh.scale.setScalar(1 + Math.sin(this.time * 6) * 0.04);
-    r.iceMesh.visible = r.frozenT > 0;
-    // wings unfold for the flight and fold back after landing
-    const ws = r.flyT > 0 ? Math.min(1, r.wings.scale.x + dt * 4) : Math.max(0.001, r.wings.scale.x - dt * 4);
-    r.wings.scale.setScalar(ws);
-    r.wings.visible = ws > 0.01;
-    if (r.wings.visible) {
-      for (const c of r.wings.children) if (c.name === 'flame') c.scale.set(1, 0.7 + Math.random() * 0.6, 1);
-    }
-    m.root.visible = r.invulnT <= 0 || Math.sin(this.time * 25) > -0.3;
+    const cp = this.combat?.players.get(r.cid);
+    const st = this.rigState;
+    st.nitro = r.boostT > 0 && r.fallingT <= 0 ? Math.min(1, 0.55 + r.boostT) : 0;
+    st.shield = cp && cp.shield > 0 && cp.shieldT > 0 ? (cp.shieldRear ? -1 : 1) : 0;
+    st.shieldLeft = cp ? Math.min(1, cp.shieldT / 1.2) : 0;
+    st.health = cp ? cp.hp / R.HEALTH.MAX : 1;
+    st.disabled = !!cp && cp.disabledT > 0;
+    st.revs = clamp(Math.abs(r.speed) / r.params.maxSpeed, 0, 1) * (r.lastThrottle > 0 ? 1 : 0.6);
+    r.rig.update(st, dt, this.time);
+    // invulnerable for a moment after a respawn or a recovery: the car blinks
+    const inv = r.invulnT > 0 || (!!cp && cp.invulnT > 0);
+    m.root.visible = !inv || Math.sin(this.time * 25) > -0.3;
   }
 
   private updateVisuals(dt: number) {
@@ -3333,16 +3259,19 @@ export class Game {
       this.syncModel(r, dt);
       const m = r.model;
       this.updateSkids(r);
-      if (r.tag) r.tag.visible = this.camera.position.distanceToSquared(m.root.position) > 16 * 16;
-      // boost flames
-      if (r.boostT > 0 && r.fallingT <= 0) {
+      const cp = this.combat.players.get(r.cid);
+      if (r.tag) {
+        r.tag.place(Math.sqrt(this.camera.position.distanceToSquared(m.root.position)));
+        if (r.tag.sprite.visible && cp) r.tag.setHealth(cp.hp / R.HEALTH.MAX, cp.shieldT > 0 ? cp.shield / R.HEALTH.MAX : 0, cp.disabledT > 0);
+      }
+      // nitro: sparks blown out of the pipes behind the flames
+      if (r.boostT > 0 && r.fallingT <= 0 && Math.random() < 0.6) {
         for (const e of m.exhausts) {
           this.tmpV.copy(e);
           m.root.localToWorld(this.tmpV);
           const bx = -Math.sin(r.heading) * 6;
           const bz = -Math.cos(r.heading) * 6;
-          this.particles.emit(this.tmpV.x, this.tmpV.y, this.tmpV.z, bx + (Math.random() - 0.5) * 2, Math.random(), bz + (Math.random() - 0.5) * 2, Math.random() > 0.5 ? '#ffb703' : '#fb5607', 1.1, 0.22);
-          this.particles.emit(this.tmpV.x, this.tmpV.y, this.tmpV.z, bx, 0, bz, '#4cc9f0', 0.6, 0.12);
+          this.particles.emit(this.tmpV.x, this.tmpV.y, this.tmpV.z, bx + (Math.random() - 0.5) * 2, Math.random(), bz + (Math.random() - 0.5) * 2, Math.random() > 0.5 ? '#ffb703' : r.rig.config.flame.color, 0.9, 0.2);
         }
       }
       // drift / spin smoke
@@ -3350,44 +3279,34 @@ export class Game {
       if (!r.airborne && r.fallingT <= 0 && (Math.abs(right) > 5 || r.spinT > 0) && Math.random() < 0.6) {
         this.smoke.emit(r.x + (Math.random() - 0.5) * 2, 0.3, r.z + (Math.random() - 0.5) * 2, 0, 0.8, 0, '#d4d4d8', 1.6, 0.8, -0.5, 1.5);
       }
-      // sparks from the rear tyres show a drift good enough to dodge missiles
+      // sparks from the rear tyres show a drift good enough to shake off a homing shunt
       if (r.driftAmt >= GOOD_DRIFT && Math.random() < 0.7) {
         const bx = r.x - Math.sin(r.heading) * 1.8;
         const bz = r.z - Math.cos(r.heading) * 1.8;
         this.particles.emit(bx + (Math.random() - 0.5) * 2, 0.3, bz, (Math.random() - 0.5) * 4, 2 + Math.random() * 2, (Math.random() - 0.5) * 4, Math.random() > 0.5 ? '#fbbf24' : '#60a5fa', 0.45, 0.3);
       }
-      // jet trail while flying
-      if (r.flyT > 0 && Math.random() < 0.8) {
-        const bx = r.x - Math.sin(r.heading) * 2.2;
-        const bz = r.z - Math.cos(r.heading) * 2.2;
-        this.particles.emit(bx, r.y + 0.8, bz, 0, -2, 0, Math.random() > 0.5 ? '#c4b5fd' : '#ffffff', 0.9, 0.35);
-      }
-      // "missile incoming" marker above targeted bots
-      const targeted = !r.isPlayer && this.projectiles.some((pj) => pj.kind === 'missile' && pj.target === r);
-      r.warn.visible = targeted && Math.sin(t * 14) > -0.3;
-      if (r.frozenT > 0 && Math.random() < 0.3) {
-        this.particles.emit(r.x + (Math.random() - 0.5) * 3, r.y + 2.2, r.z + (Math.random() - 0.5) * 4, 0, 1, 0, '#e0f2fe', 0.4, 0.6);
+      // "homing shot locked on" marker above targeted bots
+      r.warn.visible = !r.isPlayer && this.lockDist(r) < 250 && Math.sin(t * 14) > -0.3;
+      if (cp) {
+        // shocked: sparks crawl over the car
+        if (cp.shockT > 0 && Math.random() < 0.5) {
+          this.particles.emit(r.x + (Math.random() - 0.5) * 3, r.y + 0.5 + Math.random() * 1.5, r.z + (Math.random() - 0.5) * 4, 0, 1.2, 0, Math.random() > 0.5 ? '#a5f3fc' : '#ffffff', 0.35, 0.3);
+        }
+        // damage: smoke from the engine, darker and thicker the worse it gets; a disabled car burns
+        const hp = cp.hp / R.HEALTH.MAX;
+        const disabled = cp.disabledT > 0;
+        if ((hp < 0.5 || disabled) && r.fallingT <= 0 && Math.random() < (disabled ? 0.9 : hp <= R.HEALTH.CRITICAL / R.HEALTH.MAX ? 0.55 : 0.25)) {
+          this.tmpV.copy(r.rig.config.engineAt);
+          m.body.localToWorld(this.tmpV);
+          const dark = disabled || hp <= R.HEALTH.CRITICAL / R.HEALTH.MAX;
+          this.smoke.emit(this.tmpV.x, this.tmpV.y, this.tmpV.z, (Math.random() - 0.5) * 0.8, 1.6 + Math.random(), (Math.random() - 0.5) * 0.8, dark ? '#27272a' : '#a1a1aa', dark ? 2.2 : 1.5, 1.1, -0.4, 1.2);
+          if (disabled && Math.random() < 0.5) this.particles.emit(this.tmpV.x, this.tmpV.y, this.tmpV.z, 0, 2.5, 0, Math.random() > 0.5 ? '#f97316' : '#facc15', 0.7, 0.35);
+        }
       }
     }
 
-    // item boxes spin & hue cycle
-    const { boxMat } = itemBoxAssets();
-    const hue = (t * 0.08) % 1;
-    boxMat.color.setHSL(hue, 0.7, 0.6);
-    boxMat.emissive.setHSL(hue, 0.7, 0.18);
-    if (this.boxMesh) {
-      const m = this.tmpM;
-      this.boxes.forEach((b, i) => {
-        if (b.active && b.scale < 1) b.scale = Math.min(1, b.scale + dt * 3);
-        const sc = b.active ? b.scale : 0;
-        this.tmpE.set(t * 0.8, t * 1.2, 0);
-        this.tmpQ.setFromEuler(this.tmpE);
-        this.tmpV.set(b.x, b.y + Math.sin(t * 2.5 + b.lat) * 0.25, b.z);
-        m.compose(this.tmpV, this.tmpQ, this.tmpS.setScalar(sc));
-        this.boxMesh!.setMatrixAt(i, m);
-      });
-      this.boxMesh.instanceMatrix.needsUpdate = true;
-    }
+    // the combat: pickups, rockets, bolts, mines, shock fields, shock waves
+    this.combatFx.update(this.combat, t, dt);
 
     // barricade wreckage
     for (let i = this.debris.length - 1; i >= 0; i--) {
@@ -3432,12 +3351,9 @@ export class Game {
       this.gateScale[i] = ns;
       this.visuals.gateMeshes[i].scale.set(1, Math.max(0.02, 1 - (1 - ns) ** 3), 1);
     }
-    // radar beep while a missile is locked on the player
+    // radar beep while a homing shot is locked on the player
     {
-      let minD = Infinity;
-      for (const pj of this.projectiles) {
-        if (pj.kind === 'missile' && pj.target === this.player) minD = Math.min(minD, Math.hypot(pj.x - this.player.x, pj.z - this.player.z));
-      }
+      const minD = this.lockDist(this.player);
       this.warnBeepT -= dt;
       if (minD < 160 && this.warnBeepT <= 0) {
         audio.warn(minD < 45);
@@ -3452,9 +3368,8 @@ export class Game {
       f.mesh.scale.setScalar(1 + k * f.size);
       (f.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.9 * (1 - k));
       if (f.life <= 0) {
-        this.scene.remove(f.mesh);
-        f.mesh.geometry.dispose();
-        (f.mesh.material as THREE.Material).dispose();
+        f.mesh.visible = false;
+        this.flashPool.push(f.mesh);
         this.flashes.splice(i, 1);
       }
     }
@@ -3464,6 +3379,7 @@ export class Game {
     this.visuals.update(t);
     this.updateCamera(dt);
     this.env.update(t, dt, this.tmpV.set(this.player.x, 0, this.player.z));
+    this.fixSelection();
 
     this.updateAudio(dt);
 
@@ -3485,8 +3401,7 @@ export class Game {
     const keyBase = r.id * 4;
     const near = (r.x - this.camera.position.x) ** 2 + (r.z - this.camera.position.z) ** 2 < 160 * 160;
     const side = Math.abs(r.vx * Math.cos(r.heading) - r.vz * Math.sin(r.heading));
-    const sliding =
-      near && !r.airborne && r.flyT <= 0 && r.fallingT <= 0 && (side > 4 || r.spinT > 0 || (r.lastBrake > 0 && r.speed > 14));
+    const sliding = near && !r.airborne && r.fallingT <= 0 && (side > 4 || r.spinT > 0 || (r.lastBrake > 0 && r.speed > 14));
     m.rearWheels.forEach((w, i) => {
       const key = String(keyBase + i);
       if (!sliding) {
@@ -3532,7 +3447,7 @@ export class Game {
     else audio.updateOther(null, 0, 0, 0);
 
     const side = Math.abs(p.vx * Math.cos(p.heading) - p.vz * Math.sin(p.heading));
-    const skid = p.airborne || p.flyT > 0 ? 0 : Math.max(p.driftAmt, p.spinT > 0 ? 1 : 0, clamp((side - 3) / 8, 0, 1), p.lastBrake && p.speed > 15 ? 0.6 : 0);
+    const skid = p.airborne ? 0 : Math.max(p.driftAmt, p.spinT > 0 ? 1 : 0, clamp((side - 3) / 8, 0, 1), p.lastBrake && p.speed > 15 ? 0.6 : 0);
     audio.updateTyres(skid, clamp(Math.abs(p.speed) / 45, 0, 1.2));
   }
 

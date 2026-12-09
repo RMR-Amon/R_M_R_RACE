@@ -89,7 +89,7 @@ type AnyGame = Record<string, any>;
   g.wallHit = (r: any, nx: number, nz: number, over: number, h: number) => {
     const vn = r.vx * nx + r.vz * nz;
     if (vn > 9 && !r.airborne)
-      ev('hardWall', r, `${vn.toFixed(0)} m/s at ${Math.hypot(r.vx, r.vz).toFixed(0)}/${r.params.maxSpeed.toFixed(0)}${r.boostT > 0 ? ' boost' : ''}${r.rubber > 1.01 ? ' rubber' : ''}${r.spinT > 0 || r.frozenT > 0 ? ' hit' : ''}${r.ai.slipT > 0 ? ' slip' : ''}${r.driftT > 0 ? ' drift' : ''}${r.isPlayer ? ' P' : ''} ${r.def.id}`);
+      ev('hardWall', r, `${vn.toFixed(0)} m/s at ${Math.hypot(r.vx, r.vz).toFixed(0)}/${r.params.maxSpeed.toFixed(0)}${r.boostT > 0 ? ' boost' : ''}${r.rubber > 1.01 ? ' rubber' : ''}${r.spinT > 0 || r.shockT > 0 || r.disabledT > 0 ? ' hit' : ''}${r.ai.slipT > 0 ? ' slip' : ''}${r.driftT > 0 ? ' drift' : ''}${r.isPlayer ? ' P' : ''} ${r.def.id}`);
     wallHit(r, nx, nz, over, h);
   };
   // car-to-car pushes happen after the race distance of the step is measured: the distance follows
@@ -145,7 +145,7 @@ type AnyGame = Record<string, any>;
       s.where = where(r);
       s.push = r.auditPush ?? 0;
       // outside the walls (not flying); a car on a shortcut may also be on the main road where they overlap
-      if (!tr.oval && r.flyT <= 0 && !r.airborne && r.fallingT <= 0) {
+      if (!tr.oval && !r.airborne && r.fallingT <= 0) {
         const nose = r.sc >= 0 && tr.noseSide(tr.shortcuts[r.sc], r.scS) === Math.sign(r.lat) ? SC_NOSE : 0;
         const m = tr.projectMain(r.x, r.z, r.trackIndex);
         const mainOut = Math.abs(m.lat) - (tr.halfWidth + CURB_W + tr.extraAt(m.index, m.lat));

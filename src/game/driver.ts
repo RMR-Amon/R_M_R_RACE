@@ -259,6 +259,14 @@ export function buildDriver(look: DriverLook): DriverModel {
   setHelmet(false);
 
   const showLegs = (v: boolean) => legMeshes.forEach((m) => (m.visible = v));
+  // Seated, the driver is inside the car and their shadow falls inside the car's own. In a full
+  // field the drivers alone were half of the shadow pass (9 draw calls each): they cast shadows only
+  // while they are out of the car.
+  const casters: THREE.Mesh[] = [];
+  root.traverse((o) => {
+    if ((o as THREE.Mesh).isMesh && o.castShadow) casters.push(o as THREE.Mesh);
+  });
+  const castShadows = (v: boolean) => casters.forEach((m) => (m.castShadow = v));
 
   const zero = () => {
     for (const g of [hips, spine, head, AL.shoulder, AR.shoulder, AL.elbow, AR.elbow, L.hip, R.hip, L.knee, R.knee]) g.rotation.set(0, 0, 0);
@@ -274,6 +282,7 @@ export function buildDriver(look: DriverLook): DriverModel {
     stand() {
       zero();
       showLegs(true);
+      castShadows(true);
       AL.shoulder.rotation.z = 0.1;
       AR.shoulder.rotation.z = -0.1;
       AL.elbow.rotation.x = -0.12;
@@ -282,6 +291,7 @@ export function buildDriver(look: DriverLook): DriverModel {
     walk(phase: number) {
       zero();
       showLegs(true);
+      castShadows(true);
       const s = Math.sin(phase);
       L.hip.rotation.x = -s * 0.55;
       R.hip.rotation.x = s * 0.55;
@@ -305,8 +315,9 @@ export function buildDriver(look: DriverLook): DriverModel {
     },
     sit() {
       zero();
-      // legs are hidden inside the car: skip drawing them
+      // legs are hidden inside the car: skip drawing them (and the shadow of the rest)
       showLegs(false);
+      castShadows(false);
       for (const l of [L, R]) {
         l.hip.rotation.x = -1.45;
         l.knee.rotation.x = 1.35;

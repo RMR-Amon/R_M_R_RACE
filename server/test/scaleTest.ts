@@ -33,6 +33,8 @@ const MAX = NET.MAX_PLAYERS;
 const MAP = 'city';
 /** run only some sections, e.g. SCALE_ONLY=A or SCALE_ONLY=BC (D, the leak check, always runs) */
 const ONLY = process.env.SCALE_ONLY ?? 'ABC';
+/** SCALE_ITEMS=0: the races of section A without abilities, to see what the server-side combat costs */
+const ITEMS = process.env.SCALE_ITEMS !== '0';
 /** the scripted players share this process: its own pauses show up as gaps in their streams */
 const harnessLoop = monitorEventLoopDelay({ resolution: 5 });
 harnessLoop.enable();
@@ -167,7 +169,7 @@ async function testSizes(srv: ServerProc) {
   const table: Row[] = [];
   for (const n of [1, 5, 10, 15, MAX]) {
     const t0 = performance.now();
-    const host = await newBot(`S${n}-0`).create({ name: `Scale ${n}`, maxPlayers: MAX, laps: 3, mapId: MAP });
+    const host = await newBot(`S${n}-0`).create({ name: `Scale ${n}`, maxPlayers: MAX, laps: 3, mapId: MAP, items: ITEMS });
     const others: Bot[] = [];
     for (let i = 1; i < n; i++) {
       const b = newBot(`S${n}-${i}`);

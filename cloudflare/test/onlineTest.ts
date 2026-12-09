@@ -9,6 +9,7 @@ import crypto from 'node:crypto';
 import WebSocket from 'ws';
 import { trackFor } from '../../server/gameData';
 import { GAME_ID, GAME_VERSION, ONLINE_PROTOCOL } from '../../src/net/config';
+import { CONTENT_HASH } from '../../src/net/compat';
 import { gridSpot } from '../../src/game/grid';
 import { decodeSnapshot, encodeBatch, newCarState, type MatchInfo, type MmServerMsg, type Profile, type RoomSettings, type ServerMsg, type StandingInfo } from '../../src/net/protocol';
 import { startWorker, type LocalWorker } from './worker';
@@ -34,7 +35,7 @@ async function until(cond: () => boolean | Promise<boolean>, ms: number, step = 
 }
 
 const LOOK = { skin: '#f1c27d', suit: '#e11d48', suitAccent: '#f8fafc', helmet: '#f8fafc', visor: '#0b1220', hair: '#1c1917', accessories: [] };
-const profile = (name: string): Profile => ({ name, carId: 'f2002', paint: null, look: LOOK });
+const profile = (name: string, uid = crypto.randomBytes(8).toString('hex')): Profile => ({ name, carId: 'f2002', paint: null, look: LOOK, uid, avatar: '🏎️', level: 1, perks: [] });
 const SETTINGS: RoomSettings = { name: 'Friends', maxPlayers: 8, mode: 'race', mapId: 'city', theme: 'city', laps: 1, minutes: 1, items: true, private: true };
 const hex = (n: number) => crypto.randomBytes(n).toString('hex');
 
@@ -97,9 +98,9 @@ class Menu extends Sock<MmServerMsg> {
   constructor(readonly pid = hex(16)) {
     super();
   }
-  async start(proto = ONLINE_PROTOCOL) {
+  async start(proto = ONLINE_PROTOCOL, content = CONTENT_HASH) {
     await this.open(`${base}/matchmaking`);
-    this.send({ t: 'hello', game: GAME_ID, proto, pid: this.pid });
+    this.send({ t: 'hello', game: GAME_ID, proto, ver: GAME_VERSION, content, pid: this.pid });
     await until(() => this.msgs.length > 0, 4000);
     return this;
   }
@@ -143,7 +144,7 @@ class Bot extends Sock<ServerMsg> {
   async enter(m: { roomId: string; ticket: string }) {
     this.roomId = m.roomId;
     await this.open(`${base}/room/${m.roomId}`);
-    this.send({ t: 'hello', game: GAME_ID, proto: ONLINE_PROTOCOL, ver: GAME_VERSION, join: 'ticket', roomId: m.roomId, ticket: m.ticket, profile: profile(this.name) });
+    this.send({ t: 'hello', game: GAME_ID, proto: ONLINE_PROTOCOL, ver: GAME_VERSION, content: CONTENT_HASH, join: 'ticket', roomId: m.roomId, ticket: m.ticket, profile: profile(this.name) });
     await until(() => this.msgs.some((x) => x.t === 'welcome' || x.t === 'error'), 6000);
     const w = this.last('welcome');
     if (w) {
@@ -185,7 +186,7 @@ class Bot extends Sock<ServerMsg> {
     await this.open(`${base}/room/${this.roomId}`);
     this.n = 0;
     const from = this.msgs.length;
-    this.send({ t: 'hello', game: GAME_ID, proto: ONLINE_PROTOCOL, ver: GAME_VERSION, join: 'resume', roomId: this.roomId, token: this.token, match });
+    this.send({ t: 'hello', game: GAME_ID, proto: ONLINE_PROTOCOL, ver: GAME_VERSION, content: CONTENT_HASH, join: 'resume', roomId: this.roomId, token: this.token, match });
     await until(() => this.msgs.slice(from).some((x) => x.t === 'welcome' || x.t === 'error'), 6000);
     return this.msgs.slice(from).find((x) => x.t === 'welcome' || x.t === 'error');
   }
@@ -299,7 +300,14 @@ async function testEntry() {
   check('health reports SERVICE_LIMIT_REACHED', qh.status === 503 && (await qh.text()).includes('SERVICE_LIMIT_REACHED'));
   const v = new Menu();
   await v.start(ONLINE_PROTOCOL + 1);
-  check('another protocol version is refused', v.msgs.some((m) => m.t === 'error' && m.code === 'version'));
+  const ve = v.msgs.find((m) => m.t === 'error');
+  check('another protocol version is refused', ve?.t === 'error' && ve.code === 'version');
+  check('the refusal names the server build', ve?.t === 'error' && ve.build?.proto === ONLINE_PROTOCOL && ve.build.content === CONTENT_HASH);
+  const vd = new Menu();
+  await vd.start(ONLINE_PROTOCOL, 'deadbeef');
+  check('other game data is refused', vd.msgs.some((m) => m.t === 'error' && m.code === 'version'));
+  const hv = (await (await fetch(`${http()}/health`, { headers: { origin: ORIGIN } })).json()) as { content?: string };
+  check('health names the game-data fingerprint', hv.content === CONTENT_HASH);
 }
 
 async function testQueue() {
@@ -396,10 +404,21 @@ async function testRace() {
   a.batch([{ t: performance.now(), x: lapAhead.x, z: lapAhead.z, heading: 0, speed: 30 }]);
   check('teleporting is rejected with a correction', !!(await a.wait('correct', 3000, before)));
   a.batch([{ t: performance.now(), x: a.s.x, z: a.s.z, heading: 0, speed: 300 }]);
-  a.cmd('item', { e: { kind: 'missile', shot: 1, x: 0, y: 0, z: 0, heading: 0, speed: 10, target: b.id } });
-  a.cmd('hit', { owner: b.id, shot: 99, kind: 'missile' });
-  await sleep(300);
-  check('items that were never picked up and invented hits are ignored', !b.msgs.some((m) => m.t === 'item' || m.t === 'hit'));
+  // combat: an empty slot is refused by the server, invented results and impossible impacts are ignored
+  const cFrom = b.msgs.length;
+  a.cmd('use', { slot: 0, dir: 1, seq: 1 });
+  a.send({ t: 'ce', ev: [{ id: 9999, type: 'hit', src: a.id, dst: b.id, dmg: 100 }] });
+  a.cmd('hit', { owner: a.id, shot: 99, kind: 'missile' });
+  a.cmd('impact', { what: 'wall', speed: 900 });
+  a.cmd('bump', { other: b.id, rel: 50 });
+  await until(() => b.msgs.slice(cFrom).some((m) => m.t === 'ce' && m.ev.some((e) => e.type === 'deny')), 3000);
+  const cEv = b.msgs.slice(cFrom).flatMap((m) => (m.t === 'ce' ? m.ev : []));
+  check(
+    'using an empty slot is refused by the server, and everybody hears it',
+    cEv.some((e) => e.type === 'deny' && e.src === a.id && e.why === 'empty'),
+    cEv.filter((e) => e.src === a.id).map((e) => `${e.type}${e.why ? `:${e.why}` : ''}${e.ability ? ` ${e.ability}` : ''}`).join(', ') || 'nothing about this player',
+  );
+  check('invented hits and impossible impacts are ignored', !cEv.some((e) => e.type === 'hit'), cEv.map((e) => e.type).join(','));
   check('claims about results change nothing', !b.msgs.some((m) => m.t === 'results'));
 
   // honest race
@@ -460,11 +479,19 @@ async function testPrivate() {
   await q.quick();
   check('private rooms are not offered to Quick Play', !(await q.menu.wait('match', 1500)));
   q.menu.ws.close();
-  const f1 = new Bot('Friend1');
+  let f1 = new Bot('Friend1');
   check('wrong code', (await f1.join('ZZZZZZ')) === 'badCode');
   check('malformed code', (await f1.join('12')) === 'badCode' && (await f1.join("' OR 1=1")) === 'badCode');
   check('join by code (case and spaces do not matter)', (await f1.join(` ${code.toLowerCase().slice(0, 3)}-${code.slice(3)} `)) === 'ok' && f1.roomId === h.roomId);
   check('everybody sees the code to invite others', f1.room?.code === code);
+  // the same player opening the invitation again in another window: still one entry
+  const f1b = new Bot('Friend1', f1.menu.pid);
+  check(
+    'the same player joining the same room again is never listed twice',
+    (await f1b.join(code)) === 'ok' && (await until(() => h.room?.players.length === 2 && h.room.players.filter((p) => p.name === 'Friend1').length === 1, 2000)),
+    h.room?.players.map((p) => p.name).join(','),
+  );
+  f1 = f1b;
   const f2 = new Bot('Friend2');
   check('third player joins', (await f2.join(code)) === 'ok');
   const f3 = new Bot('Friend3');

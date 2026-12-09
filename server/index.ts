@@ -14,6 +14,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import { GAME_ID, GAME_VERSION, NET, PROTOCOL_VERSION } from '../src/net/config';
+import { CONTENT_HASH, buildInfo } from '../src/net/compat';
 import {
   cleanProfile,
   cleanSettings,
@@ -83,6 +84,8 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
     roomCount: manager.rooms.size,
     discovery: discovery.active,
     version: GAME_VERSION,
+    proto: PROTOCOL_VERSION,
+    content: CONTENT_HASH,
   });
 
   // ------------------------------------------------------------------------------------------ HTTP
@@ -99,8 +102,8 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
       res.setHeader('vary', 'origin');
       res.setHeader('content-type', 'application/json; charset=utf-8');
       res.setHeader('cache-control', 'no-store');
-      if (url.startsWith('/api/rooms')) res.end(JSON.stringify({ game: GAME_ID, proto: PROTOCOL_VERSION, rooms: manager.listings(), self: hostInfo() }));
-      else if (url.startsWith('/api/info')) res.end(JSON.stringify({ game: GAME_ID, proto: PROTOCOL_VERSION, ...hostInfo() }));
+      if (url.startsWith('/api/rooms')) res.end(JSON.stringify({ game: GAME_ID, proto: PROTOCOL_VERSION, content: CONTENT_HASH, rooms: manager.listings(), self: hostInfo() }));
+      else if (url.startsWith('/api/info')) res.end(JSON.stringify({ game: GAME_ID, ...hostInfo() }));
       else res.writeHead(404).end('{}');
       return;
     }
@@ -187,14 +190,20 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
   }
 
   function fail(peer: Peer, code: ErrorCode, detail?: string) {
-    peer.send({ t: 'error', code, detail });
+    // a version error tells the player which build this host runs, so they know who has to update
+    peer.send(code === 'version' ? { t: 'error', code, detail, build: buildInfo(PROTOCOL_VERSION) } : { t: 'error', code, detail });
     peer.close(4002, code);
   }
 
   function onHello(peer: Peer, msg: Record<string, unknown>, now: number) {
     if (msg.t !== 'hello') return fail(peer, 'badMessage');
-    // another game version may have other cars / tracks / physics: such a race cannot be fair
-    if (msg.game !== GAME_ID || msg.proto !== PROTOCOL_VERSION || msg.ver !== GAME_VERSION) return fail(peer, 'version');
+    if (msg.game !== GAME_ID) return fail(peer, 'badMessage');
+    // a different protocol or other tracks / cars / rules cannot race together; the version string
+    // alone (menus, texts) does not matter
+    if (msg.proto !== PROTOCOL_VERSION || msg.content !== CONTENT_HASH) {
+      log.info(`refused ${peer.ip}: build ${String(msg.ver).slice(0, 16)} proto ${String(msg.proto)} data ${String(msg.content).slice(0, 16)}, host ${GAME_VERSION} proto ${PROTOCOL_VERSION} data ${CONTENT_HASH}`);
+      return fail(peer, 'version');
+    }
     if (msg.join === 'create') {
       const settings = cleanSettings(msg.settings, RACE_MAP_IDS);
       const profile = cleanProfile(msg.profile, CAR_IDS, DEFAULT_LOOK);
@@ -213,7 +222,7 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
     if (msg.join === 'join') {
       const profile = cleanProfile(msg.profile, CAR_IDS, DEFAULT_LOOK);
       if (!profile) return fail(peer, 'badMessage');
-      const err = room.joinError(peer, typeof msg.code === 'string' ? msg.code : undefined, now);
+      const err = room.joinError(peer, typeof msg.code === 'string' ? msg.code : undefined, now, profile.uid);
       if (err) return fail(peer, err, err === 'roomFull' ? `${room.players.size}/${room.settings.maxPlayers}` : undefined);
       bindings.set(peer, { room, player: room.addPlayer(peer, profile, now) });
       return;

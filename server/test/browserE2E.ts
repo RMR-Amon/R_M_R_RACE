@@ -170,6 +170,13 @@ async function main() {
       return Math.hypot(o.x - me.x, o.z - me.z);
     };
     check('B drives with the keyboard', me.speed > 12, `${me.speed.toFixed(1)} m/s`);
+    // the speedometer shows the distance the car really covers per second (no scaled number). Per
+    // second of the game's physics clock: a frame longer than 50 ms is cut short (PHYSICS.MAX_FRAME),
+    // so while three software-rendered windows stall, the car covers less per second of the wall clock
+    const sp = await B.eval<{ hud: number; real: number; wall: number }>(
+      `new Promise(res => { const g = window.__game, r = g.racers.find(x => !x.remote); const el = () => Number(document.querySelector('[data-speed]').textContent); const x0 = r.x, z0 = r.z, t0 = performance.now(), g0 = g.time; let sum = 0, n = 0; const f = () => { sum += el(); n++; const t = performance.now(); if (t - t0 < 1000) requestAnimationFrame(f); else { const d = Math.hypot(r.x - x0, r.z - z0); res({ hud: sum / n, real: d / (g.time - g0) * 3.6, wall: d / ((t - t0) / 1000) * 3.6 }); } }; requestAnimationFrame(f); })`,
+    );
+    check('the speedometer equals the distance covered per second', Math.abs(sp.hud - sp.real) < Math.max(4, sp.real * 0.04), `HUD ${sp.hud.toFixed(1)} km/h, measured ${sp.real.toFixed(1)} km/h per second of game time (${sp.wall.toFixed(1)} per second of wall clock)`);
     check('A and C see B where B is (± interpolation delay)', dist(ra) < me.speed * 0.45 + 3 && dist(rc) < me.speed * 0.45 + 3, `${dist(ra).toFixed(1)} m / ${dist(rc).toFixed(1)} m`);
     // every frame: how far did B's car move on A's screen, compared with the render clock?
     const steps = await A.eval<{ step: number; ms: number }[]>(

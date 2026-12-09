@@ -3,9 +3,12 @@ import { CoinBadge, ScreenShell } from './ui';
 import { STORY } from '../data/story';
 import { t, useLang } from '../i18n';
 import type { RaceResult } from '../game/types';
+import type { ProgressGain } from '../App';
 
 interface Props {
   result: RaceResult;
+  /** experience the race gave (and a new level) */
+  gain?: ProgressGain | null;
   totalCoins: number;
   /** story only: was the level's goal reached */
   passed: boolean | null;
@@ -26,9 +29,11 @@ const fmt = (s: number) => {
 
 const MEDAL = ['🥇', '🥈', '🥉'];
 
-export default function Results({ result, totalCoins, passed, online = false, onAgain, onNext, onStory, onMenu, onGarage }: Props) {
+export default function Results({ result, gain = null, totalCoins, passed, online = false, onAgain, onNext, onStory, onMenu, onGarage }: Props) {
   useLang();
-  const battle = result.mode.kind === 'battle';
+  /** combat race and score attack: the score decides the places */
+  const byScore = result.mode.kind !== 'race';
+  const me = result.rows.find((r) => r.isPlayer);
   const [shown, setShown] = useState(0);
 
   // count-up animation for the coin reward
@@ -61,7 +66,11 @@ export default function Results({ result, totalCoins, passed, online = false, on
         </h1>
         <p className="mt-1 text-center text-white/60">
           {online && '🌐 '}
-          {result.mapName} · {battle ? t('res.battle') : t('res.laps', { n: result.mode.kind === 'race' ? result.mode.laps : 0 })} ·{' '}
+          {result.mapName} ·{' '}
+          {result.mode.kind === 'battle'
+            ? t('res.battle')
+            : `${result.mode.kind === 'combat' ? `${t('res.combat')} · ` : ''}${t('res.laps', { n: result.mode.laps })}`}{' '}
+          ·{' '}
           {t('res.place', { n: place })}
           {!online && ` · ${t('res.mistakes', { n: result.mistakes })}`}
         </p>
@@ -86,13 +95,38 @@ export default function Results({ result, totalCoins, passed, online = false, on
             <span className="font-display text-5xl tabular-nums text-amber-200 sm:text-6xl">+{shown}</span>
           </div>
           <span className="text-center text-xs text-white/50">{t('res.rewardHint')}</span>
+          {gain && (
+            <span className="mt-2 flex flex-wrap items-center justify-center gap-2">
+              <span className="rounded-full bg-emerald-400/20 px-3 py-1 text-sm font-black text-emerald-200 ring-1 ring-emerald-300/40">{t('res.xp', { n: gain.xp })}</span>
+              {gain.levelUp && <span className="animate-pop rounded-full bg-gradient-to-r from-amber-300 to-pink-500 px-3 py-1 text-sm font-black text-black">{t('res.levelUp', { n: gain.levelUp })}</span>}
+            </span>
+          )}
         </div>
+
+        {/* the player's score by category */}
+        {me?.score && (
+          <div className="mt-4 grid w-full grid-cols-4 gap-2 text-center">
+            {(
+              [
+                [t('res.racing'), me.score.racing, 'text-sky-300'],
+                [t('res.combatPts'), me.score.combat, 'text-rose-300'],
+                [t('res.skill'), me.score.skill, 'text-violet-300'],
+                [t('res.points'), me.points, 'text-amber-300'],
+              ] as const
+            ).map(([label, v, tone]) => (
+              <div key={label} className="panel px-2 py-2">
+                <div className={`font-display text-xl tabular-nums sm:text-2xl ${tone}`}>{Math.round(v)}</div>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-white/55">{label}</div>
+              </div>
+            ))}
+          </div>
+        )}
 
         <div className="panel mt-6 w-full overflow-hidden">
           <div className="grid grid-cols-[2.5rem_1fr_auto_auto] gap-x-3 border-b border-white/10 px-4 py-2 text-[11px] font-bold uppercase tracking-wider text-white/50">
             <span>#</span>
             <span>{t('res.racer')}</span>
-            <span className="text-right">{battle ? t('res.points') : t('res.time')}</span>
+            <span className="text-right">{byScore ? t('res.points') : t('res.time')}</span>
             <span className="w-16 text-right">{t('res.coins')}</span>
           </div>
           {result.rows.map((r, i) => (
@@ -114,7 +148,16 @@ export default function Results({ result, totalCoins, passed, online = false, on
                 </span>
               </span>
               <span className="text-right font-mono text-sm">
-                {battle ? <b className="font-display text-lg text-amber-300">{r.points}</b> : r.time !== null ? fmt(r.time) : 'DNF'}
+                {byScore ? (
+                  <b className="font-display text-lg text-amber-300">{r.points}</b>
+                ) : r.time !== null ? (
+                  <>
+                    {fmt(r.time)}
+                    <span className="block text-[11px] text-amber-300/80">⭐ {r.points}</span>
+                  </>
+                ) : (
+                  'DNF'
+                )}
               </span>
               <span className="w-16 text-right font-bold text-amber-200">+{r.coins}</span>
             </div>

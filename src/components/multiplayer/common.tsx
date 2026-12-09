@@ -2,11 +2,14 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Choice, TrackThumb } from '../ui';
 import { ARENA_MAP, RACE_MAPS, THEMES, getMap, mapName, themeName } from '../../data/maps';
 import { getCar } from '../../data/cars';
-import { NET, SITE_URL } from '../../net/config';
+import { GAME_VERSION, NET, PROTOCOL_VERSION, SITE_URL } from '../../net/config';
+import { buildInfo, compatWith } from '../../net/compat';
+import { openLink, useDesktopRelease } from '../../net/releases';
 import { lanMode } from '../../net/lanService';
 import { garageImport } from '../../store/save';
 import { t, type TKey } from '../../i18n';
-import type { Profile, RoomSettings } from '../../net/protocol';
+import type { MatchMode, Profile, RoomSettings } from '../../net/protocol';
+import { levelOf } from '../../data/progress';
 import { net, savedSession, type NetFatal, type Notice } from '../../net/session';
 import type { SaveData } from '../../store/save';
 import type { ThemeId } from '../../game/types';
@@ -119,18 +122,31 @@ export function profileFromSave(save: SaveData): Profile {
     carId: save.selectedCar,
     paint: save.paints[save.selectedCar] ?? null,
     look: save.driver,
+    uid: save.uid,
+    avatar: save.avatar,
+    level: levelOf(save.xp),
+    perks: save.perks,
   };
 }
 
 export function errorText(code: NetFatal, detail?: string) {
   // "room full" names the occupancy when the server sends it (e.g. "20/20")
   if (code === 'roomFull' && detail) return t('err.roomFullN', { detail });
-  return t(`err.${code}` as TKey, { detail: detail ?? '' });
+  // hosts from before 2.0 do not say which version they run
+  if (code === 'versionUpdateHost' && !detail) return t('err.versionUpdateHostOld', { mine: GAME_VERSION });
+  return t(`err.${code}` as TKey, { detail: detail || '?', mine: GAME_VERSION });
 }
 
-export function matchLabel(s: { mode: 'race' | 'battle'; mapId: string; theme: ThemeId; laps: number; minutes: number }) {
+/** why a room of the LAN list cannot be joined from this game */
+export function incompatText(room: { version: string; proto?: number; content?: string }) {
+  const c = compatWith(buildInfo(PROTOCOL_VERSION), { ver: room.version, proto: room.proto, content: room.content || undefined });
+  return c === 'updateSelf' ? t('mp.incompatNewer') : c === 'updateOther' ? t('mp.incompatOlder') : t('mp.incompatOther');
+}
+
+export function matchLabel(s: { mode: MatchMode; mapId: string; theme: ThemeId; laps: number; minutes: number }) {
   if (s.mode === 'battle') return `⚔️ ${mapName(ARENA_MAP)} · ${themeName(s.theme)} · ${t('setup.min', { n: s.minutes })}`;
-  return `🏁 ${mapName(getMap(s.mapId))} · ${t('res.laps', { n: s.laps })}`;
+  const icon = s.mode === 'combat' ? '💥' : '🏁';
+  return `${icon} ${mapName(getMap(s.mapId))} · ${t('res.laps', { n: s.laps })}`;
 }
 
 export function PingBadge({ ms }: { ms: number }) {
@@ -149,7 +165,7 @@ export function PingBadge({ ms }: { ms: number }) {
   );
 }
 
-/** round avatar in the car's colours with the driver's helmet colour and the initial */
+/** round avatar in the car's colours: the player's chosen avatar (the initial when there is none) and the helmet colour */
 export function Avatar({ profile, size = 44 }: { profile: Profile; size?: number }) {
   const car = getCar(profile.carId);
   const color = profile.paint?.color ?? car.color;
@@ -160,7 +176,7 @@ export function Avatar({ profile, size = 44 }: { profile: Profile; size?: number
       className="relative grid shrink-0 place-items-center rounded-2xl font-display text-white ring-2 ring-white/20 shadow-lg"
       style={{ width: size, height: size, background: `linear-gradient(135deg, ${color}, ${accent})`, fontSize: size * 0.42 }}
     >
-      <span className="text-outline">{initial}</span>
+      {profile.avatar ? <span style={{ fontSize: size * 0.52, lineHeight: 1 }}>{profile.avatar}</span> : <span className="text-outline">{initial}</span>}
       <span
         className="absolute -bottom-1 -right-1 rounded-full ring-2 ring-[#0b0820]"
         style={{ width: size * 0.36, height: size * 0.36, background: profile.look.helmet }}
@@ -210,11 +226,23 @@ export function ErrorModal({ code, detail, onClose }: { code: NetFatal; detail?:
         <div className="text-5xl">📡</div>
         <h2 className="font-display text-2xl">{t('err.title')}</h2>
         <p className="text-white/80">{errorText(code, detail)}</p>
+        {code === 'versionUpdateSelf' && <UpdateLink />}
         <button onClick={onClose} className="btn-primary w-full">
           {t('common.close')}
         </button>
       </div>
     </div>
+  );
+}
+
+/** "this game is too old": the newest desktop release, when one is published */
+function UpdateLink() {
+  const rel = useDesktopRelease();
+  if (rel.state !== 'ready') return null;
+  return (
+    <button onClick={() => openLink(rel.release.url)} className="btn-ghost w-full !py-2 text-sm">
+      ⬇ {t('mp.webDownload', { v: rel.release.version })}
+    </button>
   );
 }
 
@@ -255,17 +283,18 @@ export function RoomSettingsForm({
 
       <section>
         <Label>{t('mp.mode')}</Label>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           {(
             [
               ['race', t('mode.race'), t('mode.raceSub')],
+              ['combat', t('mode.combat'), t('mode.combatSub')],
               ['battle', t('mode.battle'), t('mode.battleSub')],
             ] as const
           ).map(([id, title, sub]) => (
             <button
               type="button"
               key={id}
-              onClick={() => set({ mode: id, items: id === 'battle' ? true : value.items })}
+              onClick={() => set({ mode: id, items: id === 'race' ? value.items : true })}
               className={`rounded-2xl p-3 text-left ring-2 transition ${
                 value.mode === id ? 'bg-gradient-to-br from-pink-500/30 to-violet-600/30 ring-pink-400' : 'bg-white/5 ring-white/10 hover:bg-white/10'
               }`}
@@ -277,7 +306,7 @@ export function RoomSettingsForm({
         </div>
       </section>
 
-      {value.mode === 'race' ? (
+      {value.mode !== 'battle' ? (
         <section>
           <Label>{t('mp.map')}</Label>
           <div className={`grid gap-3 ${compact ? 'grid-cols-3 sm:grid-cols-5' : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'}`}>
@@ -333,7 +362,7 @@ export function RoomSettingsForm({
               .map((n) => ({ id: n, label: n }))}
           />
         </section>
-        {value.mode === 'race' ? (
+        {value.mode !== 'battle' ? (
           <section>
             <Label>{t('setup.laps')}</Label>
             <Choice value={value.laps} onPick={(n) => set({ laps: n })} options={[1, 2, 3, 4, 5].map((n) => ({ id: n, label: n }))} />
@@ -346,14 +375,18 @@ export function RoomSettingsForm({
         )}
         <section>
           <Label>{t('setup.items')}</Label>
-          <Choice
-            value={value.items || value.mode === 'battle' ? 'on' : 'off'}
-            onPick={(v) => set({ items: value.mode === 'battle' || v === 'on' })}
-            options={[
-              { id: 'on', label: `📦 ${t('common.on')}` },
-              ...(value.mode === 'battle' ? [] : [{ id: 'off' as const, label: t('common.off') }]),
-            ]}
-          />
+          {value.mode === 'race' ? (
+            <Choice
+              value={value.items ? 'on' : 'off'}
+              onPick={(v) => set({ items: v === 'on' })}
+              options={[
+                { id: 'on', label: t('common.on') },
+                { id: 'off', label: t('common.off') },
+              ]}
+            />
+          ) : (
+            <p className="rounded-2xl bg-white/5 px-3 py-2 text-xs text-white/60 ring-1 ring-white/10">{t('setup.itemsAlways')}</p>
+          )}
         </section>
         {!online && (
         <section>

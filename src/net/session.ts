@@ -5,11 +5,14 @@
  */
 import { useSyncExternalStore } from 'react';
 import { GAME_ID, GAME_VERSION, NET, ONLINE, ONLINE_PROTOCOL, PROTOCOL_VERSION } from './config';
+import { CONTENT_HASH } from './compat';
+import { lanVersionFatal, onlineVersionFatal, type LanVersionFatal, type OnlineVersionFatal } from './versionCheck';
 import { Connection, type ConnState } from './connection';
 import type { ClientMsg, ErrorCode, MatchInfo, NoticeKey, Profile, ResultInfo, RoomSettings, RoomState, ServerMsg } from './protocol';
 import { RaceLink } from './raceLink';
+import { onlineHttpBase } from './online';
 
-export type NetFatal = ErrorCode | 'unreachable' | 'lost' | 'kicked' | 'hostClosed' | 'shutdown' | 'idle' | 'onlineLost' | 'onlineUnreachable' | 'onlineVersion';
+export type NetFatal = ErrorCode | 'unreachable' | 'lost' | 'kicked' | 'hostClosed' | 'shutdown' | 'idle' | 'onlineLost' | 'onlineUnreachable' | LanVersionFatal | OnlineVersionFatal;
 
 export interface Notice {
   id: number;
@@ -58,7 +61,7 @@ const IDLE: NetView = {
 };
 
 /** errors that end the session (the rest are lobby warnings) */
-const FATAL: ErrorCode[] = ['version', 'roomNotFound', 'roomFull', 'inProgress', 'wrongCode', 'kicked', 'sessionExpired', 'serverFull', 'serviceLimit', 'serverError', 'badOrigin', 'replaced', 'afk'];
+const FATAL: ErrorCode[] = ['version', 'roomNotFound', 'roomFull', 'inProgress', 'wrongCode', 'kicked', 'sessionExpired', 'serverFull', 'serviceLimit', 'serverError', 'badOrigin', 'replaced', 'afk', 'duplicate'];
 
 const STORE_KEY = 'rmr-lan-session';
 
@@ -126,13 +129,13 @@ class NetSession {
 
   create(url: string, settings: RoomSettings, profile: Profile) {
     this.begin(url, null, (resume) =>
-      resume ? this.resumeHello() : { t: 'hello', game: GAME_ID, proto: PROTOCOL_VERSION, ver: GAME_VERSION, join: 'create', settings, profile },
+      resume ? this.resumeHello() : { t: 'hello', game: GAME_ID, proto: PROTOCOL_VERSION, ver: GAME_VERSION, content: CONTENT_HASH, join: 'create', settings, profile },
     );
   }
 
   join(url: string, roomId: string, profile: Profile, code?: string) {
     this.begin(url, roomId, (resume) =>
-      resume ? this.resumeHello() : { t: 'hello', game: GAME_ID, proto: PROTOCOL_VERSION, ver: GAME_VERSION, join: 'join', roomId, profile, code },
+      resume ? this.resumeHello() : { t: 'hello', game: GAME_ID, proto: PROTOCOL_VERSION, ver: GAME_VERSION, content: CONTENT_HASH, join: 'join', roomId, profile, code },
     );
   }
 
@@ -142,7 +145,7 @@ class NetSession {
       url,
       roomId,
       (resume) =>
-        resume ? this.resumeHello() : { t: 'hello', game: GAME_ID, proto: ONLINE_PROTOCOL, ver: GAME_VERSION, join: 'ticket', roomId, ticket, profile },
+        resume ? this.resumeHello() : { t: 'hello', game: GAME_ID, proto: ONLINE_PROTOCOL, ver: GAME_VERSION, content: CONTENT_HASH, join: 'ticket', roomId, ticket, profile },
       null,
       true,
     );
@@ -166,7 +169,7 @@ class NetSession {
     const proto = this.online ? ONLINE_PROTOCOL : PROTOCOL_VERSION;
     // the race this page is showing: if it ended meanwhile, the room sends its results
     const match = this.online && this.link ? this.link.info.id : undefined;
-    return { t: 'hello', game: GAME_ID, proto, ver: GAME_VERSION, join: 'resume', roomId: this.roomId, token: this.token, match };
+    return { t: 'hello', game: GAME_ID, proto, ver: GAME_VERSION, content: CONTENT_HASH, join: 'resume', roomId: this.roomId, token: this.token, match };
   }
 
   private begin(url: string, roomId: string | null, hello: (resume: boolean) => ClientMsg | null, token: string | null = null, online = false) {
@@ -238,8 +241,16 @@ class NetSession {
       case 'error':
         // the room object is restarting: the connection tries again by itself
         if (m.code === 'serverError' && this.online && this.token) return;
-        if (m.code === 'version' && this.online) {
-          this.end('onlineVersion');
+        if (m.code === 'version') {
+          // say who has to update: this game, the host or the online server
+          if (!this.online) {
+            const v = lanVersionFatal(m.build);
+            this.end(v.code, v.detail);
+            return;
+          }
+          this.teardown();
+          this.set({ phase: 'connecting' });
+          void onlineVersionFatal(m.build, onlineHttpBase()).then((v) => this.end(v.code, v.detail));
           return;
         }
         if (FATAL.includes(m.code) || !this.token) {
@@ -278,14 +289,11 @@ class NetSession {
       case 'standings':
         this.link?.onStandings(m.rows);
         return;
-      case 'item':
-        this.link?.queue({ k: 'item', from: m.from, e: m.e });
+      case 'ce':
+        this.link?.onCombatEvents(m.ev);
         return;
-      case 'hit':
-        this.link?.queue({ k: 'hit', victim: m.victim, owner: m.owner, shot: m.shot, kind: m.kind });
-        return;
-      case 'left':
-        this.link?.queue({ k: 'left', id: m.id });
+      case 'cs':
+        this.link?.onCombatSnap(m.s);
         return;
       case 'correct':
         this.link?.queue({ k: 'correct', x: m.x, y: m.y, z: m.z, heading: m.heading });
