@@ -2,8 +2,10 @@ import type { RaceLink } from '../net/raceLink';
 import type { AbilityId, PerkId } from './combat/config';
 import type { Scores } from './combat/world';
 import type { Bindings } from './bindings';
+import type { SeasonId } from '../data/seasons';
 
-export type ThemeId = 'city' | 'desert' | 'ocean' | 'pixel' | 'candy' | 'snow' | 'jungle' | 'volcano' | 'harbor' | 'autumn';
+/** the places: every race map is one, and the battle arena can stand in each of them */
+export type ThemeId = 'tashkent' | 'tokyo' | 'nature' | 'miami' | 'dubai' | 'alpine' | 'la' | 'desert' | 'forest' | 'coast' | 'industrial' | 'snowcity';
 
 /** class of the car: Formula 1, GT racing, Le Mans prototypes, rally, supercar / hypercar racing */
 export type BodyType = 'f1' | 'gt' | 'proto' | 'rally' | 'hyper';
@@ -33,6 +35,8 @@ export interface CarDef {
   price: number;
   /** the real car's top speed (km/h) */
   realKmh: number;
+  /** place in the list: 0 = the first car, each one better than the one before */
+  rank: number;
   stats: CarStats;
   engine: EngineKind;
   /** race number on the car (0 = none) */
@@ -83,6 +87,8 @@ export interface Paint {
 export interface RaceConfig {
   mapId: string;
   theme: ThemeId;
+  /** one of the seasons of the place; left out = the one the place is known for */
+  season?: SeasonId;
   mode: GameMode;
   carId: string;
   difficulty: Difficulty;
@@ -131,7 +137,9 @@ export interface StandingRow {
 /** one slot of the player's inventory as the HUD shows it */
 export interface SlotHud {
   ability: AbilityId;
+  /** uses left and how many the pickup gave (more than one: the bolts, shown as bars) */
   charges: number;
+  max: number;
   /** seconds until it can be used (cooldown of the ability or the global one) */
   wait: number;
   /** the slot a new pickup would replace (all three full) */
@@ -167,9 +175,11 @@ export interface CombatHud {
   disabled: number;
   critical: boolean;
   shocked: boolean;
-  /** a homing shot is locked on the player */
-  /** a homing rocket locked on this car: how far, and whether it comes from the front (a backward one) */
-  incoming: { dist: number; front: boolean } | null;
+  /** a homing rocket locked on this car: how far, whether it comes from the front (a backward one),
+   *  and the seconds until it destroys itself */
+  incoming: { dist: number; front: boolean; left: number } | null;
+  /** the player's own rocket is flying: seconds until it destroys itself */
+  rocket: number | null;
   feed: FeedItem[];
 }
 

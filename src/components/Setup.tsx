@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { Choice, CoinBadge, ScreenShell, TopBar, TrackThumb } from './ui';
-import { ARENA_MAP, RACE_MAPS, THEMES, mapDesc, mapName, themeName } from '../data/maps';
+import { ARENA_MAP, RACE_MAPS, THEMES, mapDesc, mapName, seasonFor, seasonsOf, themeName } from '../data/maps';
+import { SEASON_INFO, type SeasonId } from '../data/seasons';
+import SeasonPicker from './SeasonPicker';
 import { getCar } from '../data/cars';
 import { t, useLang, type TKey } from '../i18n';
 import type { SaveData } from '../store/save';
@@ -8,11 +10,11 @@ import type { Difficulty, RaceConfig, ThemeId } from '../game/types';
 import { PERKS } from '../game/combat/config';
 import AbilityIcon from './AbilityIcon';
 
-/** what the player chooses here; App adds car paint, driver and settings */
 /** bots to race against (the grid holds 15 cars) */
 const OPPONENTS = [1, 3, 5, 7, 9, 11, 14];
 
-export type RaceSetup = Pick<RaceConfig, 'mapId' | 'theme' | 'mode' | 'difficulty' | 'opponents' | 'items'>;
+/** what the player chooses here; App adds car paint, driver and settings */
+export type RaceSetup = Pick<RaceConfig, 'mapId' | 'theme' | 'season' | 'mode' | 'difficulty' | 'opponents' | 'items'>;
 
 interface Props {
   save: SaveData;
@@ -40,7 +42,8 @@ export default function Setup({ save, onBack, onGarage, onProfile, onDifficulty,
   const [mode, setMode] = useState<SetupMode>('race');
   const [mapId, setMapId] = useState(RACE_MAPS[0].id);
   const [laps, setLaps] = useState(3);
-  const [arenaTheme, setArenaTheme] = useState<ThemeId>('city');
+  const [arenaTheme, setArenaTheme] = useState<ThemeId>('tashkent');
+  const [wanted, setWanted] = useState<SeasonId | undefined>();
   const [minutes, setMinutes] = useState(3);
   const [opponents, setOpponents] = useState(5);
   const [items, setItems] = useState(true);
@@ -48,14 +51,17 @@ export default function Setup({ save, onBack, onGarage, onProfile, onDifficulty,
   const car = getCar(save.selectedCar);
   const paint = save.paints[car.id];
 
+  // the season stays chosen from map to map; a place without it shows itself as it is known
+  const here = mode === 'battle' ? ({ mapId: 'arena', theme: arenaTheme } as const) : { mapId, theme: RACE_MAPS.find((x) => x.id === mapId)!.theme };
+  const season = seasonFor(here.mapId, here.theme, wanted);
+
   const start = () => {
     // combat race and score attack are about the abilities: they are always on there
-    const common = { difficulty, opponents, items: mode === 'race' ? items : true };
+    const common = { difficulty, opponents, items: mode === 'race' ? items : true, season };
     if (mode !== 'battle') {
-      const m = RACE_MAPS.find((x) => x.id === mapId)!;
-      onStart({ mapId, theme: m.theme, mode: mode === 'combat' ? { kind: 'combat', laps } : { kind: 'race', laps }, ...common });
+      onStart({ ...here, mode: mode === 'combat' ? { kind: 'combat', laps } : { kind: 'race', laps }, ...common });
     } else {
-      onStart({ mapId: 'arena', theme: arenaTheme, mode: { kind: 'battle', duration: minutes * 60 }, ...common });
+      onStart({ ...here, mode: { kind: 'battle', duration: minutes * 60 }, ...common });
     }
   };
 
@@ -134,7 +140,7 @@ export default function Setup({ save, onBack, onGarage, onProfile, onDifficulty,
           <>
             <section>
               <h2 className="mb-3 font-display text-lg uppercase tracking-wider text-white/80">{t('setup.track')}</h2>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                 {RACE_MAPS.map((m, i) => {
                   const th = THEMES[m.theme];
                   const active = m.id === mapId;
@@ -156,15 +162,17 @@ export default function Setup({ save, onBack, onGarage, onProfile, onDifficulty,
                       </div>
                       <div className="bg-black/40 p-3">
                         <div className="font-display text-base">{mapName(m)}</div>
-                        <div className="text-xs font-bold uppercase tracking-wider" style={{ color: th.accent }}>
-                          {themeName(m.theme)}
-                        </div>
+                        <div className="text-sm">{seasonsOf(m.id, m.theme).map((s) => SEASON_INFO[s].emoji).join(' ')}</div>
                         <div className="mt-1 line-clamp-2 text-xs text-white/60">{mapDesc(m)}</div>
                       </div>
                     </button>
                   );
                 })}
               </div>
+            </section>
+            <section>
+              <h2 className="mb-3 font-display text-lg uppercase tracking-wider text-white/80">{t('setup.season')}</h2>
+              <SeasonPicker {...here} value={season} onPick={setWanted} />
             </section>
             <div className="grid gap-6 lg:grid-cols-3">
               <section>
@@ -224,6 +232,10 @@ export default function Setup({ save, onBack, onGarage, onProfile, onDifficulty,
                   </button>
                 ))}
               </div>
+            </section>
+            <section>
+              <h2 className="mb-3 font-display text-lg uppercase tracking-wider text-white/80">{t('setup.season')}</h2>
+              <SeasonPicker {...here} value={season} onPick={setWanted} />
             </section>
             <div className="grid gap-6 lg:grid-cols-[2fr_1fr]">
               <section>

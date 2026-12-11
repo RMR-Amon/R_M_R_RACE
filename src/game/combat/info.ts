@@ -1,20 +1,19 @@
 /**
- * How the abilities look to the player: colour and the texts of both directions. The pictures are
- * vector glyphs (icons.ts), drawn by components/AbilityIcon.tsx in menus and the HUD and onto the
- * pickup blocks on the road. Shared by the HUD, the pickups and the profile page.
+ * How the abilities look to the player: the colour of each (the neon of its icon, see icons.ts) and
+ * the texts of both directions. Shared by the HUD, the pickups, the effects and the profile page.
  */
 import { t, type TKey } from '../../i18n';
 import { ABILITY_IDS, type AbilityId } from './config';
 
 export const ABILITY_INFO: Record<AbilityId, { color: string }> = {
-  shunt: { color: '#ef4444' },
-  barge: { color: '#f97316' },
-  bolt: { color: '#facc15' },
-  repair: { color: '#22c55e' },
-  shock: { color: '#06b6d4' },
-  shield: { color: '#3b82f6' },
-  mine: { color: '#a855f7' },
-  nitro: { color: '#ec4899' },
+  shunt: { color: '#ff2038' },
+  bolt: { color: '#ff2aa8' },
+  barge: { color: '#9d3bff' },
+  mine: { color: '#ffae19' },
+  shock: { color: '#1fb2ff' },
+  nitro: { color: '#2fe62a' },
+  shield: { color: '#f8fafc' },
+  repair: { color: '#f5ee1a' },
 };
 
 export const ABILITY_LIST: readonly AbilityId[] = ABILITY_IDS;

@@ -1,8 +1,8 @@
 /**
  * The moving parts of one car, configured per car: nitro flames at the car's own exhaust pipes,
- * suspension that compresses on landings and bumps, engine vibration, the shield bubble / rear
- * barrier, and the damage states (darker paint, smoke from where the engine sits, a sagging body
- * when the car is disabled).
+ * suspension that compresses on landings and bumps, engine vibration, the shield (a shell shaped
+ * like the car, see shell.ts) and electric arcs, and the damage states (darker paint, smoke from
+ * where the engine sits, a sagging body when the car is disabled).
  *
  * The configuration comes from the car's class and is varied per car, so no two models move or burn
  * exactly alike. Geometries and materials shared by all cars are made once per race (RigAssets);
@@ -11,6 +11,7 @@
 import * as THREE from 'three';
 import type { BodyType, CarDef, EngineKind } from './types';
 import type { CarModel } from './cars/core';
+import { arcMaterial, buildShell, shieldMaterial, type Shell, type ShieldUniforms } from './shell';
 
 export interface VehicleFxConfig {
   /** nitro flame: outer colour, core colour, length and width (car units) */
@@ -60,7 +61,8 @@ export function vehicleConfig(def: CarDef, model: Pick<CarModel, 'length' | 'whe
 /** geometries / materials every car of a race shares */
 export interface RigAssets {
   flameGeo: THREE.ConeGeometry;
-  bubbleGeo: THREE.SphereGeometry;
+  /** the shell of every car model, by car id */
+  shells: Map<string, Shell>;
   flameMats: Map<string, THREE.MeshBasicMaterial>;
   dispose(): void;
 }
@@ -70,15 +72,16 @@ export function makeRigAssets(): RigAssets {
   const flameGeo = new THREE.ConeGeometry(1, 1, 10, 1, true);
   flameGeo.rotateX(-Math.PI / 2);
   flameGeo.translate(0, 0, -0.5);
-  const bubbleGeo = new THREE.SphereGeometry(3.2, 24, 16);
+  const shells = new Map<string, Shell>();
   const flameMats = new Map<string, THREE.MeshBasicMaterial>();
   return {
     flameGeo,
-    bubbleGeo,
+    shells,
     flameMats,
     dispose() {
       flameGeo.dispose();
-      bubbleGeo.dispose();
+      for (const x of shells.values()) x.geometry.dispose();
+      shells.clear();
       for (const m of flameMats.values()) m.dispose();
       flameMats.clear();
     },
@@ -98,7 +101,7 @@ function flameMat(a: RigAssets, color: string) {
 export interface RigState {
   /** nitro burning (0..1) */
   nitro: number;
-  /** 0 none, 1 bubble, -1 rear barrier; `shieldLeft` 0..1 makes it flicker when it is about to go */
+  /** 0 none, 1 all around, -1 rear barrier; `shieldLeft` 0..1 makes it flicker when it is about to go */
   shield: 0 | 1 | -1;
   shieldLeft: number;
   /** health 0..1 */
@@ -106,12 +109,22 @@ export interface RigState {
   disabled: boolean;
   /** engine revs 0..1 (vibration) */
   revs: number;
+  /** electric arcs over the body (0..1) and their colour */
+  arc: number;
+  arcColor: number;
 }
+
+/** seconds the shield takes to close from the roof to the road */
+const SHIELD_CLOSE = 0.35;
 
 export class VehicleRig {
   readonly config: VehicleFxConfig;
-  readonly bubble: THREE.Mesh;
-  private readonly bubbleMat: THREE.MeshStandardMaterial;
+  private readonly shield: THREE.Mesh;
+  private readonly shieldMat: THREE.ShaderMaterial;
+  private readonly arcs: THREE.Mesh;
+  private readonly arcMat: THREE.ShaderMaterial;
+  /** seconds since the shield went up */
+  private shieldAge = 0;
   private readonly flames: { outer: THREE.Mesh; core: THREE.Mesh }[] = [];
   private readonly holders: { o: THREE.Object3D; y: number }[] = [];
   private readonly bodyY: number;
@@ -129,6 +142,9 @@ export class VehicleRig {
     assets: RigAssets,
   ) {
     this.config = vehicleConfig(def, model);
+    // the car's own shell, measured once per car model (before the flames hang on the body: they are not part of it)
+    let shell = assets.shells.get(def.id);
+    if (!shell) assets.shells.set(def.id, (shell = buildShell(model)));
     const f = this.config.flame;
     const outer = flameMat(assets, f.color);
     const core = flameMat(assets, f.core);
@@ -148,20 +164,23 @@ export class VehicleRig {
     const paintMesh = model.body.getObjectByName('paint') as THREE.Mesh | undefined;
     this.paint = (paintMesh?.material as THREE.MeshStandardMaterial | undefined) ?? null;
     if (this.paint) this.paintColor.copy(this.paint.color);
-    this.bubbleMat = new THREE.MeshStandardMaterial({
-      color: '#7dd3fc',
-      emissive: '#38bdf8',
-      emissiveIntensity: 0.9,
-      transparent: true,
-      opacity: 0.28,
-      depthWrite: false,
-      roughness: 0.1,
-      side: THREE.DoubleSide,
-    });
-    this.bubble = new THREE.Mesh(assets.bubbleGeo, this.bubbleMat);
-    this.bubble.position.y = 1.0;
-    this.bubble.visible = false;
-    model.root.add(this.bubble);
+    // ---- shield and arcs are drawn on it
+    this.shieldMat = shieldMaterial(shell);
+    this.shield = new THREE.Mesh(shell.geometry, this.shieldMat);
+    this.arcMat = arcMaterial();
+    this.arcs = new THREE.Mesh(shell.geometry, this.arcMat);
+    // after the windows (glass is drawn at 2)
+    this.shield.renderOrder = 4;
+    this.arcs.renderOrder = 3;
+    for (const o of [this.shield, this.arcs]) {
+      o.visible = false;
+      model.body.add(o);
+    }
+  }
+
+  /** something hit the shield: it flashes */
+  shieldHit() {
+    (this.shieldMat.uniforms as ShieldUniforms).flash.value = 1;
   }
 
   /** a landing or a knock: the body is pushed down with this speed (m/s) */
@@ -201,19 +220,29 @@ export class VehicleRig {
       f.core.scale.set(fl.width * 0.5, fl.width * 0.5, len * 0.62);
     }
 
-    // ---- shield: a bubble, or a barrier behind the car; it flickers in its last second
+    // ---- shield: closes over the car from the roof down, flickers in its last second
+    const u = this.shieldMat.uniforms as ShieldUniforms;
     if (s.shield !== this.shownShield) {
       this.shownShield = s.shield;
-      const rear = s.shield < 0;
-      this.bubbleMat.color.set(rear ? '#fcd34d' : '#7dd3fc');
-      this.bubbleMat.emissive.set(rear ? '#f59e0b' : '#38bdf8');
-      this.bubble.position.set(0, 1.0, rear ? -1.4 : 0);
+      this.shieldAge = 0;
+      u.flash.value = 0;
+      u.rear.value = s.shield < 0 ? 1 : 0;
     }
-    this.bubble.visible = s.shield !== 0 && (s.shieldLeft > 0.15 || Math.sin(time * 20) > 0);
-    if (this.bubble.visible) {
-      const pulse = 1 + Math.sin(time * 6) * 0.04;
-      if (s.shield < 0) this.bubble.scale.set(pulse * 1.05, pulse * 0.8, pulse * 0.55);
-      else this.bubble.scale.setScalar(pulse);
+    this.shield.visible = s.shield !== 0;
+    if (this.shield.visible) {
+      this.shieldAge += dt;
+      u.time.value = time;
+      u.reveal.value = Math.min(1, this.shieldAge / SHIELD_CLOSE);
+      u.flash.value = Math.max(0, u.flash.value - dt * 3);
+      u.power.value = s.shieldLeft < 1 ? 0.35 + 0.65 * Math.abs(Math.sin(time * 13)) : 1;
+    }
+
+    // ---- arcs after a shock wave or a shock field
+    this.arcs.visible = s.arc > 0.01;
+    if (this.arcs.visible) {
+      this.arcMat.uniforms.time.value = time;
+      this.arcMat.uniforms.power.value = s.arc;
+      (this.arcMat.uniforms.color.value as THREE.Color).set(s.arcColor);
     }
 
     // ---- damage: the paint darkens as the health goes (updated in steps, not every frame)
@@ -222,12 +251,15 @@ export class VehicleRig {
       this.shownHealth = h;
       const dark = h >= 0.6 ? 1 : 0.55 + 0.45 * (h / 0.6);
       this.paint.color.copy(this.paintColor).multiplyScalar(dark);
+      this.model.surf.paint.value = dark;
     }
   }
 
   dispose() {
-    this.bubbleMat.dispose();
-    this.bubble.removeFromParent();
+    this.shieldMat.dispose();
+    this.arcMat.dispose();
+    this.shield.removeFromParent();
+    this.arcs.removeFromParent();
     for (const f of this.flames) {
       f.outer.removeFromParent();
       f.core.removeFromParent();

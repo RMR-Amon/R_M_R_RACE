@@ -9,14 +9,14 @@ export const GAME_ID = 'RMR_race';
  * LAN wire protocol. Hosts and players must speak the same protocol and run the same game data
  * (see compat.ts); the version string alone never decides.
  */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 /**
  * online servers and clients must agree on this number. Raise it (and deploy the Worker together with
  * the site) when the messages, the tracks or the cars change; ordinary site updates leave it alone.
  */
-export const ONLINE_PROTOCOL = 5;
+export const ONLINE_PROTOCOL = 6;
 /** shown in the room list and in version errors */
-export const GAME_VERSION = '2.0.0';
+export const GAME_VERSION = '2.1.0';
 
 /** the desktop app (LAN host for Windows) is published as a GitHub release */
 export const RELEASES_REPO = 'RMR-Amon/R_M_R_RACE';

@@ -101,13 +101,12 @@ export default function Profile({ save, update, onBack }: Props) {
         {/* ---- statistics */}
         <section>
           <h2 className="mb-3 font-display text-lg uppercase tracking-wider text-white/80">{t('profile.stats')}</h2>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
             <Stat label={t('profile.races')} value={save.races} />
             <Stat label={t('profile.wins')} value={save.wins} />
             <Stat label={t('profile.winRate')} value={`${save.races ? Math.round((save.wins / save.races) * 100) : 0}%`} />
-            <Stat label={t('profile.combatPoints')} value={save.combatPoints} />
+            <Stat label={t('profile.hits')} value={`🎯 ${save.hits}`} />
             <Stat label={t('profile.distance')} value={t('profile.km', { n: (save.distance / 1000).toFixed(1) })} />
-            <Stat label={t('res.combatPts')} value={`🎯 ${save.hits}`} />
           </div>
         </section>
 

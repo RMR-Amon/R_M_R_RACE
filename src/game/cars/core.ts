@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { TessellateModifier } from 'three/examples/jsm/modifiers/TessellateModifier.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import type { SurfUniforms } from '../meshOpt';
 import type { CarDef, Quality } from '../types';
 import { T, rodGeo, roundBox } from '../meshKit';
 import { canvasTexture } from '../textures';
@@ -28,6 +29,12 @@ export interface CarModel {
   door: THREE.Vector3;
   driverScale: number;
   materials: THREE.Material[];
+  /** brake lights and damage of the parts that share one material */
+  surf: SurfUniforms;
+  /** everything that is drawn up close only (see setDetail) */
+  detail: THREE.Object3D[];
+  /** races only: the simple shapes for the distance, and the one that casts the shadow */
+  far: { near: THREE.Mesh; tiny: THREE.Mesh; caster: THREE.Mesh } | null;
 }
 
 /*

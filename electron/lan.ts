@@ -41,7 +41,7 @@ export class LanController {
     if (this.starting) return this.starting;
     this.starting = (async () => {
       try {
-        this.srv = (await launchServer({ port: NET.HTTP_PORT, udpPort: NET.DISCOVERY_PORT, distDir: this.distDir })).srv;
+        this.srv = (await launchServer({ port: NET.HTTP_PORT, udpPort: NET.DISCOVERY_PORT, distDir: this.distDir, firewall: true })).srv;
         this.error = null;
       } catch (e) {
         this.error = String((e as Error)?.message ?? e);

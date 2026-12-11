@@ -13,10 +13,9 @@ export type Dir = 1 | -1;
 export type DamageKind = 'projectile' | 'explosion' | 'collision' | 'environment' | 'hazard';
 
 export interface AbilityRules {
-  /** charges one pickup gives */
+  /** uses one pickup gives: 1, except the bolts (three bullets, one per press). Pickups never stack:
+   *  picking the same ability up again takes another slot */
   charges: number;
-  /** most charges one slot can hold (picking the same ability up again tops it up) */
-  maxCharges: number;
   /** seconds before this ability can be used again by the same player */
   cooldown: number;
   /** relative pickup frequency */
@@ -26,33 +25,34 @@ export interface AbilityRules {
 export const COMBAT_RULES = {
   /** inventory */
   SLOTS: 3,
-  /** shortest time between two activations of any ability (s) */
+  /** shortest time between two activations of any ability (s); an ability that reloads faster waits less */
   GLOBAL_COOLDOWN: 0.35,
 
   ABILITIES: {
-    shunt: { charges: 1, maxCharges: 2, cooldown: 1.0, weight: 1.0 },
-    bolt: { charges: 1, maxCharges: 2, cooldown: 0.6, weight: 1.3 },
-    barge: { charges: 1, maxCharges: 2, cooldown: 1.0, weight: 1.0 },
-    mine: { charges: 1, maxCharges: 3, cooldown: 0.5, weight: 1.1 },
-    shock: { charges: 1, maxCharges: 1, cooldown: 2.0, weight: 0.6 },
-    nitro: { charges: 2, maxCharges: 3, cooldown: 0.4, weight: 1.3 },
-    shield: { charges: 1, maxCharges: 2, cooldown: 1.0, weight: 1.0 },
-    repair: { charges: 1, maxCharges: 2, cooldown: 3.0, weight: 0.8 },
+    shunt: { charges: 1, cooldown: 1.0, weight: 1.0 },
+    // three bullets, one per press; as fast as a player can press
+    bolt: { charges: 3, cooldown: 0.16, weight: 1.3 },
+    barge: { charges: 1, cooldown: 1.0, weight: 1.0 },
+    mine: { charges: 1, cooldown: 0.5, weight: 1.1 },
+    shock: { charges: 1, cooldown: 2.0, weight: 0.6 },
+    nitro: { charges: 1, cooldown: 0.4, weight: 1.5 },
+    shield: { charges: 1, cooldown: 1.0, weight: 1.0 },
+    repair: { charges: 1, cooldown: 3.0, weight: 0.8 },
   } satisfies Record<AbilityId, AbilityRules>,
 
   SHUNT: {
-    /** forward: homing energy projectile */
-    SPEED_START: 58,
-    SPEED_MAX: 86,
-    SPEED_GAIN: 30,
+    /** forward: homing rocket; always faster than a car on nitro */
+    SPEED_START: 70,
+    SPEED_MAX: 106,
+    SPEED_GAIN: 36,
     /** a target must be this far ahead along the road (m), and at most RANGE */
     MIN_LEAD: 7,
-    RANGE: 380,
-    /** self-destructs after (s) */
-    LIFE: 6,
+    RANGE: 450,
+    /** self-destructs after (s): the countdown over the rocket and in the HUD */
+    LIFE: 9,
     /** turn rate while following the road / on the final approach (rad/s) */
-    TURN: 4.5,
-    TURN_FINAL: 3.0,
+    TURN: 5.2,
+    TURN_FINAL: 3.6,
     /** a drift at least this good (0..1) within DODGE_RANGE shakes off the lock */
     DODGE_DRIFT: 0.55,
     DODGE_RANGE: 16,
@@ -65,14 +65,12 @@ export const COMBAT_RULES = {
      * added to the car's: the rival drives into it, so it needs less speed to close in.
      */
     BACK_SPEED_START: 40,
-    BACK_SPEED_MAX: 64,
-    BACK_RANGE: 240,
+    BACK_SPEED_MAX: 66,
+    BACK_RANGE: 260,
     BACK_DAMAGE: 30,
   },
 
   BOLT: {
-    SHOTS: 3,
-    INTERVAL: 0.12,
     /** forward speed is added to the car's own; backward shots fly at a fixed ground speed */
     SPEED: 120,
     SPEED_BACK: 105,
@@ -83,8 +81,6 @@ export const COMBAT_RULES = {
     HIT_RADIUS: 2.4,
     /** a shot this close to an enemy projectile destroys it */
     INTERCEPT_RADIUS: 2.2,
-    /** all three shots hitting the same car within this time is a precision bonus */
-    PRECISION_WINDOW: 0.8,
   },
 
   BARGE: {
@@ -96,9 +92,14 @@ export const COMBAT_RULES = {
     /** seconds from activation to the wave */
     DELAY: 0.15,
     /** sideways push (m/s) for an equal mass, scaled by the mass ratio */
-    PUSH: 14,
-    PUSH_BACK: 17,
-    DAMAGE: 14,
+    PUSH: 12,
+    PUSH_BACK: 15,
+    DAMAGE: 20,
+    /** a car caught by the wave sways for this long (s): its steering is thrown left and right by up
+     *  to SWAY_STEER of full lock and its tyres keep only SWAY_GRIP of their grip, both fading out */
+    SWAY: 1.6,
+    SWAY_STEER: 0.5,
+    SWAY_GRIP: 0.55,
     /** enemy projectiles and mines inside the wave are destroyed */
     CLEARS_PROJECTILES: true,
   },
@@ -213,7 +214,7 @@ export const COMBAT_RULES = {
 // ------------------------------------------------------------------------------------------ perks
 
 export type PerkId =
-  | 'shunt.lock' | 'shunt.track' | 'shunt.ammo'
+  | 'shunt.lock' | 'shunt.track' | 'shunt.power'
   | 'bolt.aim' | 'bolt.speed' | 'bolt.intercept'
   | 'barge.radius' | 'barge.brace' | 'barge.quick'
   | 'mine.life' | 'mine.sense' | 'mine.ammo'
@@ -235,7 +236,7 @@ export interface PerkDef {
 
 export type PerkMod =
   // shunt
-  | 'shuntRange' | 'shuntLife' | 'shuntTurn' | 'shuntSpeed' | 'shuntMaxCharges' | 'shuntDamage'
+  | 'shuntRange' | 'shuntLife' | 'shuntTurn' | 'shuntSpeed' | 'shuntDamage'
   // bolt
   | 'boltSpread' | 'boltSpeed' | 'boltIntercept' | 'boltDamage'
   // barge
@@ -245,17 +246,17 @@ export type PerkMod =
   // shock
   | 'shockLife' | 'shockSlow' | 'shockFields' | 'shockWarn' | 'shockDamage'
   // nitro
-  | 'nitroPull' | 'nitroTime' | 'nitroBrakeFloor' | 'nitroMaxCharges'
+  | 'nitroPull' | 'nitroTime' | 'nitroBrakeFloor'
   // shield
   | 'shieldCapacity' | 'shieldTime' | 'shieldProjectile'
   // repair
   | 'repairAmount' | 'repairCooldown' | 'repairCleanse';
 
 export const PERKS: PerkDef[] = [
-  // SHUNT: acquisition / tracking / capacity
+  // SHUNT: acquisition / tracking / warhead
   { id: 'shunt.lock', ability: 'shunt', mods: { shuntRange: 1.3, shuntSpeed: 0.92 } },
   { id: 'shunt.track', ability: 'shunt', mods: { shuntLife: 1.35, shuntTurn: 1.15, shuntDamage: 0.85 } },
-  { id: 'shunt.ammo', ability: 'shunt', mods: { shuntMaxCharges: 1, shuntDamage: 0.85 } },
+  { id: 'shunt.power', ability: 'shunt', mods: { shuntDamage: 1.25, shuntLife: 0.7 } },
   // BOLT: accuracy / speed / interception
   { id: 'bolt.aim', ability: 'bolt', mods: { boltSpread: 0, boltDamage: 0.9 } },
   { id: 'bolt.speed', ability: 'bolt', mods: { boltSpeed: 1.3, boltDamage: 0.9 } },
@@ -275,7 +276,7 @@ export const PERKS: PerkDef[] = [
   // NITRO: response / duration / air brake
   { id: 'nitro.response', ability: 'nitro', mods: { nitroPull: 1.3, nitroTime: 0.85 } },
   { id: 'nitro.long', ability: 'nitro', mods: { nitroTime: 1.35, nitroPull: 0.9 } },
-  { id: 'nitro.brake', ability: 'nitro', mods: { nitroBrakeFloor: 1.6, nitroMaxCharges: -1 } },
+  { id: 'nitro.brake', ability: 'nitro', mods: { nitroBrakeFloor: 1.6, nitroTime: 0.9 } },
   // SHIELD: capacity / duration / projectile resistance
   { id: 'shield.capacity', ability: 'shield', mods: { shieldCapacity: 1.35, shieldTime: 0.8 } },
   { id: 'shield.long', ability: 'shield', mods: { shieldTime: 1.4, shieldCapacity: 0.8 } },
@@ -290,12 +291,16 @@ export const PERK_IDS: readonly PerkId[] = PERKS.map((p) => p.id);
 /** perks a player takes into a race; at most one per ability */
 export const PERK_SLOTS = 2;
 
+/** perks of earlier versions and the perk that replaced each (a slot holds one charge since 2.1) */
+const OLD_PERKS: Record<string, PerkId> = { 'shunt.ammo': 'shunt.power' };
+
 /** a valid perk selection: known ids, at most PERK_SLOTS, one per ability */
 export function cleanPerks(v: unknown): PerkId[] {
   if (!Array.isArray(v)) return [];
   const out: PerkId[] = [];
   const seen = new Set<AbilityId>();
-  for (const id of v) {
+  for (const raw of v) {
+    const id = typeof raw === 'string' ? (OLD_PERKS[raw] ?? raw) : raw;
     const def = PERKS.find((p) => p.id === id);
     if (!def || seen.has(def.ability)) continue;
     seen.add(def.ability);
@@ -306,7 +311,7 @@ export function cleanPerks(v: unknown): PerkId[] {
 }
 
 /** the combined modifiers of a selection: multipliers multiply, additive mods add */
-const ADDITIVE: ReadonlySet<PerkMod> = new Set(['shuntMaxCharges', 'minePerPlayer', 'shockFields', 'nitroMaxCharges', 'repairCleanse']);
+const ADDITIVE: ReadonlySet<PerkMod> = new Set(['minePerPlayer', 'shockFields', 'repairCleanse']);
 export type PerkMods = Record<PerkMod, number>;
 export function perkMods(perks: readonly PerkId[]): PerkMods {
   const m = {} as PerkMods;
@@ -386,14 +391,21 @@ export const ANTI_FARM = {
   BLOCK_REPEAT: 3,
 };
 
+/**
+ * The combat modes count in plain numbers: a hit on a rival is worth HIT, destroying it KILL (the
+ * last hit included, not on top). Nothing else scores there and no combo multiplies it.
+ */
+export const HIT_POINTS = { HIT: 1, KILL: 3 } as const;
+
 /** match modes; TEAM is prepared in the rules but not offered in the menus yet */
 export type CombatMode = 'race' | 'combat' | 'score' | 'team';
-export const MODE_RULES: Record<CombatMode, { rankBy: 'place' | 'score'; friendlyFire: boolean; offered: boolean }> = {
+/** scoring: 'full' = racing, combat and skill points (SCORE, combos); 'hits' = HIT_POINTS only */
+export const MODE_RULES: Record<CombatMode, { rankBy: 'place' | 'score'; scoring: 'full' | 'hits'; friendlyFire: boolean; offered: boolean }> = {
   /** the first car over the line wins; combat and points still count */
-  race: { rankBy: 'place', friendlyFire: true, offered: true },
-  /** racing and fighting: the total score decides */
-  combat: { rankBy: 'score', friendlyFire: true, offered: true },
-  /** the arena: the highest score when the timer ends */
-  score: { rankBy: 'score', friendlyFire: true, offered: true },
-  team: { rankBy: 'score', friendlyFire: false, offered: false },
+  race: { rankBy: 'place', scoring: 'full', friendlyFire: true, offered: true },
+  /** a race where the fight decides: most hit points win, the race place breaks a tie */
+  combat: { rankBy: 'score', scoring: 'hits', friendlyFire: true, offered: true },
+  /** the arena: the most hit points when the timer ends */
+  score: { rankBy: 'score', scoring: 'hits', friendlyFire: true, offered: true },
+  team: { rankBy: 'score', scoring: 'hits', friendlyFire: false, offered: false },
 };

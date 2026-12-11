@@ -10,8 +10,9 @@
  */
 import { ARENA_MAP, RACE_MAPS } from '../data/maps';
 import { CARS, carParams } from '../data/cars';
+import { SEASON_RULES } from '../data/seasons';
 import { PHYSICS } from '../game/physics';
-import { ANTI_FARM, COMBAT_RULES, COMBO, MODE_RULES, PERKS, SCORE } from '../game/combat/config';
+import { ANTI_FARM, COMBAT_RULES, COMBO, HIT_POINTS, MODE_RULES, PERKS, SCORE } from '../game/combat/config';
 import { GAME_VERSION } from './config';
 
 /**
@@ -26,7 +27,7 @@ export const RULES_REV = 1;
  * the game, so it is written down here. `npm run test:rules` (section 4) builds all the tracks again
  * and fails when they no longer match it: after a deliberate change put the new value here.
  */
-export const TRACK_DIGEST = '5e60ca44';
+export const TRACK_DIGEST = '431b879e';
 
 /** FNV-1a, 32 bit: a fingerprint, not a security measure */
 export function fnv1a(text: string, seed = 0x811c9dc5): string {
@@ -55,7 +56,8 @@ export function contentHash(trackDigest: string): string {
         maps: [...RACE_MAPS, ARENA_MAP],
         cars: CARS.map((c) => ({ id: c.id, body: c.body, p: carParams(c) })),
         physics: PHYSICS,
-        combat: { rules: COMBAT_RULES, perks: PERKS, score: SCORE, combo: COMBO, farm: ANTI_FARM, modes: MODE_RULES },
+        seasons: SEASON_RULES,
+        combat: { rules: COMBAT_RULES, perks: PERKS, score: SCORE, combo: COMBO, farm: ANTI_FARM, hits: HIT_POINTS, modes: MODE_RULES },
       },
       stable,
     ),

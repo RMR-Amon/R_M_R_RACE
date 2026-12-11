@@ -81,6 +81,8 @@ const MIME: Record<string, string> = {
 const CSP = [
   "default-src 'self'",
   "script-src 'self'",
+  // the game socket runs in a small worker started from a blob (src/net/wire.ts)
+  "worker-src 'self' blob:",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' data: https://fonts.gstatic.com",
   "img-src 'self' data: blob:",

@@ -29,7 +29,7 @@ import { BatchSender, LocalSender, RemoteBuffer } from './sync';
 export interface RaceConn {
   readonly rtt: number;
   readonly state: 'connecting' | 'open' | 'reconnecting' | 'closed';
-  serverNow(): number;
+  serverNow(at?: number): number;
   send(msg: ClientMsg): void;
   sendBinary(buf: ArrayBuffer): void;
 }
@@ -103,9 +103,10 @@ export class RaceLink {
 
   // ------------------------------------------------------------------ incoming (called by the session)
 
-  onSnapshot(view: DataView) {
+  /** `at`: when it arrived (performance.now()), not when the page got round to it */
+  onSnapshot(view: DataView, at = performance.now()) {
     this.rxCount++;
-    const now = this.now();
+    const now = this.conn.serverNow(at);
     let newest = -Infinity;
     decodeSnapshot(view, this.scratch, (id, s) => {
       const b = this.remotes.get(id);

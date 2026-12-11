@@ -187,7 +187,7 @@ class NetSession {
       url,
       {
         onJson: (m) => mine() && this.onJson(m),
-        onBinary: (view) => mine() && this.link?.onSnapshot(view),
+        onBinary: (view, at) => mine() && this.link?.onSnapshot(view, at),
         onState: (s) => {
           if (!mine()) return;
           this.set({ conn: s });

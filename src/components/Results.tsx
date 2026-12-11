@@ -103,8 +103,8 @@ export default function Results({ result, gain = null, totalCoins, passed, onlin
           )}
         </div>
 
-        {/* the player's score by category */}
-        {me?.score && (
+        {/* a race: the player's score by category (in the combat modes only hits and kills count) */}
+        {me?.score && !byScore && (
           <div className="mt-4 grid w-full grid-cols-4 gap-2 text-center">
             {(
               [

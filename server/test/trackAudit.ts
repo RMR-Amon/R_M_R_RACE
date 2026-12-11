@@ -4,14 +4,15 @@
  *
  *   npx tsx server/test/trackAudit.ts [map id …]
  *
- * AUDIT_RUNS = races per map (default 6), AUDIT_OUT = file for the full JSON report.
+ * AUDIT_RUNS = races per map (default 6), AUDIT_OUT = file for the full JSON report, AUDIT_SEASON = one
+ * season for all races, AUDIT_ITEMS = 0 / 1 without / with abilities.
  * Half of the races send every bot through every shortcut. Exits with 1 when something is wrong.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
-import { ARENA_MAP, RACE_MAPS } from '../../src/data/maps';
+import { ARENA_MAP, RACE_MAPS, getMap } from '../../src/data/maps';
 import { Page, launchBrowser } from './cdp';
 import type { AuditOpts, AuditResult, Event } from './trackAuditPage';
 
@@ -36,12 +37,14 @@ async function main() {
       const res: AuditResult[] = [];
       for (let k = 0; k < RUNS; k++) {
         const battle = mapId === ARENA_MAP.id;
+        const seasons = getMap(mapId === ARENA_MAP.id ? 'tashkent' : mapId).seasons;
         const o: AuditOpts = {
           mapId,
+          season: (process.env.AUDIT_SEASON as (typeof seasons)[number]) ?? seasons[k % seasons.length],
           seed: 1000 + k * 17 + mapId.length,
           opponents: k % 3 === 0 ? 19 : k % 3 === 1 ? 11 : 7,
           laps: 2,
-          items: k % 4 !== 3,
+          items: process.env.AUDIT_ITEMS ? process.env.AUDIT_ITEMS === '1' : k % 4 !== 3,
           shortcut: k % 2 === 0 ? 1 : null,
           difficulty: (['hard', 'medium', 'impossible', 'easy'] as const)[k % 4],
           battle: battle ? 90 : undefined,

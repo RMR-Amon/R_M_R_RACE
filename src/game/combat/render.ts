@@ -1,18 +1,23 @@
 /**
- * Draws the combat: pickups on the road, homing rockets, bolts, mines (with their lob), shock
- * fields and the barge shock waves. It reads a CombatState, so it works the same
- * for the local world (single player) and the host's copy (LAN / online).
+ * Draws the combat: pickups on the road, homing rockets with their countdown, bolts, mines (with
+ * their lob), shock fields and the shock waves of the barge. It reads a CombatState, so it works the
+ * same for the local world (single player) and the host's copy (LAN / online).
  *
- * Every object comes from a pool that grows to the busiest moment of the race and is reused, and
- * all geometries / materials are made once: nothing is allocated per frame.
+ * All pickups together are three draw calls (blocks.ts). Every other object comes from a pool that
+ * grows to the busiest moment of the race and is reused, and all geometries / materials are made
+ * once: nothing is allocated per frame.
  */
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { makeLabel } from '../nameTag';
 import type { Particles } from '../particles';
-import { ABILITY_IDS, COMBAT_RULES as R, type AbilityId } from './config';
-import { drawAbilityBadge } from './icons';
+import { pose } from '../pose';
+import type { Track } from '../track';
+import { PickupBlocks } from './blocks';
+import { COMBAT_RULES as R } from './config';
+import { ShockFieldFx } from './field';
 import { ABILITY_INFO } from './info';
 import type { CombatState } from './view';
+import { ShockWave, WAVE_TIME, type WaveSource } from './wave';
 
 /** objects keyed by entity id; the ones not touched in a frame go back to the pool */
 class Pool<T extends THREE.Object3D> {
@@ -50,6 +55,10 @@ class Pool<T extends THREE.Object3D> {
   get size() {
     return this.used.size + this.free.length;
   }
+  each(fn: (o: T) => void) {
+    for (const o of this.used.values()) fn(o);
+    this.free.forEach(fn);
+  }
   /** one hidden object made in advance, so the game can compile its shader before the race */
   prime() {
     if (this.free.length || this.used.size) return;
@@ -62,31 +71,6 @@ class Pool<T extends THREE.Object3D> {
     this.parent.add(o);
     return o;
   }
-}
-
-/** a face of a pickup block: dark glass with a rim in the ability colour and its badge */
-function blockTexture(id: AbilityId, color: string) {
-  const S = 256;
-  const c = document.createElement('canvas');
-  c.width = c.height = S;
-  const ctx = c.getContext('2d')!;
-  const g = ctx.createLinearGradient(0, 0, 0, S);
-  g.addColorStop(0, 'rgba(40,44,66,0.95)');
-  g.addColorStop(1, 'rgba(8,10,20,0.95)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, S, S);
-  // rim, and a thin light line inside it
-  ctx.lineWidth = 16;
-  ctx.strokeStyle = color;
-  ctx.strokeRect(8, 8, S - 16, S - 16);
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = 'rgba(255,255,255,0.55)';
-  ctx.strokeRect(22, 22, S - 44, S - 44);
-  drawAbilityBadge(ctx, id, color, S / 2, S / 2, 184);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
 }
 
 function glowTexture() {
@@ -103,67 +87,35 @@ function glowTexture() {
 }
 
 const MINE_LOB_HEIGHT = 5;
-/** edge of a pickup block (m): taller than the cars, so a row reads from far away */
-const PICKUP_SIZE = 2.8;
-/**
- * The block's centre over the pickup point, and the road under it (the point is 1.4 m up). The
- * lift keeps the lowest corner of the bobbing, tilting block clear of the road. The ring on the
- * road (1.05–1.28 × the edge) is about where a car takes the pickup (PICKUPS.RADIUS).
- */
-const PICKUP_LIFT = 0.65;
-const PICKUP_GROUND = -1.35;
+/** the countdown over a rocket: readable this close, gone further away (m) */
+const LABEL_FAR = 190;
+/** the last seconds of a rocket are shown in red */
+const LABEL_LAST = 3;
 
 export class CombatFx {
   readonly group = new THREE.Group();
   private readonly geos: THREE.BufferGeometry[] = [];
   private readonly mats: THREE.Material[] = [];
   private readonly texs: THREE.Texture[] = [];
-  // ---- pickups: one block per spot (fixed for the race)
-  private pickupObjs: { g: THREE.Group; block: THREE.Mesh; halo: THREE.Sprite; ring: THREE.Mesh; scale: number; ability: AbilityId | null }[] = [];
-  private blockMat = {} as Record<AbilityId, THREE.MeshStandardMaterial>;
-  private ringMat = {} as Record<AbilityId, THREE.MeshBasicMaterial>;
-  private haloMat = {} as Record<AbilityId, THREE.SpriteMaterial>;
+  private readonly blocks: PickupBlocks;
   // ---- entities
   private shunts: Pool<THREE.Group>;
   private bolts: Pool<THREE.Group>;
   private mines: Pool<THREE.Group>;
-  private fields: Pool<THREE.Group>;
-  private waves: Pool<THREE.Mesh>;
-  private waveList: { id: number; x: number; y: number; z: number; r: number; t: number; color: THREE.Color }[] = [];
+  private fields: Pool<ShockFieldFx>;
+  private waves: Pool<ShockWave>;
+  private waveList: { id: number; car: WaveSource; heading: number; r: number; back: boolean; t: number }[] = [];
   private waveId = 1;
   private glow: THREE.Texture;
 
   constructor(
     scene: THREE.Scene,
     private readonly particles: Particles,
+    private readonly track: Track,
   ) {
     scene.add(this.group);
     this.glow = this.tex(glowTexture());
-    // a big rounded block with the ability's picture on every side, a glow around it and a ring on
-    // the road under it: readable from far away and clearly showing what it gives
-    const block = this.geo(new RoundedBoxGeometry(PICKUP_SIZE, PICKUP_SIZE, PICKUP_SIZE, 3, PICKUP_SIZE * 0.1));
-    const ring = this.geo(new THREE.RingGeometry(PICKUP_SIZE * 1.05, PICKUP_SIZE * 1.28, 40));
-    ring.rotateX(-Math.PI / 2);
-    for (const a of ABILITY_IDS) {
-      const col = ABILITY_INFO[a].color;
-      const face = this.tex(blockTexture(a, col));
-      this.blockMat[a] = this.mat(
-        new THREE.MeshStandardMaterial({ map: face, emissive: '#ffffff', emissiveMap: face, emissiveIntensity: 0.6, roughness: 0.32, metalness: 0.15, transparent: true, opacity: 0.97 }),
-      );
-      this.ringMat[a] = this.mat(new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide }));
-      this.haloMat[a] = this.mat(new THREE.SpriteMaterial({ map: this.glow, color: col, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }));
-    }
-    this.makePickupObjects = () => {
-      const g = new THREE.Group();
-      const b = new THREE.Mesh(block, this.blockMat.nitro);
-      b.castShadow = true;
-      const halo = new THREE.Sprite(this.haloMat.nitro);
-      halo.scale.setScalar(PICKUP_SIZE * 2.3);
-      const r = new THREE.Mesh(ring, this.ringMat.nitro);
-      g.add(halo, b, r);
-      this.group.add(g);
-      return { g, block: b, halo, ring: r, scale: 0, ability: null };
-    };
+    this.blocks = new PickupBlocks(this.group, this.glow);
 
     // ---- shunt: a homing rocket (built along +z, the way it flies): white body, red nose and fins,
     // a flame and a glow at the nozzle
@@ -223,14 +175,20 @@ export class CombatFx {
       halo.scale.setScalar(3.4);
       // a bit larger than life: readable from a few car lengths away
       g.scale.setScalar(1.35);
-      g.add(rocket, glow, halo);
+      // the seconds until it destroys itself
+      const label = makeLabel(150, 60);
+      label.sprite.name = 'label';
+      g.userData.count = label.draw;
+      this.ownedMats.push(label.sprite.material);
+      this.texs.push(label.sprite.material.map!);
+      g.add(rocket, glow, halo, label.sprite);
       return g;
     }, this.group);
 
     // ---- bolt: a stretched bright slug along its heading
     const slug = this.geo(new THREE.CapsuleGeometry(0.13, 1.9, 4, 8));
     slug.rotateX(Math.PI / 2);
-    const boltMat = this.mat(new THREE.MeshBasicMaterial({ color: '#fef9c3' }));
+    const boltMat = this.mat(new THREE.MeshBasicMaterial({ color: '#ffe4f5' }));
     const boltHalo = this.mat(new THREE.SpriteMaterial({ map: this.glow, color: ABILITY_INFO.bolt.color, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
     this.bolts = new Pool(() => {
       const g = new THREE.Group();
@@ -262,43 +220,14 @@ export class CombatFx {
       return g;
     }, this.group);
 
-
-    // ---- shock field: an electric column on the road (blinks while it warns, glows while live)
-    const column = this.geo(new THREE.CylinderGeometry(1, 1, 3.2, 28, 1, true));
-    column.translate(0, 1.6, 0);
-    const floor = this.geo(new THREE.CircleGeometry(1, 32));
-    floor.rotateX(-Math.PI / 2);
-    const shockCol = ABILITY_INFO.shock.color;
-    this.fields = new Pool(() => {
-      const g = new THREE.Group();
-      const c = new THREE.Mesh(column, new THREE.MeshBasicMaterial({ color: shockCol, transparent: true, opacity: 0.3, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
-      c.name = 'column';
-      const f = new THREE.Mesh(floor, new THREE.MeshBasicMaterial({ color: shockCol, transparent: true, opacity: 0.25, depthWrite: false }));
-      f.name = 'floor';
-      f.position.y = 0.06;
-      g.add(c, f);
-      this.owned(c, f);
-      return g;
-    }, this.group);
-
-    // ---- barge: a ring that sweeps outwards
-    const wave = this.geo(new THREE.RingGeometry(0.86, 1, 48));
-    wave.rotateX(-Math.PI / 2);
-    this.waves = new Pool(() => {
-      const m = new THREE.Mesh(wave, new THREE.MeshBasicMaterial({ color: ABILITY_INFO.barge.color, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
-      this.owned(m);
-      return m;
-    }, this.group);
+    this.fields = new Pool(() => new ShockFieldFx(), this.group);
+    this.waves = new Pool(() => new ShockWave(), this.group);
 
     // one hidden object of every kind exists from the start: the engine compiles their shaders
     // while the intro runs (Game.warmShaders), not when the first shot of the race appears
     for (const pool of [this.shunts, this.bolts, this.mines, this.fields, this.waves] as Pool<THREE.Object3D>[]) pool.prime();
-    const first = this.makePickupObjects();
-    first.g.visible = false;
-    this.pickupObjs.push(first);
   }
 
-  private makePickupObjects: () => CombatFx['pickupObjs'][number];
   private ownedMats: THREE.Material[] = [];
 
   /** per-object materials (opacity animated per object) are freed with the pool */
@@ -318,9 +247,16 @@ export class CombatFx {
     return t;
   }
 
-  /** a barge shock wave at (x, z) growing to `radius` */
-  wave(x: number, y: number, z: number, radius: number, color = ABILITY_INFO.barge.color) {
-    this.waveList.push({ id: this.waveId++, x, y, z, r: radius, t: 0, color: new THREE.Color(color) });
+  private readonly grade = { gx: 0, gz: 0 };
+
+  /** something lying on the road somewhere: square to its slope */
+  private lay(o: THREE.Object3D, x: number, z: number) {
+    pose(o, this.track.gradeAt(this.track.project(x, z), this.grade), 0);
+  }
+
+  /** the shock wave of a barge: spreads around `car` up to `radius` and moves with it (`back`: only behind it) */
+  wave(car: WaveSource, radius: number, back: boolean) {
+    this.waveList.push({ id: this.waveId++, car, heading: car.heading, r: radius, back, t: 0 });
   }
 
   /** objects in the pools (the performance test reads it) */
@@ -328,45 +264,28 @@ export class CombatFx {
     return this.shunts.size + this.bolts.size + this.mines.size + this.fields.size + this.waves.size;
   }
 
-  update(s: CombatState, time: number, dt: number) {
+  update(s: CombatState, time: number, dt: number, eye: THREE.Vector3) {
     const now = s.time;
-    // ---- pickups: spin, bob, grow back in after a respawn
-    while (this.pickupObjs.length < s.pickups.length) this.pickupObjs.push(this.makePickupObjects());
-    s.pickups.forEach((k, i) => {
-      const o = this.pickupObjs[i];
-      if (o.ability !== k.ability) {
-        o.ability = k.ability;
-        o.block.material = this.blockMat[k.ability];
-        o.halo.material = this.haloMat[k.ability];
-        o.ring.material = this.ringMat[k.ability];
-      }
-      o.scale = k.active ? Math.min(1, o.scale + dt * 3) : 0;
-      o.g.visible = o.scale > 0.01;
-      if (!o.g.visible) return;
-      const e = 1 - (1 - o.scale) ** 3;
-      // the block floats over the road (its bottom stays clear of it) and turns slowly
-      const bob = Math.sin(time * 2.4 + i) * 0.18;
-      o.g.position.set(k.x, k.y + PICKUP_LIFT + bob, k.z);
-      o.g.scale.setScalar(e);
-      o.block.rotation.set(Math.sin(time * 1.3 + i) * 0.12, time * 1.1 + i, 0);
-      // the ring stays on the road
-      o.ring.position.y = (PICKUP_GROUND - PICKUP_LIFT - bob) / Math.max(0.05, e);
-    });
-
+    this.blocks.update(s.pickups, time, dt, eye);
     // ---- shots
     this.shunts.begin();
     this.bolts.begin();
     for (const sh of s.shots) {
       const pool = sh.kind === 'bolt' ? this.bolts : this.shunts;
-      const { o } = pool.get(sh.id);
+      const { o, fresh } = pool.get(sh.id);
+      // nose up or down hill, as it flies
+      const far = fresh ? 0 : Math.hypot(sh.x - o.position.x, sh.z - o.position.z);
+      const climb = far > 0.2 ? Math.atan2(sh.y - o.position.y, far) : 0;
+      const pitch = fresh ? 0 : o.rotation.x + (-climb - o.rotation.x) * (1 - Math.exp(-10 * dt));
       o.position.set(sh.x, sh.y, sh.z);
-      o.rotation.set(0, sh.heading, 0);
+      o.rotation.set(pitch, sh.heading, 0, 'YXZ');
       if (sh.kind === 'bolt') continue;
       // the rocket rolls around its axis and its flame flickers
       const rocket = o.getObjectByName('rocket');
       if (rocket) rocket.rotation.z = time * 9 + sh.id;
       const flame = o.getObjectByName('flame');
       if (flame) flame.scale.set(1, 1, 0.75 + Math.random() * 0.5);
+      this.countdown(o, sh.life, eye);
       // fire and smoke behind the nozzle
       const bx = sh.x - Math.sin(sh.heading) * 1.4;
       const bz = sh.z - Math.cos(sh.heading) * 1.4;
@@ -381,14 +300,22 @@ export class CombatFx {
     // ---- mines: lobbed in an arc, then lying armed (the lamp blinks faster once armed)
     this.mines.begin();
     for (const m of s.mines) {
-      const { o } = this.mines.get(m.id);
+      const { o, fresh } = this.mines.get(m.id);
+      if (fresh) {
+        o.userData.fromY = this.track.levelAt(this.track.project(m.fromX, m.fromZ));
+        o.userData.lies = false;
+      }
       if (now < m.landAt && m.landAt > m.launchedAt) {
         const k = Math.max(0, Math.min(1, (now - m.launchedAt) / (m.landAt - m.launchedAt)));
-        o.position.set(m.fromX + (m.x - m.fromX) * k, m.y + 4 * k * (1 - k) * MINE_LOB_HEIGHT + 0.15, m.fromZ + (m.z - m.fromZ) * k);
+        const y = o.userData.fromY + (m.y - o.userData.fromY) * k;
+        o.position.set(m.fromX + (m.x - m.fromX) * k, y + 4 * k * (1 - k) * MINE_LOB_HEIGHT + 0.15, m.fromZ + (m.z - m.fromZ) * k);
         o.rotation.set(k * 9, 0, k * 5);
       } else {
         o.position.set(m.x, m.y + 0.15, m.z);
-        o.rotation.set(0, time * 0.5, 0);
+        if (!o.userData.lies) {
+          o.userData.lies = true;
+          this.lay(o, m.x, m.z);
+        } else o.rotateY(dt * 0.5);
       }
       const armed = now >= m.armAt;
       const lamp = o.getObjectByName('lamp') as THREE.Mesh;
@@ -401,20 +328,13 @@ export class CombatFx {
     }
     this.mines.end();
 
-    // ---- shock fields: warning blink, live glow with sparks, fade out
+    // ---- shock fields: a warning, then lightning with sparks, then they fade out
     this.fields.begin();
     for (const f of s.fields) {
-      const { o } = this.fields.get(f.id);
-      o.position.set(f.x, f.y, f.z);
-      o.scale.set(f.radius, 1, f.radius);
+      const { o, fresh } = this.fields.get(f.id);
+      if (fresh) this.lay(o, f.x, f.z);
       const live = now >= f.liveAt;
-      const fade = Math.max(0, Math.min(1, (f.dieAt - now) / 0.8));
-      const col = o.getObjectByName('column') as THREE.Mesh;
-      const flo = o.getObjectByName('floor') as THREE.Mesh;
-      const blink = Math.sin(time * 18) > 0 ? 1 : 0.25;
-      (col.material as THREE.MeshBasicMaterial).opacity = (live ? 0.32 + Math.sin(time * 30) * 0.08 : 0.16 * blink) * fade;
-      (flo.material as THREE.MeshBasicMaterial).opacity = (live ? 0.3 : 0.12 * blink) * fade;
-      col.visible = live || blink > 0.5;
+      o.show(f.x, f.y, f.z, f.radius, live, Math.max(0, Math.min(1, (f.dieAt - now) / 0.8)), time);
       if (live && Math.random() < 0.6) {
         const a = Math.random() * Math.PI * 2;
         const rr = Math.random() * f.radius;
@@ -423,29 +343,49 @@ export class CombatFx {
     }
     this.fields.end();
 
-    // ---- barge waves
+    // ---- shock waves
     this.waves.begin();
     for (let i = this.waveList.length - 1; i >= 0; i--) {
       const w = this.waveList[i];
       w.t += dt;
-      const k = w.t / 0.4;
-      if (k >= 1) {
+      if (w.t >= WAVE_TIME) {
         this.waveList.splice(i, 1);
         continue;
       }
       const { o } = this.waves.get(w.id);
-      const r = 2 + (w.r - 2) * (1 - (1 - k) ** 2);
-      o.position.set(w.x, w.y + 0.4, w.z);
-      o.scale.setScalar(r);
-      const m = o.material as THREE.MeshBasicMaterial;
-      m.color.copy(w.color);
-      m.opacity = 0.85 * (1 - k);
+      const edge = o.show(w.car, w.heading, w.r, w.back, w.t, time);
+      // sparks jump off the ring while it grows
+      if (edge > 0)
+        for (let n = 0; n < 3; n++) {
+          const a = w.back ? w.heading + Math.PI + (Math.random() - 0.5) * 2 * R.BARGE.CONE_BACK : Math.random() * Math.PI * 2;
+          const sx = Math.sin(a);
+          const sz = Math.cos(a);
+          const v = 9 + Math.random() * 10;
+          this.particles.emit(w.car.x + sx * edge, w.car.y + 0.3, w.car.z + sz * edge, sx * v, 2 + Math.random() * 4, sz * v, Math.random() > 0.55 ? '#ffd166' : '#c9b6ff', 0.4, 0.35, 12);
+        }
     }
     this.waves.end();
   }
 
+  /** the seconds left over a rocket: the same size on screen at any distance, red at the end */
+  private countdown(o: THREE.Object3D, life: number, eye: THREE.Vector3) {
+    const label = o.getObjectByName('label') as THREE.Sprite;
+    const dist = eye.distanceTo(o.position);
+    label.visible = dist < LABEL_FAR;
+    if (!label.visible) return;
+    const grow = Math.min(5, Math.max(0.8, dist / 24));
+    label.scale.set(1.75 * grow, 0.7 * grow, 1);
+    label.position.y = 0.75 + 0.45 * grow;
+    (o.userData.count as ReturnType<typeof makeLabel>['draw'])(`⏱ ${life.toFixed(1)}`, life <= LABEL_LAST ? 'rgba(220,38,38,0.95)' : 'rgba(10,12,26,0.82)');
+  }
+
   dispose() {
     this.group.removeFromParent();
+    this.blocks.dispose();
+    this.waves.each((w) => w.dispose());
+    ShockWave.disposeShared();
+    this.fields.each((f) => f.dispose());
+    ShockFieldFx.disposeShared();
     for (const g of this.geos) g.dispose();
     for (const m of [...this.mats, ...this.ownedMats]) m.dispose();
     for (const t of this.texs) t.dispose();

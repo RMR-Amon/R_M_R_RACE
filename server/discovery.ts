@@ -14,14 +14,14 @@
 import dgram from 'node:dgram';
 import { GAME_ID, GAME_VERSION, NET, PROTOCOL_VERSION } from '../src/net/config';
 import { CONTENT_HASH } from '../src/net/compat';
-import { cleanName, isInt, isObj, type DiscoveredRoom, type RoomListing } from '../src/net/protocol';
+import { cleanName, cleanTheme, isInt, isObj, type DiscoveredRoom, type RoomListing } from '../src/net/protocol';
+import { seasonFor } from '../src/data/maps';
 import { RACE_MAP_IDS } from './gameData';
 import { lanInterfaces, isLanAddress, plainIp, subnetRank, type LanInterface } from './netInfo';
 import { log } from './log';
 
 const MAX_PACKET = 2048;
 const MAX_ROOMS_PER_PACKET = 8;
-const THEMES = ['city', 'desert', 'ocean', 'pixel', 'candy'];
 
 interface Seen {
   listing: RoomListing;
@@ -227,6 +227,8 @@ function cleanListing(v: unknown): Bare | null {
   if (!isObj(v) || typeof v.roomId !== 'string' || !/^[0-9a-f]{8}$/.test(v.roomId)) return null;
   if (!isInt(v.players, 0, NET.MAX_PLAYERS) || !isInt(v.max, NET.MIN_PLAYERS, NET.MAX_PLAYERS)) return null;
   const status = v.status === 'loading' || v.status === 'racing' ? v.status : 'lobby';
+  const mapId = typeof v.mapId === 'string' && (RACE_MAP_IDS.includes(v.mapId) || v.mapId === 'arena') ? v.mapId : RACE_MAP_IDS[0];
+  const theme = cleanTheme(v.theme);
   return {
     roomId: v.roomId,
     name: cleanName(v.name, 24, 'Room'),
@@ -234,9 +236,10 @@ function cleanListing(v: unknown): Bare | null {
     players: v.players,
     max: v.max,
     status,
-    mode: v.mode === 'battle' ? 'battle' : 'race',
-    mapId: typeof v.mapId === 'string' && (RACE_MAP_IDS.includes(v.mapId) || v.mapId === 'arena') ? v.mapId : RACE_MAP_IDS[0],
-    theme: THEMES.includes(v.theme as string) ? (v.theme as RoomListing['theme']) : 'city',
+    mode: v.mode === 'battle' ? 'battle' : v.mode === 'combat' ? 'combat' : 'race',
+    mapId,
+    theme,
+    season: seasonFor(mapId, theme, v.season as RoomListing['season']),
     laps: isInt(v.laps, 1, 5) ? v.laps : 3,
     minutes: isInt(v.minutes, 1, 10) ? v.minutes : 3,
     private: v.private === true,

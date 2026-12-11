@@ -11,9 +11,11 @@ import { getMap } from '../../src/data/maps';
 import { Game } from '../../src/game/engine';
 import { makeRng } from '../../src/game/rng';
 import { CURB_W, SC_CURB, SC_HALF, SC_NOSE } from '../../src/game/track';
+import type { SeasonId } from '../../src/data/seasons';
 import type { RaceConfig } from '../../src/game/types';
 
 export interface AuditOpts {
+  season?: SeasonId;
   mapId: string;
   seed: number;
   opponents: number;
@@ -62,6 +64,7 @@ type AnyGame = Record<string, any>;
   const cfg: RaceConfig = {
     mapId: o.mapId,
     theme: map.theme,
+    season: o.season,
     mode: o.battle ? { kind: 'battle', duration: o.battle } : { kind: 'race', laps: o.laps },
     carId: CARS[rng.int(0, CARS.length - 1)].id,
     difficulty: o.difficulty,
@@ -89,7 +92,7 @@ type AnyGame = Record<string, any>;
   g.wallHit = (r: any, nx: number, nz: number, over: number, h: number) => {
     const vn = r.vx * nx + r.vz * nz;
     if (vn > 9 && !r.airborne)
-      ev('hardWall', r, `${vn.toFixed(0)} m/s at ${Math.hypot(r.vx, r.vz).toFixed(0)}/${r.params.maxSpeed.toFixed(0)}${r.boostT > 0 ? ' boost' : ''}${r.rubber > 1.01 ? ' rubber' : ''}${r.spinT > 0 || r.shockT > 0 || r.disabledT > 0 ? ' hit' : ''}${r.ai.slipT > 0 ? ' slip' : ''}${r.driftT > 0 ? ' drift' : ''}${r.isPlayer ? ' P' : ''} ${r.def.id}`);
+      ev('hardWall', r, `${vn.toFixed(0)} m/s at ${Math.hypot(r.vx, r.vz).toFixed(0)}/${r.params.maxSpeed.toFixed(0)}${r.boostT > 0 ? ' boost' : ''}${r.rubber > 1.01 ? ' rubber' : ''}${r.swayT > 0 ? ' sway' : r.wobbleT > 0 ? ' wobble' : r.spinT > 0 || r.shockT > 0 || r.disabledT > 0 ? ' hit' : ''}${r.ai.slipT > 0 ? ' slip' : ''}${r.driftT > 0 ? ' drift' : ''}${r.isPlayer ? ' P' : ''} ${r.def.id}`);
     wallHit(r, nx, nz, over, h);
   };
   // car-to-car pushes happen after the race distance of the step is measured: the distance follows

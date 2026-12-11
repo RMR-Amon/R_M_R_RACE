@@ -30,7 +30,7 @@ import type { ScaleCmd, ScaleRoom, ScaleStats } from './scaleServer';
 const PORT = 47960;
 const UDP = 47961;
 const MAX = NET.MAX_PLAYERS;
-const MAP = 'city';
+const MAP = 'tashkent';
 /** run only some sections, e.g. SCALE_ONLY=A or SCALE_ONLY=BC (D, the leak check, always runs) */
 const ONLY = process.env.SCALE_ONLY ?? 'ABC';
 /** SCALE_ITEMS=0: the races of section A without abilities, to see what the server-side combat costs */

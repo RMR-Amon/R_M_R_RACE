@@ -8,14 +8,14 @@
  */
 import { RACE_MAP_IDS, trackFor } from '../gameData';
 import { CombatWorld, type CarView, type CombatEvent, type CombatOptions, type PlayerSetup } from '../../src/game/combat/world';
-import { ANTI_FARM, COMBAT_RULES as R, COMBO, MODE_RULES, PERKS, PERK_SLOTS, SCORE, cleanPerks, perkMods, type AbilityId } from '../../src/game/combat/config';
+import { ABILITY_IDS, ANTI_FARM, COMBAT_RULES as R, COMBO, HIT_POINTS, MODE_RULES, PERKS, PERK_SLOTS, SCORE, cleanPerks, perkMods, type AbilityId } from '../../src/game/combat/config';
 import { CombatMirror, SnapSender, packEvents, pickupSpots, snapOf, type CombatSnap } from '../../src/game/combat/view';
 import { aiChoose, type AiSituation } from '../../src/game/combat/ai';
 import { check } from './harness';
 
-const tr = trackFor('city');
-/** the start straight of the city track: about 350 m without bends, jumps or gaps */
-const D0 = 1900;
+const tr = trackFor('desert');
+/** the start straight of the desert track: about 620 m without bends, jumps or gaps */
+const D0 = 3340;
 const near = (a: number, b: number, tol: number) => Math.abs(a - b) <= tol;
 
 function world(n: number, o: Partial<CombatOptions> = {}, setups?: PlayerSetup[], pickups = false) {
@@ -38,7 +38,7 @@ function put(w: CombatWorld, id: number, d: number, lat = 0, speed = 0, more: Pa
   const pr = tr.project(pt.x, pt.z);
   const heading = more.heading ?? pt.heading;
   Object.assign(c, {
-    x: pt.x, z: pt.z, y: Math.max(0, tr.groundAt(pr.d, pr.lat)), heading, speed,
+    x: pt.x, z: pt.z, y: tr.levelAt(pr), heading, speed,
     vx: Math.sin(heading) * speed, vz: Math.cos(heading) * speed,
     d: pr.d, lat: pr.lat, index: pr.index, sc: pr.sc, s: pr.s, progress: tr.ahead(D0 - 100, pr.d),
     ...more,
@@ -73,36 +73,40 @@ function testInventory() {
   console.log('\n[5] Three-slot inventory');
   const w = world(2);
   const a = P(w, 1);
-  arm(w, 1, 'mine');
-  arm(w, 1, 'mine');
-  arm(w, 1, 'mine');
-  arm(w, 1, 'mine');
-  check('picking up the same ability adds charges, up to its limit', a.slots[0]?.ability === 'mine' && a.slots[0].charges === R.ABILITIES.mine.maxCharges && a.slots[1] === null);
-  arm(w, 1, 'bolt');
+  check('a pickup gives one use of every ability, three bullets of the bolt', ABILITY_IDS.every((id) => R.ABILITIES[id].charges === (id === 'bolt' ? 3 : 1)));
   arm(w, 1, 'shield');
-  check('different abilities fill the free slots in order', a.slots.map((s) => s?.ability).join() === 'mine,bolt,shield');
+  arm(w, 1, 'shield');
+  check('two shields take two slots, one charge each: abilities never stack', a.slots.map((s) => (s ? `${s.ability}${s.charges}` : '-')).join() === 'shield1,shield1,-');
+  arm(w, 1, 'nitro');
+  check('a nitro pickup gives one nitro', a.slots[2]?.ability === 'nitro' && a.slots[2].charges === 1);
+  arm(w, 1, 'nitro');
+  check('with all three slots full, a pickup replaces the oldest one (also by the same ability)', a.slots.map((s) => (s ? `${s.ability}${s.charges}` : '-')).join() === 'nitro1,shield1,nitro1');
+  a.slots.fill(null);
+  arm(w, 1, 'mine');
   arm(w, 1, 'repair');
-  check('with all three slots full, a new ability replaces the oldest pickup', a.slots.map((s) => s?.ability).join() === 'repair,bolt,shield');
+  arm(w, 1, 'shield');
+  check('different abilities fill the free slots in order', a.slots.map((s) => s?.ability).join() === 'mine,repair,shield');
 
-  check('using an ability spends a charge (last charge empties the slot)', w.use(1, 1, 1) && a.slots[1] === null);
+  check('using an ability empties its slot', w.use(1, 1, 1) && a.slots[1] === null);
   check('an empty slot cannot be used', !w.use(1, 1, 1) && ev(w, 'deny', (e) => e.why === 'empty').length === 1);
   check('a second ability right away waits for the global cooldown', !w.use(1, 2, 1) && ev(w, 'deny', (e) => e.why === 'cooldown').length === 1);
   run(w, R.GLOBAL_COOLDOWN + 0.02);
   check('after the global cooldown the next ability fires', w.use(1, 2, 1) && a.shield > 0);
 
-  arm(w, 1, 'mine', 2);
+  a.slots.fill(null);
+  arm(w, 1, 'mine');
+  arm(w, 1, 'mine');
   run(w, R.GLOBAL_COOLDOWN + 0.02);
-  const m = slotOf(w, 1, 'mine');
-  check('a mine is laid', w.use(1, m, -1));
+  check('a mine is laid', w.use(1, 0, -1));
   run(w, R.GLOBAL_COOLDOWN + 0.02);
-  check('the same ability waits for its own cooldown', !w.use(1, m, -1));
+  check('the same ability in another slot waits for its own cooldown', !w.use(1, 1, -1) && a.slots[1]?.ability === 'mine');
   run(w, R.ABILITIES.mine.cooldown);
-  check('… and fires once it has passed', w.use(1, m, -1));
+  check('… and fires once it has passed', w.use(1, 1, -1) && a.slots[1] === null);
 
   // retransmitted requests (same sequence number) are ignored
   const b = P(w, 2);
-  arm(w, 2, 'nitro', 3);
-  const n = slotOf(w, 2, 'nitro');
+  arm(w, 2, 'bolt');
+  const n = slotOf(w, 2, 'bolt');
   const first = w.use(2, n, 1, 10);
   run(w, 1);
   const again = w.use(2, n, 1, 10);
@@ -142,10 +146,23 @@ function testShunt() {
   {
     const w = world(2);
     put(w, 1, D0 + 20, 0, 40);
+    put(w, 2, D0 + 10, 0, 40);
+    arm(w, 1, 'shunt');
+    w.use(1, 0, 1);
+    const life = w.shots[0]?.life ?? 0;
+    run(w, 8.8);
+    const flying = w.shots.length === 1;
+    const left = w.shots[0]?.life ?? 0;
+    run(w, 0.4);
+    check('a rocket lives 9 seconds, then destroys itself', life === 9 && flying && near(left, 0.2, 0.03) && w.shots.length === 0, `${life} s, ${left.toFixed(2)} s left after 8.8 s`);
+  }
+  {
+    const w = world(2);
+    put(w, 1, D0 + 20, 0, 40);
     put(w, 2, D0 + 120, 0, 40, { drift: 0.9 });
     arm(w, 1, 'shunt');
     w.use(1, 0, 1);
-    run(w, 7);
+    run(w, R.SHUNT.LIFE + 0.5);
     check('a well-timed drift shakes the shot off (no damage)', P(w, 2).hp === R.HEALTH.MAX && ev(w, 'block', (e) => e.src === 2).length === 1);
     check('… and scores a successful block for the driver', scored(w, 2, 'block').length === 1);
     check('a shot that lost its target self-destructs', w.shots.length === 0);
@@ -174,7 +191,7 @@ function testShunt() {
     put(w, 2, D0 + 260, 0, 40);
     arm(w, 1, 'shunt');
     w.use(1, 0, -1);
-    run(w, 8);
+    run(w, R.SHUNT.LIFE + 0.5);
     check(
       'with nobody behind, the rocket flies back along the road and self-destructs, hurting nobody',
       w.shots.length === 0 && ev(w, 'miss').length === 1 && P(w, 1).hp === R.HEALTH.MAX && P(w, 2).hp === R.HEALTH.MAX,
@@ -185,18 +202,42 @@ function testShunt() {
 // ------------------------------------------------------------------------------------------ bolt
 
 function testBolt() {
-  console.log('\n[7] Bolt: three fast shots, forward or backward');
+  console.log('\n[7] Bolt: three bullets, one per press, forward or backward');
+  /** presses the button for every bullet that is left, as soon as the next one is ready */
+  const empty = (w: CombatWorld, id: number, dir: 1 | -1) => {
+    for (let i = 0; i < 3; i++) {
+      w.use(id, 0, dir);
+      run(w, R.ABILITIES.bolt.cooldown + 0.02);
+    }
+  };
+  {
+    const w = world(1);
+    put(w, 1, D0 + 50, 0, 0);
+    const a = P(w, 1);
+    arm(w, 1, 'bolt');
+    const left: number[] = [a.slots[0]!.charges];
+    const shots: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      w.use(1, 0, 1);
+      shots.push(ev(w, 'launch').length);
+      left.push(a.slots[0]?.charges ?? 0);
+      run(w, R.ABILITIES.bolt.cooldown + 0.02);
+    }
+    check('one press fires one bullet: 3, 2, 1, then the slot is empty', shots.join() === '1,2,3' && left.join() === '3,2,1,0' && a.slots[0] === null, `shots ${shots.join()}, left ${left.join()}`);
+    run(w, 1);
+    check('nothing more is fired without a press', ev(w, 'launch').length === 3);
+  }
   {
     const w = world(2);
     put(w, 1, D0 + 50, 0, 30);
     put(w, 2, D0 + 75, 0, 30);
     arm(w, 1, 'bolt');
-    w.use(1, 0, 1);
+    empty(w, 1, 1);
     run(w, 1.5);
     const hits = ev(w, 'hit', (e) => e.dst === 2 && e.ability === 'bolt');
-    check('forward: all three shots hit the car ahead', hits.length === 3 && near(P(w, 2).hp, R.HEALTH.MAX - 3 * R.BOLT.DAMAGE, 0.01), `${hits.length} hits, ${P(w, 2).hp} HP`);
+    check('forward: all three bullets hit the car ahead', hits.length === 3 && near(P(w, 2).hp, R.HEALTH.MAX - 3 * R.BOLT.DAMAGE, 0.01), `${hits.length} hits, ${P(w, 2).hp} HP`);
     const pts = scored(w, 1, 'bolt').map((e) => e.score);
-    check('every shot of the burst scores, the combo rising', pts.join() === [75, 90, 113].join(), pts.join());
+    check('every bullet of one pickup scores, the combo rising', pts.join() === [75, 90, 113].join(), pts.join());
     check('three of three: a precision bonus', scored(w, 1, 'precision').length === 1);
     check('bolt hits jolt the car (no launch)', hits.every((e) => e.fx?.k === 'jolt' && e.kind === 'projectile'));
   }
@@ -205,9 +246,9 @@ function testBolt() {
     put(w, 1, D0 + 100, 0, 30);
     put(w, 2, D0 + 80, 0, 30);
     arm(w, 1, 'bolt');
-    w.use(1, 0, -1);
+    empty(w, 1, -1);
     run(w, 1.5);
-    check('backward: the shots hit the car behind', ev(w, 'hit', (e) => e.dst === 2 && e.ability === 'bolt').length >= 2);
+    check('backward: the bullets hit the car behind', ev(w, 'hit', (e) => e.dst === 2 && e.ability === 'bolt').length >= 2);
   }
   {
     const w = world(2);
@@ -217,7 +258,7 @@ function testBolt() {
     arm(w, 2, 'bolt');
     w.use(1, 0, 1);
     run(w, 0.3);
-    w.use(2, 0, -1);
+    empty(w, 2, -1);
     run(w, 2);
     check('a backward bolt shoots down an incoming shunt', ev(w, 'intercept', (e) => e.src === 2).length === 1 && P(w, 2).hp === R.HEALTH.MAX);
     check('… and scores an interception (75)', scored(w, 2, 'intercept')[0]?.score === SCORE.intercept.points);
@@ -246,6 +287,8 @@ function testBarge() {
     const c2 = P(w, 2).car;
     const fx = h2?.fx as { ix: number; iz: number } | undefined;
     check('the push points away from the attacker', !!fx && fx.ix * (c2.x - c1.x) + fx.iz * (c2.z - c1.z) > 0);
+    check('the wave takes health', near(P(w, 2).hp, R.HEALTH.MAX - R.BARGE.DAMAGE, 0.01) && near(P(w, 4).hp, R.HEALTH.MAX - R.BARGE.DAMAGE, 0.01), `${P(w, 2).hp} HP`);
+    check('… and makes the cars sway for a moment', (h2?.fx as { sway?: number } | undefined)?.sway === R.BARGE.SWAY && R.BARGE.SWAY > 1);
     check('a car outside the radius is untouched', P(w, 3).hp === R.HEALTH.MAX);
     check('the wave clears enemy mines inside it', w.mines.length === 0 && ev(w, 'intercept', (e) => e.src === 1 && e.ability === 'mine').length === 1);
   }
@@ -384,7 +427,8 @@ function testSupport() {
     const w = world(2);
     put(w, 1, D0 + 40, 0);
     put(w, 2, D0 + 110, 0);
-    arm(w, 1, 'shunt', 2);
+    arm(w, 1, 'shunt');
+    arm(w, 1, 'shunt');
     arm(w, 2, 'shield');
     w.use(2, 0, 1);
     w.use(1, 0, 1);
@@ -393,7 +437,7 @@ function testSupport() {
     check('the shield absorbs a hit completely', b.hp === R.HEALTH.MAX && near(b.shield, R.SHIELD.CAPACITY - R.SHUNT.DAMAGE, 0.01));
     check('the defender scores the defensive activation and the block', scored(w, 2, 'shieldUse').length === 1 && scored(w, 2, 'block').length === 1 && scored(w, 1, 'shunt').length === 0);
     run(w, 0.5);
-    w.use(1, 0, 1);
+    w.use(1, 1, 1);
     run(w, 2.5, () => ev(w, 'hit', (e) => e.dst === 2).length > 0);
     check('a bigger hit breaks the shield; the rest gets through', !!ev(w, 'shieldBreak')[0] && near(b.hp, R.HEALTH.MAX - (2 * R.SHUNT.DAMAGE - R.SHIELD.CAPACITY), 0.01) && b.shield === 0);
     check('breaking a shield scores (50)', scored(w, 1, 'shieldBreak')[0]?.score === SCORE.shieldBreak.points);
@@ -640,8 +684,41 @@ function testPerksPickups() {
   check('team mode is not offered in the menus yet', !MODE_RULES.team.offered && MODE_RULES.race.offered && MODE_RULES.combat.offered && MODE_RULES.score.offered);
 
   const sc = world(2, { mode: 'combat' });
-  P(sc, 2).score.total = 500;
+  P(sc, 2).score.total = 5;
   check('combat race ranks by score', sc.ranking()[0].id === 2);
+
+  // ---- the combat modes: a hit is 1 point, a kill 3, nothing else counts
+  for (const mode of ['combat', 'score'] as const) {
+    const name = mode === 'combat' ? 'combat race' : 'score attack';
+    const x = world(3, { mode });
+    put(x, 1, D0 + 20, 0, 0);
+    put(x, 2, D0 + 90, 0, 0);
+    put(x, 3, D0 + 400, 0, 0);
+    const a = P(x, 1);
+    arm(x, 1, 'shunt');
+    x.use(1, 0, 1);
+    run(x, 3, () => ev(x, 'hit').length > 0);
+    check(`${name}: hitting a rival gives 1 point`, HIT_POINTS.HIT === 1 && a.score.total === 1 && scored(x, 1, 'shunt')[0]?.score === 1, `${a.score.total}`);
+    P(x, 2).hp = 10;
+    run(x, R.ABILITIES.shunt.cooldown);
+    arm(x, 1, 'shunt');
+    x.use(1, 0, 1);
+    run(x, 3, () => ev(x, 'disable').length > 0);
+    check(`${name}: destroying one gives 3 points (the last hit included)`, HIT_POINTS.KILL === 3 && a.score.total === 4, `${a.score.total}`);
+    const others = (['lap', 'overtake', 'block', 'intercept', 'finish1', 'repair', 'shieldUse', 'precision', 'cleanLap'] as const).map((k) => x.award(a, k, -1, null));
+    check(`${name}: laps, overtakes, blocks and places give nothing, there is no combo`, others.every((v) => v === 0) && a.score.total === 4 && x.award(a, 'bolt', 2, 'bolt') === 1 && x.award(a, 'bolt', 2, 'bolt') === 1);
+  }
+  {
+    const x = world(2, { mode: 'combat' });
+    put(x, 1, D0 + 20, 0, 0);
+    put(x, 2, D0 + 90, 0, 0);
+    arm(x, 1, 'shunt');
+    arm(x, 2, 'shield');
+    x.use(2, 0, 1);
+    x.use(1, 0, 1);
+    run(x, 3, () => ev(x, 'block').length > 0);
+    check('a hit the shield absorbs gives no point', ev(x, 'block').length === 1 && P(x, 1).score.total === 0 && P(x, 2).score.total === 0);
+  }
 
   // the same match played twice gives the same result (no hidden randomness)
   const play = () => {
@@ -669,7 +746,8 @@ function testMirror() {
   put(w, 1, D0 + 40, 0, 30);
   put(w, 2, D0 + 140, 0, 30);
   put(w, 3, D0 + 90, 4, 30);
-  arm(w, 1, 'shunt', 2);
+  arm(w, 1, 'shunt');
+  arm(w, 1, 'bolt');
   arm(w, 2, 'mine');
   arm(w, 3, 'shield');
   w.use(1, 0, 1);
@@ -687,6 +765,7 @@ function testMirror() {
   check('players arrive intact (health, shield, slots, cooldowns, score)', same(pm.hp, pw.hp) && same(pm.shield, pw.shield) && pm.shieldRear === pw.shieldRear && same(pm.readyAt.shield, pw.readyAt.shield, 0.03) && same(pm.shieldT, pw.shieldT, 0.03) && pm.score.total === pw.score.total);
   check('inventories arrive intact', [1, 2, 3].every((id) => JSON.stringify(m.players.get(id)!.slots) === JSON.stringify(P(w, id).slots)));
   check('projectiles, mines, pickups arrive intact', m.shots.length === w.shots.length && same(m.shots[0].x, w.shots[0].x) && m.mines.length === 1 && m.pickups.length === w.pickups.length && m.pickups.every((k, i) => k.active === w.pickups[i].active && (!k.active || k.ability === w.pickups[i].ability) && same(k.x, w.pickups[i].x)));
+  check('the countdown of a rocket arrives intact and keeps running', same(m.shots[0].life, w.shots[0].life) && w.shots[0].life > 8 && w.shots[0].life < 9, `${m.shots[0].life} s`);
   check('every event is handed to the game once', m.drain().length === w.history.length && m.drain().length === 0);
   m.push(JSON.parse(JSON.stringify(packEvents(w.history))));
   check('events seen before are dropped', m.drain().length === 0);

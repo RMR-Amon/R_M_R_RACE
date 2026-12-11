@@ -11,7 +11,7 @@ import OnlineMenu, { OnlineNotConfigured } from './OnlineMenu';
 import { onlineAvailable } from '../../net/online';
 import { net, useNet } from '../../net/session';
 import { t, useLang } from '../../i18n';
-import type { DiscoveredRoom } from '../../net/protocol';
+import type { DiscoveredRoom, HostInfo } from '../../net/protocol';
 import type { SaveData } from '../../store/save';
 
 interface Props {
@@ -148,8 +148,29 @@ function LanServerPanel() {
           <p className="text-sm text-amber-200">{t('mp.server.noNetwork')}</p>
         ))}
       {self && !self.discovery && <p className="text-sm text-amber-200">{t('mp.discoveryOff')}</p>}
+      {self && <FirewallNote self={self} />}
       {!online && desk?.error && <p className="text-sm text-rose-300">{t('mp.server.error', { e: desk.error })}</p>}
     </section>
+  );
+}
+
+/**
+ * The panel says "running" either way, but Windows Firewall of the server's computer may keep every
+ * other device out: say so where the organizer looks, with what to do about it.
+ */
+function FirewallNote({ self }: { self: HostInfo }) {
+  const fw = self.firewall;
+  // a device that did get in proves the way is open, whatever the rules look like
+  if (!fw || self.remoteSeen) return null;
+  if (fw.tcp === 'open') return fw.udp === 'open' ? null : <p className="text-sm text-amber-200">{t('mp.fw.udp')}</p>;
+  const kind = t(`mp.fw.net.${fw.profile}`);
+  const fix = fw.managed ? t('mp.fw.managed', { tcp: self.port, udp: NET.DISCOVERY_PORT }) : lanMode() === 'desktop' ? t('mp.fw.fixDesktop') : t('mp.fw.fix');
+  return (
+    <div className="space-y-1 rounded-2xl bg-rose-500/15 p-3 text-sm text-rose-100 ring-1 ring-rose-400/40">
+      <p className="font-bold">⚠️ {t('mp.fw.title')}</p>
+      <p>{t('mp.fw.body', { net: fw.network ? `${fw.network}, ${kind}` : kind })}</p>
+      <p>{fix}</p>
+    </div>
   );
 }
 

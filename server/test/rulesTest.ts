@@ -4,7 +4,7 @@
  *
  *   npm run test:rules
  */
-import { CARS, carParams, gameKmh, topSpeed, zeroTo100 } from '../../src/data/cars';
+import { CARS, carParams, gameKmh, nextCar, zeroTo100 } from '../../src/data/cars';
 import { PHYSICS, kmh, legalTopSpeed, msFromKmh, simulateStraight, stepSpeed } from '../../src/game/physics';
 import { RACE_MAP_IDS, speedLimit, trackFor } from '../gameData';
 import { GRID_CLEAR, Track } from '../../src/game/track';
@@ -42,10 +42,14 @@ function testSpeed() {
   check('every car reaches its top speed on a long straight', worstTop < 1.5, `worst ${worstTop.toFixed(2)} %`);
   check('the speedometer at top speed equals the garage figure', worstHud <= 2, `worst ${worstHud} km/h`);
 
-  const order = CARS.map((d) => ({ real: Math.min(300, d.realKmh), top: topSpeed(d) }));
-  check('a faster real car is never slower in the game', order.every((a) => order.every((b) => a.real <= b.real || a.top >= b.top)));
+  const better = (k: 'maxSpeed' | 'accel' | 'turnRate' | 'brake' | 'grip') => CARS.every((d, i) => !i || carParams(d)[k] > carParams(CARS[i - 1])[k]);
+  check('every car is better than the one before it (speed, acceleration, steering, grip, brakes)', (['maxSpeed', 'accel', 'turnRate', 'brake', 'grip'] as const).every(better));
+  check('every car costs more than the one before it, only the first is free', CARS.every((d, i) => (i ? d.price > CARS[i - 1].price : d.price === 0)));
+  const held: string[] = [CARS[0].id];
+  for (let n = nextCar(held); n; n = nextCar(held)) held.push(n.id);
+  check('the cars are unlocked one by one, in the order of the garage', held.join() === CARS.map((d) => d.id).join());
   const tops = CARS.map((d) => gameKmh(d));
-  check('top speeds stay in the range the tracks are built for (1.4 model)', Math.min(...tops) >= 136 && Math.max(...tops) <= 170, `${Math.min(...tops)} … ${Math.max(...tops)} km/h`);
+  check('top speeds stay in the range the tracks are checked for', Math.min(...tops) === 173 && Math.max(...tops) === 220, `${Math.min(...tops)} … ${Math.max(...tops)} km/h`);
   const z = CARS.map((d) => zeroTo100(d));
   check('0–100 km/h times are plausible', Math.min(...z) > 1.2 && Math.max(...z) < 6, `${Math.min(...z).toFixed(2)} … ${Math.max(...z).toFixed(2)} s`);
 }
@@ -118,6 +122,9 @@ function trackDigest(): string {
         oval: t.oval,
         arenaBoxes: t.arenaBoxes,
         gap: t.gap,
+        bridge: t.bridge,
+        tunnels: t.tunnels,
+        heights: t.oval ? null : Array.from({ length: Math.floor(t.length / 10) }, (_, k) => t.heightAt(k * 10)),
         boosts: t.boosts,
         itemRows: t.itemRows,
         barriers: t.barriers,

@@ -8,6 +8,7 @@
  */
 import { WebSocket } from 'ws';
 import { NET } from '../src/net/config';
+import type { FirewallInfo } from '../src/net/protocol';
 import { startServer, type RunningServer, type ServerOptions } from './index';
 import { log } from './log';
 import { primaryAddress } from './netInfo';
@@ -26,6 +27,11 @@ export interface SelfCheck {
    */
   discovery: 'verified' | 'open' | 'failed';
   discoveryError: string | null;
+  /**
+   * Windows Firewall for this program on the players' network (null: not asked for, not Windows,
+   * or unreadable). The checks above cannot see it: this computer's own connections are never filtered.
+   */
+  firewall: FirewallInfo | null;
 }
 
 async function apiSid(hostPort: string): Promise<string | null> {
@@ -63,11 +69,12 @@ function wsSid(hostPort: string): Promise<string | null> {
 export async function selfCheck(srv: RunningServer): Promise<SelfCheck> {
   const local = `127.0.0.1:${srv.port}`;
   const lanAddress = primaryAddress();
-  const [http, ws, lan, heard] = await Promise.all([
+  const [http, ws, lan, heard, firewall] = await Promise.all([
     apiSid(local),
     wsSid(local),
     lanAddress ? apiSid(`${lanAddress}:${srv.port}`) : Promise.resolve(null),
     srv.discovery.active ? srv.discovery.verify() : Promise.resolve(false),
+    srv.checkFirewall(),
   ]);
   return {
     http: http === srv.sid,
@@ -76,6 +83,7 @@ export async function selfCheck(srv: RunningServer): Promise<SelfCheck> {
     lanAddress,
     discovery: !srv.discovery.active ? 'failed' : heard ? 'verified' : 'open',
     discoveryError: srv.discovery.error,
+    firewall,
   };
 }
 

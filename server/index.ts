@@ -23,12 +23,14 @@ import {
   type AgentMsg,
   type ClientMsg,
   type ErrorCode,
+  type FirewallInfo,
   type HostInfo,
 } from '../src/net/protocol';
 import { CAR_IDS, DEFAULT_LOOK, RACE_MAP_IDS } from './gameData';
 import { Discovery } from './discovery';
+import { checkFirewall } from './firewall';
 import { log } from './log';
-import { isLanAddress, isLanHostHeader, isLanOrigin, plainIp, rankedInterfaces } from './netInfo';
+import { isLanAddress, isLanHostHeader, isLanOrigin, isOwnAddress, plainIp, primaryAddress, rankedInterfaces } from './netInfo';
 import { Peer } from './peer';
 import type { Player, Room } from './room';
 import { RoomManager } from './roomManager';
@@ -53,6 +55,8 @@ export interface ServerOptions {
   distDir?: string;
   /** bind address (default: all interfaces) */
   host?: string;
+  /** read Windows Firewall and report whether other devices can get in (npm start, the desktop app) */
+  firewall?: boolean;
 }
 
 export interface RunningServer {
@@ -62,6 +66,12 @@ export interface RunningServer {
   discovery: Discovery;
   /** players currently connected */
   players(): number;
+  /** the last Windows Firewall reading (null: not checked / not Windows) */
+  firewall(): FirewallInfo | null;
+  /** read Windows Firewall now (null when the server was started without `firewall`) */
+  checkFirewall(): Promise<FirewallInfo | null>;
+  /** a device other than this computer has connected */
+  remoteSeen(): boolean;
   close(): Promise<void>;
 }
 
@@ -75,6 +85,29 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
   const peers = new Set<Peer>();
   const watchers = new Set<Peer>();
   const bindings = new WeakMap<Peer, { room: Room; player: Player }>();
+
+  // ---- can other devices get in? (Windows Firewall; a device that did get in settles it)
+  let firewall: FirewallInfo | null = null;
+  let remoteSeen = false;
+  /** the LAN address the last reading was made for */
+  let firewallAt = '';
+  let firewallRun: Promise<FirewallInfo | null> | null = null;
+  const readFirewall = (): Promise<FirewallInfo | null> => {
+    if (!opts.firewall) return Promise.resolve(null);
+    const address = primaryAddress() ?? '';
+    firewallRun ??= checkFirewall({ tcpPort: port, udpPort: opts.udpPort ?? NET.DISCOVERY_PORT, address: address || null }).then((fw) => {
+      firewallRun = null;
+      // a failed reading keeps the last one, unless the computer is on another network by now
+      if (fw || address !== firewallAt) firewall = fw;
+      firewallAt = address;
+      return firewall;
+    });
+    return firewallRun;
+  };
+  const noteRemote = (addr: string | undefined) => {
+    if (!remoteSeen && !isOwnAddress(addr)) remoteSeen = true;
+  };
+
   const hostInfo = (): HostInfo => ({
     sid,
     addresses: rankedInterfaces().map((i) => i.address),
@@ -86,6 +119,8 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
     version: GAME_VERSION,
     proto: PROTOCOL_VERSION,
     content: CONTENT_HASH,
+    firewall,
+    remoteSeen,
   });
 
   // ------------------------------------------------------------------------------------------ HTTP
@@ -95,6 +130,7 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
       res.writeHead(403).end();
       return;
     }
+    noteRemote(req.socket.remoteAddress);
     const url = req.url ?? '/';
     if (url.startsWith('/api/')) {
       // pages served by OTHER hosts of this network ask for rooms / reachability; websites may not
@@ -127,6 +163,7 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
       socket.destroy();
       return;
     }
+    noteRemote(ip);
     wss.handleUpgrade(req, socket, head, (ws) => onConnection(ws, ip, pathname === '/agent'));
   });
 
@@ -272,6 +309,7 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
   // ------------------------------------------------------------------------------------------ main tick
   let lastHeartbeat = 0;
   let lastList = 0;
+  let lastFirewall = performance.now();
   // drift-corrected 20 Hz loop: plain setInterval(50) runs at ~16 Hz on Windows (15.6 ms timer steps)
   const period = 1000 / NET.SNAPSHOT_HZ;
   let nextAt = performance.now() + period;
@@ -312,6 +350,13 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
       lastList = now;
       pushRoomLists(now);
     }
+    // read the firewall again while it keeps players out (someone may be fixing it right now) and
+    // whenever the computer moves to another network; the room list carries the news
+    if (opts.firewall && now - lastFirewall >= 30_000) {
+      lastFirewall = now;
+      const shut = !!firewall && (firewall.tcp !== 'open' || firewall.udp !== 'open') && !remoteSeen;
+      if (shut || (primaryAddress() ?? '') !== firewallAt) void readFirewall();
+    }
   };
 
   return new Promise((resolve, reject) => {
@@ -329,6 +374,9 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
         manager,
         discovery,
         players: () => manager.players(),
+        firewall: () => firewall,
+        checkFirewall: readFirewall,
+        remoteSeen: () => remoteSeen,
         close: async () => {
           running = false;
           if (timer) clearTimeout(timer);

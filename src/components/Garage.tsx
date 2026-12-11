@@ -2,7 +2,7 @@ import { useState } from 'react';
 import CarPreview from './CarPreview';
 import { useCarThumb } from './carThumbs';
 import { CoinBadge, ScreenShell, StatBar, Swatches, TopBar } from './ui';
-import { CARS, carDesc, gameKmh, getCar, massKg, paintedCar, topSpeed, zeroTo100 } from '../data/cars';
+import { CARS, carDesc, gameKmh, getCar, massKg, nextCar, paintedCar, topSpeed, zeroTo100 } from '../data/cars';
 import { PHYSICS, kmh } from '../game/physics';
 import { ACCESSORIES, HAIR_COLORS, HELMET_COLORS, PAINT_COLORS, SKIN_TONES, SUIT_COLORS, VISOR_COLORS, accessorySlot } from '../data/cosmetics';
 import { fmtNum, t, useLang, type TKey } from '../i18n';
@@ -45,11 +45,14 @@ export default function Garage({ save, update, onBack }: Props) {
   const car = paintedCar(base, save.paints[base.id]);
   const owned = save.owned.includes(base.id);
   const selected = save.selectedCar === base.id;
-  const canBuy = save.coins >= base.price;
+  // cars are unlocked one after the other: only the next one is for sale
+  const next = nextCar(save.owned);
+  const isNext = next?.id === base.id;
+  const canBuy = isNext && save.coins >= base.price;
 
   const buy = () => {
     if (owned || !canBuy) return;
-    update((s) => ({ ...s, coins: s.coins - base.price, owned: [...s.owned, base.id], selectedCar: base.id }));
+    update((s) => (nextCar(s.owned)?.id === base.id && s.coins >= base.price ? { ...s, coins: s.coins - base.price, owned: [...s.owned, base.id], selectedCar: base.id } : s));
   };
   const select = () => update((s) => ({ ...s, selectedCar: base.id }));
   const setPaint = (key: 'color' | 'accent', c: string) =>
@@ -142,7 +145,6 @@ export default function Garage({ save, update, onBack }: Props) {
                 <StatBar label={t('stat.accel')} value={base.stats.accel} color="from-amber-300 to-yellow-500" />
                 <StatBar label={t('stat.handling')} value={base.stats.handling} color="from-emerald-300 to-teal-500" />
                 <StatBar label={t('stat.braking')} value={base.stats.braking} color="from-sky-300 to-blue-500" />
-                <StatBar label={t('stat.weight')} value={base.stats.weight} color="from-violet-300 to-purple-500" />
               </div>
               <div className="pt-2">
                 {owned ? (
@@ -154,7 +156,10 @@ export default function Garage({ save, update, onBack }: Props) {
                     {t('garage.buy', { price: fmtNum(base.price) })}
                   </button>
                 )}
-                {!owned && !canBuy && (
+                {!owned && !isNext && next && (
+                  <p className="mt-2 text-center text-sm text-amber-200">🔒 {t('garage.first', { car: next.name })}</p>
+                )}
+                {!owned && isNext && !canBuy && (
                   <p className="mt-2 text-center text-sm text-rose-300">{t('garage.notEnough', { n: fmtNum(base.price - save.coins) })}</p>
                 )}
               </div>
@@ -192,7 +197,8 @@ export default function Garage({ save, update, onBack }: Props) {
                       <span className="text-amber-300">{fmtNum(c.price)} $</span>
                     )}
                   </div>
-                  {!own && <span className="absolute right-2 top-2 text-sm">🔒</span>}
+                  <span className="absolute left-2 top-2 rounded-full bg-black/55 px-2 py-0.5 font-display text-[11px] text-white/80">{i + 1}</span>
+                  {!own && <span className="absolute right-2 top-2 text-sm">{next?.id === c.id ? '🔓' : '🔒'}</span>}
                 </button>
               );
             })}

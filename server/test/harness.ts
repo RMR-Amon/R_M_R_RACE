@@ -42,7 +42,7 @@ export async function until(cond: () => boolean, ms: number, step = 20) {
 export const LOOK = { skin: '#f1c27d', suit: '#e11d48', suitAccent: '#f8fafc', helmet: '#f8fafc', visor: '#0b1220', hair: '#1c1917', accessories: [] };
 export const newUid = () => crypto.randomBytes(8).toString('hex');
 export const profile = (name: string, carId = 'f2002', uid = newUid()): Profile => ({ name, carId, paint: null, look: LOOK, uid, avatar: '🏎️', level: 1, perks: [] });
-export const SETTINGS: RoomSettings = { name: 'Test room', maxPlayers: 8, mode: 'race', mapId: 'city', theme: 'city', laps: 1, minutes: 1, items: true, private: false };
+export const SETTINGS: RoomSettings = { name: 'Test room', maxPlayers: 8, mode: 'race', mapId: 'tashkent', theme: 'tashkent', season: 'summer', laps: 1, minutes: 1, items: true, private: false };
 
 export class Bot {
   msgs: ServerMsg[] = [];
@@ -254,7 +254,7 @@ export async function drive(
       }
       lanes[i].d += speeds[i] * dt;
       const p = track.pointAt(lanes[i].d, lanes[i].lat);
-      Object.assign(b.s, { x: p.x, z: p.z, y: 0, heading: p.heading, speed: speeds[i], vx: Math.sin(p.heading) * speeds[i], vz: Math.cos(p.heading) * speeds[i], flags: 1 });
+      Object.assign(b.s, { x: p.x, z: p.z, y: track.levelAt(track.project(p.x, p.z)), heading: p.heading, speed: speeds[i], vx: Math.sin(p.heading) * speeds[i], vz: Math.cos(p.heading) * speeds[i], flags: 1 });
       b.sendState(now);
     });
     onTick?.(Date.now() - start);

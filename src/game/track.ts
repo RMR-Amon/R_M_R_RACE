@@ -5,6 +5,8 @@ import { makeRng } from './rng';
 export interface TrackSample {
   x: number;
   z: number;
+  /** height of the road */
+  y: number;
   /** unit tangent (driving direction) */
   tx: number;
   tz: number;
@@ -14,6 +16,8 @@ export interface TrackSample {
   d: number;
   /** signed curvature (1 / radius) */
   curv: number;
+  /** how steeply the road climbs (metres up per metre) */
+  slope: number;
 }
 
 export interface GapInfo {
@@ -42,6 +46,8 @@ export interface Barrier {
   depth: number;
   x: number;
   z: number;
+  /** the road it stands on */
+  y: number;
   tx: number;
   tz: number;
   /** > 0 while the barricade is smashed (seconds until it is rebuilt) */
@@ -71,6 +77,7 @@ export interface Kicker {
 export interface ShortcutPoint {
   x: number;
   z: number;
+  y: number;
   tx: number;
   tz: number;
   nx: number;
@@ -101,7 +108,7 @@ export interface Shortcut {
    */
   islandOut: 1 | -1;
   islandIn: 1 | -1;
-  gate: { x: number; z: number; tx: number; tz: number; width: number; s: number; brokenT: number };
+  gate: { x: number; z: number; y: number; tx: number; tz: number; width: number; s: number; brokenT: number };
 }
 
 /**
@@ -116,7 +123,35 @@ export interface IslandNose {
   side: 1 | -1;
 }
 
+/** a stretch of the road that runs through a tunnel or over a bridge */
+export interface Stretch {
+  d0: number;
+  d1: number;
+}
+
 export const STEP = 2;
+/** the jump over the river: ramp, gap between the banks, height of the ramp's lip */
+const RAMP_LEN = 18;
+const GAP_LEN = 24;
+const RAMP_H = 3.4;
+/** straight road the jump needs: the run-up, the ramp, the gap and the landing */
+const JUMP_STRAIGHT = 170;
+/** the pit inside the gap (below the road; a car that falls in is put back long before) */
+const PIT = 80;
+/**
+ * The ramp has its own boost strip. The regular ones keep this far away before it: a second strip on the
+ * way to the jump made the cars arrive too fast.
+ */
+const PAD_FREE = 260;
+/** the steepest the road gets (metres up per metre) */
+const MAX_SLOPE = 0.12;
+/** the bridge rises over the river: how much, and how far from its middle the rise starts */
+const BRIDGE_RISE = 2.6;
+const BRIDGE_REACH = 75;
+/** half the length of the bridge deck */
+export const BRIDGE_HALF = 34;
+/** half width of the river where it passes under the road (its banks are walls there) */
+export const RIVER_HALF = GAP_LEN / 2;
 /** painted curb strip along both road edges */
 export const CURB_W = 1.8;
 /** shortcut road: half width and curb */
@@ -152,8 +187,28 @@ const SC_BLEND = 30;
 const SC_BLEND_LAT = 8;
 /** widest apex curb (extra drivable width on the inside of a tight corner) */
 const APEX_MAX = 4.6;
-const TRACK_SCALE = 0.82;
 const SMOOTH_ITER = 500;
+
+/** `count` points at even distances along the closed line from corner to corner */
+function alongCorners(corners: [number, number][], count: number): [number, number][] {
+  const len = corners.map(([x, z], i) => {
+    const [x1, z1] = corners[(i + 1) % corners.length];
+    return Math.hypot(x1 - x, z1 - z);
+  });
+  const step = len.reduce((a, b) => a + b, 0) / count;
+  const out: [number, number][] = [];
+  let i = 0;
+  let from = 0;
+  for (let k = 0; k < count; k++) {
+    const d = k * step;
+    while (i < corners.length - 1 && d >= from + len[i]) from += len[i++];
+    const [x0, z0] = corners[i];
+    const [x1, z1] = corners[(i + 1) % corners.length];
+    const t = (d - from) / len[i];
+    out.push([x0 + (x1 - x0) * t, z0 + (z1 - z0) * t]);
+  }
+  return out;
+}
 
 export class Track {
   readonly samples: TrackSample[] = [];
@@ -170,6 +225,8 @@ export class Track {
   barriers: Barrier[] = [];
   kickers: Kicker[] = [];
   shortcuts: Shortcut[] = [];
+  tunnels: Stretch[] = [];
+  bridge: Stretch | null = null;
   /** extra drivable width per sample on the left (lat < 0) and right (lat > 0) edge: apex curbs */
   extraL: Float32Array = new Float32Array(0);
   extraR: Float32Array = new Float32Array(0);
@@ -180,14 +237,11 @@ export class Track {
     this.halfWidth = map.width / 2;
     this.arena = !!map.arena;
     this.oval = map.oval ?? null;
-    const scale = this.oval ? 1 : TRACK_SCALE;
-    const curve = new THREE.CatmullRomCurve3(
-      map.points.map(([x, z]) => new THREE.Vector3(x * scale, 0, z * scale)),
-      true,
-      'centripetal',
-    );
-    // dense sampling, then a light smoothing pass to iron out any tight spots
-    const dense = curve.getSpacedPoints(1600).slice(0, -1).map((p) => [p.x, p.z] as [number, number]);
+    // points of the centre line at even distances: around the arena a curve through the points, on a circuit
+    // straight lines from corner to corner, rounded below
+    const dense: [number, number][] = this.oval
+      ? new THREE.CatmullRomCurve3(map.points.map(([x, z]) => new THREE.Vector3(x, 0, z)), true, 'centripetal').getSpacedPoints(1600).slice(0, -1).map((p) => [p.x, p.z])
+      : alongCorners(map.points, 1600);
     // (flat buffers: the online server builds tracks too, with a small CPU budget)
     if (!this.oval) {
       const n = dense.length;
@@ -232,9 +286,11 @@ export class Track {
       this.samples.push({
         x: a[0] + (b[0] - a[0]) * t,
         z: a[1] + (b[1] - a[1]) * t,
+        y: 0,
         tx: 0, tz: 0, nx: 0, nz: 0,
         d: i * STEP,
         curv: 0,
+        slope: 0,
       });
     }
     const n = this.samples.length;
@@ -271,7 +327,8 @@ export class Track {
       else this.grid.set(k, [i]);
     });
 
-    this.placeFeatures(map.seed, map.shortcuts ?? []);
+    this.placeFeatures(map);
+    if (!this.oval && map.relief) this.layHeights(map.seed, map.relief);
   }
 
   private key(cx: number, cz: number) {
@@ -559,23 +616,143 @@ export class Track {
     return !!g && d > g.gapStart && d < g.gapEnd;
   }
 
-  /** road surface height at track distance d */
-  heightAt(d: number) {
-    const g = this.gap;
-    if (!g) return 0;
-    if (d >= g.rampStart && d <= g.rampEnd) {
-      const t = (d - g.rampStart) / (g.rampEnd - g.rampStart);
-      // gentle curved lip
-      return g.rampHeight * (t * 0.55 + t * t * 0.45);
-    }
-    return 0;
+  /** height of the road without its ramps */
+  baseAt(d: number) {
+    const dd = this.wrapD(d);
+    const i = Math.floor(dd / STEP) % this.samples.length;
+    const a = this.samples[i].y;
+    return a + (this.samples[(i + 1) % this.samples.length].y - a) * (dd / STEP - Math.floor(dd / STEP));
   }
 
-  /** ground height for physics (pit inside the gap); with `lat` the small launch ramps count too */
-  groundAt(d: number, lat?: number) {
-    if (this.inGap(d)) return -80;
-    const h = this.heightAt(d);
-    return lat === undefined ? h : Math.max(h, this.kickerAt(d, lat));
+  /** road surface height at track distance d: the road and the ramp of the jump */
+  heightAt(d: number) {
+    const g = this.gap;
+    const base = this.baseAt(d);
+    if (!g || d < g.rampStart || d > g.rampEnd) return base;
+    const t = (d - g.rampStart) / (g.rampEnd - g.rampStart);
+    // gentle curved lip
+    return base + g.rampHeight * (t * 0.55 + t * t * 0.45);
+  }
+
+  /**
+   * Ground height for physics (a pit inside the gap). With `lat` the small launch ramps count too; a
+   * point on a shortcut (`sc` >= 0, `s` metres along it) has the shortcut's own height.
+   */
+  groundAt(d: number, lat?: number, sc = -1, s = 0) {
+    if (sc >= 0) return this.scHeight(this.shortcuts[sc], s);
+    if (this.inGap(d)) return this.baseAt(d) - PIT;
+    return this.heightAt(d) + (lat === undefined ? 0 : this.kickerAt(d, lat));
+  }
+
+  /** height of the road itself under a projected point: without ramps and without the pit */
+  roadAt(p: Pick<Projection, 'd' | 'sc' | 's'>) {
+    return p.sc >= 0 ? this.scHeight(this.shortcuts[p.sc], p.s) : this.baseAt(p.d);
+  }
+
+  /** the road under a projected point without the pit: for what flies over it, and to put a car back */
+  levelAt(p: Pick<Projection, 'd' | 'lat' | 'sc' | 's'>) {
+    if (p.sc >= 0) return this.scHeight(this.shortcuts[p.sc], p.s);
+    return this.inGap(p.d) ? this.baseAt(p.d) : this.heightAt(p.d) + this.kickerAt(p.d, p.lat);
+  }
+
+  /** height of a shortcut's road `s` metres along it */
+  scHeight(sc: Shortcut, s: number) {
+    const k = Math.max(0, Math.min(sc.pts.length - 1, s / STEP));
+    const i = Math.min(sc.pts.length - 2, Math.floor(k));
+    return sc.pts[i].y + (sc.pts[i + 1].y - sc.pts[i].y) * (k - i);
+  }
+
+  /** how steeply the ground climbs along the road under a projected point, with or without the ramps on it */
+  slopeAt(p: Pick<Projection, 'd' | 'lat' | 'sc' | 's'>, ramps = true) {
+    if (p.sc >= 0) {
+      const sc = this.shortcuts[p.sc];
+      return (this.scHeight(sc, p.s + 3) - this.scHeight(sc, p.s - 3)) / 6;
+    }
+    const g = this.gap;
+    let slope = this.samples[Math.round(this.wrapD(p.d) / STEP) % this.samples.length].slope;
+    if (!ramps) return slope;
+    if (g && p.d >= g.rampStart && p.d <= g.rampEnd) {
+      const len = g.rampEnd - g.rampStart;
+      slope += (g.rampHeight * (0.55 + (0.9 * (p.d - g.rampStart)) / len)) / len;
+    }
+    for (const k of this.kickers) {
+      const t = this.ahead(k.d, p.d);
+      if (t <= k.len && Math.abs(p.lat - k.lat) <= k.width / 2) slope += (k.height * (0.5 + t / k.len)) / k.len;
+    }
+    return slope;
+  }
+
+  /** the same as a direction: metres up per metre towards +x and +z */
+  gradeAt<T extends { gx: number; gz: number }>(p: Projection, out: T): T {
+    const slope = this.oval ? 0 : this.slopeAt(p);
+    const at = p.sc >= 0 ? this.scPoint(this.shortcuts[p.sc], p.s) : this.samples[p.index];
+    out.gx = slope * at.tx;
+    out.gz = slope * at.tz;
+    return out;
+  }
+
+  /** the tunnel over the road at this distance, -1 = open sky */
+  tunnelAt(d: number, margin = 0) {
+    const dd = this.wrapD(d);
+    return this.tunnels.findIndex((t) => dd > t.d0 - margin && dd < t.d1 + margin);
+  }
+
+  /**
+   * The road climbs and falls in a few long waves around the lap. It is laid by its slope, so it can be
+   * exactly level where the track needs that: on the starting grid, at the jump and where a shortcut
+   * leaves or joins it.
+   */
+  private layHeights(seed: number, relief: number) {
+    const n = this.samples.length;
+    const L = this.length;
+    const rng = makeRng(seed * 31 + 7);
+    const level: [number, number][] = [[-GRID_CLEAR - 20, 90]];
+    const g = this.gap;
+    if (g) level.push([g.rampStart - 60, g.gapEnd + 80]);
+    for (const sc of this.shortcuts) level.push([sc.dOut - sc.sOut - 12, sc.dOut + 45], [sc.dIn - 45, sc.dIn + (sc.length - sc.sIn) + 12]);
+    // 0 in a level stretch, 1 from 70 m away from it
+    const free = this.samples.map((s) => {
+      let k = 1;
+      for (const [a, b] of level) {
+        const into = this.ahead(a, s.d);
+        const gap = into <= b - a ? 0 : Math.min(into - (b - a), this.ahead(s.d, a));
+        k = Math.min(k, gap / 70);
+      }
+      return k * k * (3 - 2 * k);
+    });
+    const waves = [1, 2, 3, 4, 5].map((k) => ({ k, a: rng.range(0.5, 1) / (k < 2 ? 1.6 : 1), p: rng.range(0, Math.PI * 2) }));
+    const slope = this.samples.map((s, i) => free[i] * waves.reduce((v, w) => v + w.a * Math.cos((w.k * s.d * 2 * Math.PI) / L + w.p), 0));
+    // around the lap the road must come back to where it started
+    const sum = slope.reduce((a, b) => a + b, 0) / free.reduce((a, b) => a + b, 0);
+    for (let i = 0; i < n; i++) slope[i] -= sum * free[i];
+    const y = new Float64Array(n);
+    for (let i = 1; i < n; i++) y[i] = y[i - 1] + ((slope[i - 1] + slope[i]) / 2) * STEP;
+    const low = Math.min(...y);
+    const scale = Math.min(relief / (Math.max(...y) - low || 1), MAX_SLOPE / Math.max(...slope.map(Math.abs), 1e-9));
+    const br = this.bridge;
+    for (let i = 0; i < n; i++) {
+      const s = this.samples[i];
+      s.y = (y[i] - low) * scale;
+      if (!br) continue;
+      let off = s.d - (br.d0 + br.d1) / 2;
+      if (off > L / 2) off -= L;
+      if (off < -L / 2) off += L;
+      if (Math.abs(off) < BRIDGE_REACH) s.y += BRIDGE_RISE * Math.cos((off / BRIDGE_REACH) * (Math.PI / 2)) ** 2;
+    }
+    for (let i = 0; i < n; i++) this.samples[i].slope = (this.samples[(i + 1) % n].y - this.samples[(i - 1 + n) % n].y) / (2 * STEP);
+    // a shortcut climbs from one end to the other where the island keeps the two roads apart
+    for (const sc of this.shortcuts) {
+      const from = (this.nose(sc, 'out')?.s ?? sc.sOut + 30) + 4;
+      const to = (this.nose(sc, 'in')?.s ?? sc.sIn - 30) - 4;
+      const a = this.baseAt(sc.dOut);
+      const b = this.baseAt(sc.dIn);
+      for (const p of sc.pts) {
+        const k = Math.max(0, Math.min(1, (p.s - from) / Math.max(1, to - from)));
+        p.y = a + (b - a) * k * k * (3 - 2 * k);
+      }
+      sc.gate.y = this.scHeight(sc, sc.gate.s);
+    }
+    for (const b of this.barriers) b.y = this.baseAt(b.d);
   }
 
   /** height of a launch ramp under a point (0 = none) */
@@ -589,36 +766,23 @@ export class Track {
     return 0;
   }
 
-  /** World-space rectangle of the chasm, used to cut the ground and keep decor out */
-  chasmRect() {
-    const g = this.gap;
-    if (!g) return null;
-    const mid = (g.gapStart + g.gapEnd) / 2;
-    const s = this.sampleAt(mid);
-    return {
-      cx: s.x,
-      cz: s.z,
-      tx: s.tx,
-      tz: s.tz,
-      nx: s.nx,
-      nz: s.nz,
-      halfLen: (g.gapEnd - g.gapStart) / 2,
-      halfWide: 150,
-    };
+  /** where the straightest `len` metres away from the start begin */
+  private straightest(len: number) {
+    let best = this.length * 0.45;
+    let bestScore = Infinity;
+    for (let d = 260; d < this.length - 260 - len + 140; d += STEP * 2) {
+      let score = 0;
+      for (let k = 0; k <= len; k += STEP * 2) score += Math.abs(this.sampleAt(d + k).curv);
+      if (score < bestScore) {
+        bestScore = score;
+        best = d;
+      }
+    }
+    return best;
   }
 
-  inChasm(x: number, z: number, margin = 0) {
-    const c = this.chasmRect();
-    if (!c) return false;
-    const dx = x - c.cx;
-    const dz = z - c.cz;
-    const a = dx * c.tx + dz * c.tz;
-    const b = dx * c.nx + dz * c.nz;
-    return Math.abs(a) < c.halfLen + margin && Math.abs(b) < c.halfWide + margin;
-  }
-
-  private placeFeatures(seed: number, shortcutHints: [number, number][]) {
-    const rng = makeRng(seed);
+  private placeFeatures(map: MapDef) {
+    const rng = makeRng(map.seed);
     if (this.oval) {
       this.placeArenaFeatures(rng);
       return;
@@ -633,36 +797,16 @@ export class Track {
     const clearOfGrid = (d1: number) => this.arena || d1 < L - GRID_CLEAR;
 
     if (!this.arena) {
-      // ---- the jump: find the straightest window away from the start
-      const windowLen = 140;
-      let bestStart = L * 0.45;
-      let bestScore = Infinity;
-      for (let d = 260; d < L - 260; d += STEP * 2) {
-        let score = 0;
-        for (let k = 0; k <= windowLen; k += STEP * 2) score += Math.abs(this.sampleAt(d + k).curv);
-        if (score < bestScore) {
-          bestScore = score;
-          bestStart = d;
-        }
-      }
-      const rampStart = bestStart + 40;
-      const rampLen = 18;
-      const gapLen = 15;
-      this.gap = {
-        rampStart,
-        rampEnd: rampStart + rampLen,
-        gapStart: rampStart + rampLen,
-        gapEnd: rampStart + rampLen + gapLen,
-        rampHeight: 3.4,
-      };
-      occupy(rampStart - 45, rampStart + rampLen + gapLen + 35);
-      // boost pad right before the ramp to help clear the cliff
+      // ---- the jump over the river
+      const rampStart = (map.jump ?? this.straightest(JUMP_STRAIGHT)) + 40;
+      const gapStart = rampStart + RAMP_LEN;
+      this.gap = { rampStart, rampEnd: gapStart, gapStart, gapEnd: gapStart + GAP_LEN, rampHeight: RAMP_H };
+      occupy(rampStart - 45, this.gap.gapEnd + 35);
+      // the one boost strip before the ramp, to help clear the river
       this.boosts.push({ d: rampStart - 34, lat: 0, len: 14, width: hw * 1.1 });
-    }
 
-    if (!this.arena) {
       // ---- shortcuts (their entry / exit zones stay clear of everything else)
-      for (const [d0, d1] of shortcutHints) {
+      for (const [d0, d1] of map.shortcuts ?? []) {
         if (!free(d0 - 30, d0 + 20) || !free(d1 - 20, d1 + 30)) continue;
         const sc = this.buildShortcut(d0, d1);
         if (!sc) continue;
@@ -671,16 +815,22 @@ export class Track {
         occupy(sc.dIn - 25, sc.dIn + 40);
       }
 
+      // ---- the bridge and the tunnels
+      if (map.river) this.bridge = { d0: map.river.bridge - BRIDGE_HALF, d1: map.river.bridge + BRIDGE_HALF };
+      for (const [d0, d1] of map.tunnels ?? []) this.tunnels.push({ d0, d1 });
+
       // ---- launch ramps on straights: a fun jump with a little boost on landing
       const want = 3;
       for (let d = 160 + rng.range(0, 120); d < L - 160 && this.kickers.length < want; d += rng.range(260, 420)) {
-        // straight from the ramp to well past the landing
+        // straight from the ramp to well past the landing, under the open sky
         let straight = true;
-        for (let k = -10; k <= 70; k += STEP * 2) if (Math.abs(this.sampleAt(d + k).curv) > 0.006) straight = false;
-        if (!straight || !free(d - 20, d + 60)) continue;
+        for (let k = -10; k <= 80; k += STEP * 2) if (Math.abs(this.sampleAt(d + k).curv) > 0.006) straight = false;
+        for (const t of this.tunnels) if (d > t.d0 - 120 && d < t.d1 + 25) straight = false;
+        if (this.bridge && d > this.bridge.d0 - 90 && d < this.bridge.d1 + 20) straight = false;
+        if (!straight || !free(d - 20, d + 70)) continue;
         const side = this.kickers.length % 2 ? 1 : -1;
         this.kickers.push({ d, len: 9, lat: side * hw * 0.42, width: hw * 0.78, height: 1.7 });
-        occupy(d - 25, d + 70);
+        occupy(d - 25, d + 80);
       }
     }
 
@@ -703,6 +853,8 @@ export class Track {
       let bend = 0;
       if (!this.arena) for (let k = -10; k <= len + 160; k += STEP * 2) bend = Math.max(bend, Math.abs(this.sampleAt(d + k).curv));
       if (bend > 0.014 || this.shortcuts.some((sc) => this.ahead(d, sc.dOut - sc.sOut) < 160)) continue;
+      // the stretch before the jump keeps its own strip only
+      if (this.gap && this.ahead(d, this.gap.rampStart) < PAD_FREE) continue;
       // (the random offset is drawn first: the rest of the track keeps its random sequence)
       const lat = rng.range(-hw * 0.5, hw * 0.5);
       if (!clearOfGrid(d + len + 4)) continue;
@@ -713,7 +865,7 @@ export class Track {
     // ---- barricades (leave a clear lane every time)
     const barEvery = this.arena ? 95 : 170;
     for (let d = 200; d < L - 80; d += barEvery + rng.range(-40, 40)) {
-      if (!free(d - 6, d + 6) || !clearOfGrid(d + 6)) continue;
+      if (!free(d - 6, d + 6) || !clearOfGrid(d + 6) || this.tunnelAt(d, 25) >= 0) continue;
       const count = this.arena ? rng.int(1, 2) : rng.int(1, 2);
       const lanes = [-0.55, 0, 0.55];
       const used = new Set<number>();
@@ -730,6 +882,7 @@ export class Track {
           depth: 2.2,
           x: s.x + s.nx * lat,
           z: s.z + s.nz * lat,
+          y: 0,
           tx: s.tx,
           tz: s.tz,
           brokenT: 0,
@@ -762,6 +915,8 @@ export class Track {
       if (d < 50 || d > this.length - 70) return true;
       const g = this.gap;
       if (g && d > g.rampStart - 30 && d < g.gapEnd + 30) return true;
+      // tunnels and the bridge have straight sides
+      if (this.tunnelAt(d, 12) >= 0 || (this.bridge && d > this.bridge.d0 - 14 && d < this.bridge.d1 + 14)) return true;
       for (const sc of this.shortcuts) {
         if (this.ahead(sc.dOut - 45, d) < 75 || this.ahead(sc.dIn - 35, d) < 75) return true;
       }
@@ -882,7 +1037,7 @@ export class Track {
     const cum = [0];
     for (let i = 1; i < dense.length; i++) cum.push(cum[i - 1] + Math.hypot(dense[i][0] - dense[i - 1][0], dense[i][1] - dense[i - 1][1]));
     const length = cum[cum.length - 1];
-    if (length > span * 0.82 || span - length < 35) return null;
+    if (length > span * 0.87 || span - length < 35) return null;
     const pts: ShortcutPoint[] = [];
     let j = 0;
     for (let s = 0; s <= length + 1e-6; s += STEP) {
@@ -890,7 +1045,7 @@ export class Track {
       const t = (s - cum[j]) / (cum[j + 1] - cum[j] || 1);
       const x = dense[j][0] + (dense[j + 1][0] - dense[j][0]) * t;
       const z = dense[j][1] + (dense[j + 1][1] - dense[j][1]) * t;
-      pts.push({ x, z, tx: 0, tz: 0, nx: 0, nz: 0, s });
+      pts.push({ x, z, y: 0, tx: 0, tz: 0, nx: 0, nz: 0, s });
     }
     for (let i = 0; i < pts.length; i++) {
       const p = pts[Math.max(0, i - 1)];
@@ -947,7 +1102,7 @@ export class Track {
       if (Math.hypot(p.x - sm.x, p.z - sm.z) < clear) return null;
     }
     // the merge zones must touch the road near d0 / d1, not some other part of the track
-    if (this.ahead(d0 - 30, dOut) > 120 || this.ahead(dIn, d1 + 30) > 120) return null;
+    if (this.ahead(d0 - 30, dOut) > 150 || this.ahead(dIn, d1 + 30) > 150) return null;
     // the island side at each end: the wall that leaves the main road last / rejoins it first
     const wallOff = (p: ShortcutPoint, side: number) => {
       const x = p.x + p.nx * side * (SC_HALF + SC_CURB);
@@ -973,7 +1128,7 @@ export class Track {
       saves: span - length,
       islandOut,
       islandIn,
-      gate: { x: g.x, z: g.z, tx: g.tx, tz: g.tz, width: (SC_HALF + SC_CURB) * 2, s: sOut + 3, brokenT: 0 },
+      gate: { x: g.x, z: g.z, y: 0, tx: g.tx, tz: g.tz, width: (SC_HALF + SC_CURB) * 2, s: sOut + 3, brokenT: 0 },
     };
     return sc;
   }
@@ -982,28 +1137,17 @@ export class Track {
     return pts[Math.max(0, Math.min(pts.length - 1, Math.round(s / STEP)))];
   }
 
-  /** searches the bends for good shortcuts (offline tool: the results are stored in the map data) */
-  findShortcuts(max = 2): [number, number][] {
-    const L = this.length;
+  /** every good shortcut across a bend, the one that saves most first (for scripts/tracks.ts) */
+  findShortcuts(): [number, number][] {
     const found: [number, number, number][] = [];
-    for (let d0 = 140; d0 < L - 220; d0 += 10) {
-      for (let span = 150; span <= 460; span += 10) {
-        const d1 = d0 + span;
-        if (d1 > L - 90) break;
-        const sc = this.buildShortcut(d0, d1);
-        if (sc) found.push([d0, d1, sc.saves]);
+    for (let d0 = 140; d0 < this.length - 220; d0 += 10) {
+      for (let span = 150; span <= 800 && d0 + span <= this.length - 90; span += 10) {
+        const sc = this.buildShortcut(d0, d0 + span);
+        // (one that saves more would decide the race)
+        if (sc && sc.saves < 200) found.push([d0, d0 + span, sc.saves]);
       }
     }
-    found.sort((p, q) => q[2] - p[2]);
-    const out: [number, number][] = [];
-    for (const [d0, d1] of found) {
-      if (out.length >= max) break;
-      if (out.some(([a, b]) => !(d1 + 80 < a || d0 - 80 > b))) continue;
-      const g = this.gap;
-      if (g && !(d1 + 60 < g.rampStart || d0 - 40 > g.gapEnd)) continue;
-      out.push([d0, d1]);
-    }
-    return out.sort((p, q) => p[0] - q[0]);
+    return found.sort((p, q) => q[2] - p[2]).map(([a, b]) => [a, b]);
   }
 
   /** Oval arena: boxes, pads and barricades scattered over the whole floor */
@@ -1041,7 +1185,7 @@ export class Track {
       if (!freeSpot(x, z, 7) || Math.hypot(x, z) < 22) continue;
       const ang = rng.range(0, Math.PI);
       const pr = this.project(x, z);
-      this.barriers.push({ d: pr.d, lat: pr.lat, width: rng.pick([7, 8, 9]), depth: 2.2, x, z, tx: Math.sin(ang), tz: Math.cos(ang), brokenT: 0 });
+      this.barriers.push({ d: pr.d, lat: pr.lat, width: rng.pick([7, 8, 9]), depth: 2.2, x, z, y: 0, tx: Math.sin(ang), tz: Math.cos(ang), brokenT: 0 });
       taken.push([x, z, 7]);
     }
   }

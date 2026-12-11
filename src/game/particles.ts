@@ -52,6 +52,9 @@ export class Particles {
           vec4 mv = modelViewMatrix * vec4(position, 1.0);
           gl_PointSize = size * scale / max(1.0, -mv.z);
           gl_Position = projectionMatrix * mv;
+          // drawn as if it were half its size closer: a puff on the road is not cut off along a hard line
+          vec4 front = projectionMatrix * vec4(mv.xy, min(-0.2, mv.z + size * 0.5), 1.0);
+          gl_Position.z = front.z / front.w * gl_Position.w;
         }`,
       fragmentShader: /* glsl */ `
         uniform sampler2D map; varying vec3 vColor; varying float vAlpha;

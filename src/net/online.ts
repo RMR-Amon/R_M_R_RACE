@@ -2,7 +2,9 @@
  * Online multiplayer (Cloudflare): the only place that knows the backend address.
  *
  * VITE_MULTIPLAYER_URL is set where the site is built (Netlify, .env.development); without it online
- * play is simply not available and nothing is contacted.
+ * play is simply not available and nothing is contacted. `npm run dev` uses a path ("/online"): the
+ * dev server passes it on (vite.config.ts), so a phone that opens http://<computer>:5173 reaches the
+ * online server too; an address such as "localhost" would point at the phone itself.
  *
  * This module talks to the matchmaking service: Quick Play queue, private rooms, "players online".
  * When a seat is found it hands the room address over to the session (session.ts).
@@ -16,11 +18,14 @@ import type { ErrorCode, MmClientMsg, MmServerMsg, RoomSettings } from './protoc
 
 const RAW = ((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_MULTIPLAYER_URL ?? '').trim();
 
-/** "https://name.account.workers.dev" (any of http, https, ws, wss) → the two base addresses, or null */
+/**
+ * "https://name.account.workers.dev" (any of http, https, ws, wss) → the two base addresses, or null.
+ * A path ("/online") is on the server the page came from.
+ */
 function parse(raw: string): { ws: string; http: string } | null {
   if (!raw) return null;
   try {
-    const u = new URL(raw);
+    const u = raw.startsWith('/') && typeof location !== 'undefined' ? new URL(raw, location.href) : new URL(raw);
     const secure = u.protocol === 'https:' || u.protocol === 'wss:';
     if (!secure && u.protocol !== 'http:' && u.protocol !== 'ws:') return null;
     // an HTTPS page may only use wss:// (the browser blocks everything else)

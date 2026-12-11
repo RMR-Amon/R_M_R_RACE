@@ -12,6 +12,7 @@
  */
 import { NET, ONLINE, WS_PING, WS_PONG } from './config';
 import type { ClientMsg, ServerMsg } from './protocol';
+import { openWire, type Wire } from './wire';
 
 export type ConnState = 'connecting' | 'open' | 'reconnecting' | 'closed';
 
@@ -20,7 +21,8 @@ export type CloseReason = 'unreachable' | 'lost' | 'normal';
 
 export interface ConnHandlers {
   onJson(msg: ServerMsg): void;
-  onBinary(view: DataView): void;
+  /** `at`: when it arrived (performance.now()) */
+  onBinary(view: DataView, at: number): void;
   onState(state: ConnState): void;
   onClosed(reason: CloseReason): void;
 }
@@ -29,13 +31,12 @@ const BACKOFF = [250, 600, 1200, 2000, 2500];
 
 export class Connection {
   state: ConnState = 'connecting';
-  /** last measured round trip (ms), -1 until known */
+  /** the steady part of the last round trips (ms), -1 until known */
   rtt = -1;
-  private ws: WebSocket | null = null;
+  private ws: Wire | null = null;
   private offset = 0;
   private samples: { rtt: number; off: number }[] = [];
-  /** LAN: recent round trips; the shown ping is the best of them (a frame being drawn when the pong
-   *  arrives delays it by up to 30 ms on a phone, which is not network latency) */
+  /** recent round trips (see steady) */
   private recent: number[] = [];
   private lastHeard = 0;
   private lastBeat = performance.now();
@@ -69,18 +70,19 @@ export class Connection {
     this.attempt = 0;
   }
 
-  serverNow() {
-    return performance.now() + this.offset;
+  /** the host's clock now, or at another moment of this page's clock */
+  serverNow(at = performance.now()) {
+    return at + this.offset;
   }
 
   send(msg: ClientMsg) {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+    if (this.ws?.open) this.ws.send(JSON.stringify(msg));
   }
 
   sendBinary(buf: ArrayBuffer) {
     const ws = this.ws;
     // never queue stale car states behind a stalled socket
-    if (ws?.readyState === WebSocket.OPEN && ws.bufferedAmount < 16 * 1024) ws.send(buf);
+    if (ws?.open) ws.send(buf);
   }
 
   close() {
@@ -92,14 +94,7 @@ export class Connection {
     clearTimeout(this.clockTimer);
     const ws = this.ws;
     this.ws = null;
-    if (ws) {
-      ws.onclose = ws.onmessage = ws.onerror = ws.onopen = null;
-      try {
-        ws.close(1000);
-      } catch {
-        /* ignore */
-      }
-    }
+    ws?.close();
     this.setState('closed');
   }
 
@@ -116,61 +111,72 @@ export class Connection {
       this.finish(resume ? 'lost' : 'unreachable');
       return;
     }
-    let ws: WebSocket;
+    let ws: Wire;
     try {
-      ws = new WebSocket(this.url);
+      ws = openWire(this.url, {
+        onOpen: () => {
+          this.lastHeard = performance.now();
+          ws.send(JSON.stringify(hello));
+          this.ping();
+          if (this.online) {
+            this.recent.length = 0;
+            this.rawPing(ws);
+            this.clockLeft = 4;
+            this.clock();
+          }
+        },
+        onMessage: (data, at) => this.onMessage(data, at),
+        onClose: () => {
+          if (this.ws !== ws) return;
+          this.ws = null;
+          clearTimeout(this.attemptTimer);
+          if (!this.ended) this.scheduleRetry();
+        },
+      });
     } catch {
       this.scheduleRetry();
       return;
     }
-    ws.binaryType = 'arraybuffer';
     this.ws = ws;
     clearTimeout(this.attemptTimer);
     this.attemptTimer = window.setTimeout(() => this.drop(ws), this.online ? ONLINE.CONNECT_TIMEOUT_MS : NET.CONNECT_TIMEOUT_MS);
-    ws.onopen = () => {
-      this.lastHeard = performance.now();
-      ws.send(JSON.stringify(hello));
-      this.ping();
-      if (this.online) {
-        this.rawPing(ws);
-        this.clockLeft = 4;
-        this.clock();
-      }
-    };
-    ws.onmessage = (ev) => {
-      this.lastHeard = performance.now();
-      if (typeof ev.data === 'string') {
-        if (ev.data === WS_PONG) {
-          if (this.rawAt) this.rtt = Math.round(performance.now() - this.rawAt);
-          this.rawAt = 0;
-          return;
-        }
-        let msg: ServerMsg;
-        try {
-          msg = JSON.parse(ev.data);
-        } catch {
-          return;
-        }
-        if (msg.t === 'pong') this.onPong(msg.c, msg.s);
-        if (msg.t === 'welcome') {
-          clearTimeout(this.attemptTimer);
-          this.setState('open');
-        }
-        this.h.onJson(msg);
-      } else if (ev.data instanceof ArrayBuffer) {
-        this.h.onBinary(new DataView(ev.data));
-      }
-    };
-    ws.onclose = () => {
-      if (this.ws !== ws) return;
-      this.ws = null;
+  }
+
+  private onMessage(data: string | ArrayBuffer, at: number) {
+    if (this.ended) return;
+    this.lastHeard = performance.now();
+    if (typeof data !== 'string') return this.h.onBinary(new DataView(data), at);
+    if (data === WS_PONG) {
+      if (this.rawAt) this.steady(at - this.rawAt);
+      this.rawAt = 0;
+      return;
+    }
+    let msg: ServerMsg;
+    try {
+      msg = JSON.parse(data);
+    } catch {
+      return;
+    }
+    if (msg.t === 'pong') this.onPong(msg.c, msg.s, at);
+    if (msg.t === 'welcome') {
       clearTimeout(this.attemptTimer);
-      if (this.ended) return;
-      this.scheduleRetry();
-    };
-    ws.onerror = () => {
-      /* followed by onclose */
-    };
+      this.setState('open');
+    }
+    this.h.onJson(msg);
+  }
+
+  /**
+   * The ping shown and reported: on a LAN the best of the last round trips (Wi-Fi now and then holds a
+   * packet back), online their median, so that a single late answer does not move it. Changes of a
+   * millisecond or two are not followed.
+   */
+  private steady(rtt: number) {
+    if (!(rtt >= 0) || rtt > 10000) return;
+    this.recent.push(rtt);
+    if (this.recent.length > NET.PING_WINDOW) this.recent.shift();
+    const list = [...this.recent].sort((a, b) => a - b);
+    const v = Math.round(this.online ? list[(list.length - 1) >> 1] : list[0]);
+    if (this.rtt < 0 || Math.abs(v - this.rtt) > Math.max(2, this.rtt * 0.04)) this.rtt = v;
   }
 
   private scheduleRetry() {
@@ -196,14 +202,9 @@ export class Connection {
   }
 
   /** abandons a socket that does not get anywhere and goes through the retry logic */
-  private drop(ws: WebSocket) {
+  private drop(ws: Wire) {
     if (this.ws !== ws || this.ended) return;
-    ws.onclose = ws.onmessage = ws.onerror = ws.onopen = null;
-    try {
-      ws.close();
-    } catch {
-      /* ignore */
-    }
+    ws.close();
     this.ws = null;
     this.scheduleRetry();
   }
@@ -221,7 +222,7 @@ export class Connection {
     this.lastBeat = now;
     if (late > 1000) this.lastHeard += late;
     const ws = this.ws;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!ws?.open) return;
     if (now - this.lastHeard > (this.online ? ONLINE.DEAD_AFTER_MS : NET.DEAD_AFTER_MS)) {
       // silent socket (Wi-Fi off, host gone): drop it and go through the reconnect logic
       this.drop(ws);
@@ -231,7 +232,7 @@ export class Connection {
     else this.ping();
   };
 
-  private rawPing(ws: WebSocket) {
+  private rawPing(ws: Wire) {
     this.rawAt = performance.now();
     ws.send(WS_PING);
   }
@@ -240,7 +241,7 @@ export class Connection {
   private clock() {
     clearTimeout(this.clockTimer);
     this.clockTimer = window.setTimeout(() => {
-      if (this.ended || this.ws?.readyState !== WebSocket.OPEN) return;
+      if (this.ended || !this.ws?.open) return;
       this.ping();
       this.clock();
     }, this.clockLeft-- > 0 ? 350 : ONLINE.CLOCK_MS);
@@ -250,16 +251,11 @@ export class Connection {
     this.send({ t: 'ping', c: performance.now(), rtt: this.rtt });
   }
 
-  private onPong(c: number, s: number) {
-    const now = performance.now();
-    const rtt = now - c;
+  private onPong(c: number, s: number, at: number) {
+    const rtt = at - c;
     if (!(rtt >= 0) || rtt > 10000) return;
-    if (!this.online) {
-      this.recent.push(rtt);
-      if (this.recent.length > NET.PING_WINDOW) this.recent.shift();
-      this.rtt = Math.round(Math.min(...this.recent));
-    }
-    this.samples.push({ rtt, off: s + rtt / 2 - now });
+    if (!this.online) this.steady(rtt);
+    this.samples.push({ rtt, off: s + rtt / 2 - at });
     if (this.samples.length > 12) this.samples.shift();
     let best = this.samples[0];
     for (const x of this.samples) if (x.rtt < best.rtt) best = x;

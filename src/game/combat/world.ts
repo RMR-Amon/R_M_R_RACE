@@ -17,6 +17,7 @@ import {
   ANTI_FARM,
   COMBAT_RULES as R,
   COMBO,
+  HIT_POINTS,
   MODE_RULES,
   SCORE,
   perkMods,
@@ -66,8 +67,9 @@ export const newCarView = (): CarView => ({
 
 export interface Slot {
   ability: AbilityId;
+  /** uses left (the bolts: bullets) */
   charges: number;
-  /** pickup order: when every slot is full the oldest one is replaced */
+  /** pickup order, unique in a match: when every slot is full the oldest one is replaced */
   order: number;
 }
 
@@ -124,12 +126,18 @@ export interface CombatPlayer {
   passing: Map<number, number>;
   /** whether this car was ahead of each rival at the last step */
   ahead: Map<number, boolean>;
-  /** victim id → bolt burst that last scored on it (all shots of one burst score) */
+  /** victim id → bolt pickup that last scored on it (all bullets of one pickup score) */
   scoredBurst: Map<number, number>;
   finishedAt: number;
 }
 
 export type ShotKind = 'shunt' | 'bolt';
+
+/** what an attack did (see CombatWorld.damage) */
+export type HitResult = 'hit' | 'kill' | 'blocked' | 'immune';
+
+/** attacks that landed (combat modes: HIT_POINTS.HIT each) */
+const HIT_KINDS: ReadonlySet<ScoreKind> = new Set(['hit', 'shunt', 'bolt', 'barge', 'mine', 'shock']);
 
 export interface Shot {
   id: number;
@@ -154,10 +162,12 @@ export interface Shot {
   damage: number;
   maxSpeed: number;
   turn: number;
-  /** bolt bursts: shots of one burst share this */
+  /** bolts: the bullets of one pickup share this (its slot's order) */
   burst: number;
   /** match time it was fired (its owner is safe from it for a moment) */
   born: number;
+  /** height of the road under it */
+  road: number;
   /** removed at the end of this step */
   dead: boolean;
 }
@@ -215,7 +225,8 @@ export type Effect =
   | { k: 'launch'; vy: number; spin: number; speed: number }
   | { k: 'spin'; spin: number; speed: number }
   | { k: 'jolt'; speed: number; wobble: number }
-  | { k: 'push'; ix: number; iz: number }
+  /** pushed away, then swaying for `sway` seconds (half out of control) */
+  | { k: 'push'; ix: number; iz: number; sway: number }
   | { k: 'shock'; t: number; slow: number }
   | { k: 'boost'; t: number; pull: number }
   | { k: 'brake'; t: number; decel: number; floor: number }
@@ -318,7 +329,6 @@ export class CombatWorld {
   private nextId = 1;
   private nextEvent = 1;
   private orderN = 0;
-  private bursts: { owner: number; dir: Dir; next: number; left: number; burst: number; hits: number; target: number }[] = [];
   private waves: { owner: number; dir: Dir; at: number }[] = [];
   private pairHit = new Map<number, number>();
   private random: () => number;
@@ -328,7 +338,7 @@ export class CombatWorld {
   private finishers: number[] = [];
   /** the players as an array (no allocation per step) */
   private list: CombatPlayer[] = [];
-  /** bolt bursts: (burst, victim) → shots that hit */
+  /** bolts: (pickup, victim) → bullets that hit */
   private burstHits = new Map<number, number>();
 
   constructor(
@@ -431,27 +441,15 @@ export class CombatWorld {
     return list[list.length - 1];
   }
 
-  /** puts an ability into the inventory (same ability: more charges; full: replaces the oldest) */
-  give(p: CombatPlayer, ability: AbilityId, charges = R.ABILITIES[ability].charges): number {
-    const max = this.maxCharges(p, ability);
-    const same = p.slots.findIndex((s) => s?.ability === ability);
-    if (same >= 0) {
-      const s = p.slots[same]!;
-      s.charges = Math.min(max, s.charges + charges);
-      s.order = ++this.orderN;
-      return same;
-    }
+  /**
+   * Puts an ability into the inventory: always a slot of its own, never on top of one already there
+   * (two shields take two slots). With every slot full it replaces the oldest one.
+   */
+  give(p: CombatPlayer, ability: AbilityId, charges: number = R.ABILITIES[ability].charges): number {
     let i = p.slots.findIndex((s) => s === null);
     if (i < 0) i = replaceSlot(p.slots);
-    p.slots[i] = { ability, charges: Math.min(max, charges), order: ++this.orderN };
+    p.slots[i] = { ability, charges, order: ++this.orderN };
     return i;
-  }
-
-  private maxCharges(p: CombatPlayer, a: AbilityId) {
-    const base = R.ABILITIES[a].maxCharges;
-    if (a === 'shunt') return base + p.mods.shuntMaxCharges;
-    if (a === 'nitro') return Math.max(1, base + p.mods.nitroMaxCharges);
-    return base;
   }
 
   // ---------------------------------------------------------------------------------------- requests
@@ -472,15 +470,15 @@ export class CombatWorld {
     if (p.disabledT > 0 || p.car.falling || !p.car.active || (p.car.finished && this.rules.rankBy === 'place')) return this.deny(p, s.ability, 'disabled');
     if (this.time < p.gcdUntil || this.time < p.readyAt[s.ability]) return this.deny(p, s.ability, 'cooldown');
     const a = s.ability;
-    const fired = this.activate(p, a, dir);
+    const fired = this.activate(p, a, dir, s.order);
     if (!fired) return this.deny(p, a, 'nobody');
     s.charges--;
     if (s.charges <= 0) p.slots[slot] = null;
-    p.gcdUntil = this.time + R.GLOBAL_COOLDOWN;
     let cd: number = R.ABILITIES[a].cooldown;
     if (a === 'repair') cd *= p.mods.repairCooldown;
     if (a === 'barge') cd *= p.mods.bargeCooldown;
     p.readyAt[a] = this.time + cd;
+    p.gcdUntil = this.time + Math.min(R.GLOBAL_COOLDOWN, cd);
     this.emit({ type: 'use', src: p.id, dst: -1, ability: a, dir, x: p.car.x, z: p.car.z });
     return true;
   }
@@ -490,7 +488,8 @@ export class CombatWorld {
     return false;
   }
 
-  private activate(p: CombatPlayer, a: AbilityId, dir: Dir): boolean {
+  /** `order`: the pickup the ability came from (the bullets of one pickup belong together) */
+  private activate(p: CombatPlayer, a: AbilityId, dir: Dir, order: number): boolean {
     const c = p.car;
     const fx = Math.sin(c.heading);
     const fz = Math.cos(c.heading);
@@ -534,10 +533,10 @@ export class CombatWorld {
         }
         return true;
       }
-      case 'bolt': {
-        this.bursts.push({ owner: p.id, dir, next: this.time, left: R.BOLT.SHOTS, burst: this.nextId++, hits: 0, target: -1 });
+      case 'bolt':
+        // one press, one bullet
+        this.fireBolt(p, dir, order);
         return true;
-      }
       case 'barge': {
         this.waves.push({ owner: p.id, dir, at: this.time + R.BARGE.DELAY * m.bargeDelay });
         return true;
@@ -563,9 +562,13 @@ export class CombatWorld {
           z = pt.z;
           landAt = this.time + R.MINE.FLIGHT;
         }
-        const pr = this.track.project(x, z, c.index);
+        let pr = this.track.project(x, z, c.index);
+        if (pr.sc < 0 && this.track.inGap(pr.d)) {
+          ({ x, z } = this.track.pointAt(this.offGap(pr.d), pr.lat));
+          pr = this.track.project(x, z, c.index);
+        }
         const mine: Mine = {
-          id: this.nextId++, owner: p.id, x, z, y: this.groundY(pr.d, pr.lat), d: pr.d, lat: pr.lat,
+          id: this.nextId++, owner: p.id, x, z, y: this.track.levelAt(pr), d: pr.d, lat: pr.lat,
           fromX: c.x, fromZ: c.z, launchedAt: this.time, landAt,
           armAt: landAt + R.MINE.ARM * m.mineArm, dieAt: landAt + R.MINE.LIFE * m.mineLife,
           radius: R.MINE.RADIUS * m.mineRadius, damage: R.MINE.DAMAGE * m.mineDamage,
@@ -645,25 +648,9 @@ export class CombatWorld {
 
   private step(dt: number) {
     this.time += dt;
-    const now = this.time;
     for (const p of this.players.values()) this.updatePlayer(p, dt);
-    // bolt bursts: one shot every INTERVAL
-    for (let i = this.bursts.length - 1; i >= 0; i--) {
-      const b = this.bursts[i];
-      const p = this.players.get(b.owner);
-      if (!p) {
-        this.bursts.splice(i, 1);
-        continue;
-      }
-      while (b.left > 0 && now >= b.next) {
-        this.fireBolt(p, b.dir, b.burst);
-        b.left--;
-        b.next += R.BOLT.INTERVAL;
-      }
-      if (b.left <= 0) this.bursts.splice(i, 1);
-    }
     for (let i = this.waves.length - 1; i >= 0; i--) {
-      if (now < this.waves[i].at) continue;
+      if (this.time < this.waves[i].at) continue;
       const w = this.waves.splice(i, 1)[0];
       const p = this.players.get(w.owner);
       if (p) this.barge(p, w.dir);
@@ -768,7 +755,8 @@ export class CombatWorld {
     const pr = this.track.project(x, z, p.car.index);
     const s: Shot = {
       id: this.nextId++, kind, owner: p.id, dir, x, y, z, heading, speed, life, target: -1, dodged: -1, retargetT: 0,
-      index: pr.index, d: pr.d, lat: pr.lat, sc: pr.sc, s: pr.s, damage: 0, maxSpeed: speed, turn: 1, burst: -1, born: this.time, dead: false,
+      index: pr.index, d: pr.d, lat: pr.lat, sc: pr.sc, s: pr.s, damage: 0, maxSpeed: speed, turn: 1, burst: -1, born: this.time,
+      road: this.track.roadAt(pr), dead: false,
     };
     this.shots.push(s);
     return s;
@@ -826,8 +814,11 @@ export class CombatWorld {
           s.heading += wrapAngle(along - s.heading) * 0.5;
         }
       }
-      const ground = Math.max(0, pr.sc >= 0 ? 0 : tr.groundAt(pr.d, pr.lat));
-      s.y += (ground + 1.3 - s.y) * (1 - Math.exp(-6 * dt));
+      // up and down hill exactly with the road; over ramps and the river it settles to its height
+      const road = tr.roadAt(pr);
+      s.y += road - s.road;
+      s.road = road;
+      s.y += (tr.levelAt(pr) + 1.3 - s.y) * (1 - Math.exp(-6 * dt));
       if (!dead && this.shotHits(s, px, pz)) {
         s.dead = true;
         continue;
@@ -883,16 +874,16 @@ export class CombatWorld {
     const fx: Effect = s.kind === 'bolt' ? { k: 'jolt', ...R.EFFECTS.jolt } : { k: 'launch', ...R.EFFECTS.launch };
     const kind: DamageKind = s.kind === 'bolt' ? 'projectile' : 'explosion';
     const res = this.damage(q, s.damage || R.SHUNT.DAMAGE, kind, owner, ability, fx, s.heading, s.id);
-    if (res !== 'hit' || !owner) return;
+    if (!owner || (res !== 'hit' && res !== 'kill')) return;
     if (s.kind === 'bolt') {
-      this.award(owner, 'bolt', q.id, 'bolt', s.burst);
-      // every shot of one burst on the same car: a precision bonus
+      this.scoreHit(res, owner, 'bolt', q.id, 'bolt', s.burst);
+      // every bullet of one pickup on the same car: a precision bonus
       const key = s.burst * 256 + q.id;
       const n = (this.burstHits.get(key) ?? 0) + 1;
       if (this.burstHits.size > 256) this.burstHits.clear();
       this.burstHits.set(key, n);
-      if (n === R.BOLT.SHOTS) this.award(owner, 'precision', q.id, 'bolt');
-    } else this.award(owner, 'shunt', q.id, 'shunt');
+      if (n === R.ABILITIES.bolt.charges) this.award(owner, 'precision', q.id, 'bolt');
+    } else this.scoreHit(res, owner, 'shunt', q.id, 'shunt');
   }
 
   /** the shot is gone at the end of this step (safe while the shots are being moved) */
@@ -1030,15 +1021,16 @@ export class CombatWorld {
       // heavier cars are moved less; the push fades towards the edge of the wave
       const fall = 1 - 0.5 * (dist / radius);
       const k = push * fall * ((2 * p.mass) / (p.mass + q.mass)) * q.mods.bargePushTaken;
-      const res = this.damage(q, R.BARGE.DAMAGE * p.mods.bargeDamage, 'explosion', p, 'barge', { k: 'push', ix: (dx / dist) * k, iz: (dz / dist) * k }, Math.atan2(dx, dz), -1);
-      if (res === 'hit') this.award(p, 'barge', q.id, 'barge');
+      const fx: Effect = { k: 'push', ix: (dx / dist) * k, iz: (dz / dist) * k, sway: R.BARGE.SWAY * q.mods.bargePushTaken };
+      this.scoreHit(this.damage(q, R.BARGE.DAMAGE * p.mods.bargeDamage, 'explosion', p, 'barge', fx, Math.atan2(dx, dz), -1), p, 'barge', q.id, 'barge');
     }
   }
 
   // ---------------------------------------------------------------------------------------- mines, fields
 
-  private groundY(d: number, lat: number) {
-    return this.track.oval ? 0 : Math.max(0, this.track.groundAt(d, lat));
+  /** what would come down in the river lies on its far bank instead */
+  private offGap(d: number) {
+    return this.track.inGap(d) ? this.track.gap!.gapEnd + 7 : d;
   }
 
   private updateMines() {
@@ -1059,7 +1051,7 @@ export class CombatWorld {
         this.emit({ type: 'mineHit', src: m.owner, dst: q.id, ability: 'mine', ent: m.id, x: m.x, z: m.z });
         // driving into your own mine hurts, but never scores
         const res = this.damage(q, m.damage, 'hazard', owner, 'mine', { k: 'launch', ...R.EFFECTS.mineBlast }, Math.atan2(c.x - m.x, c.z - m.z), m.id);
-        if (res === 'hit' && owner && owner !== q) this.award(owner, 'mine', q.id, 'mine');
+        if (owner && owner !== q) this.scoreHit(res, owner, 'mine', q.id, 'mine');
         break;
       }
     }
@@ -1090,7 +1082,7 @@ export class CombatWorld {
       }
     } else {
       // on the road, across the lane the target drives in (alternating a little to cover the road)
-      d = tr.wrapD(at.d + offset);
+      d = this.offGap(tr.wrapD(at.d + offset));
       lat = clamp((at.sc >= 0 ? 0 : at.lat) + (i % 2 ? 2.5 : -2.5), -tr.halfWidth + 2, tr.halfWidth - 2);
       const pt = tr.pointAt(d, lat);
       x = pt.x;
@@ -1098,7 +1090,7 @@ export class CombatWorld {
     }
     const live = this.time + R.SHOCK.WARN * m.shockWarn;
     const f: Field = {
-      id: this.nextId++, owner: p.id, x, z, y: d >= 0 ? this.groundY(d, lat) : 0, d, lat, liveAt: live, dieAt: live + R.SHOCK.LIFE * m.shockLife,
+      id: this.nextId++, owner: p.id, x, z, y: d >= 0 ? tr.levelAt({ d, lat, sc: -1, s: 0 }) : 0, d, lat, liveAt: live, dieAt: live + R.SHOCK.LIFE * m.shockLife,
       radius: R.SHOCK.RADIUS, slow: R.SHOCK.SLOW * m.shockSlow, hit: [], damage: R.SHOCK.DAMAGE * m.shockDamage,
     };
     this.fields.push(f);
@@ -1123,7 +1115,7 @@ export class CombatWorld {
         q.shockT = R.SHOCK.DURATION;
         const res = this.damage(q, f.damage, 'hazard', owner, 'shock', { k: 'shock', t: R.SHOCK.DURATION, slow: f.slow }, c.heading, f.id);
         this.emit({ type: 'shockHit', src: f.owner, dst: q.id, ability: 'shock', ent: f.id, x: f.x, z: f.z });
-        if (res === 'hit' && owner) this.award(owner, 'shock', q.id, 'shock');
+        if (owner) this.scoreHit(res, owner, 'shock', q.id, 'shock');
       }
     }
   }
@@ -1164,10 +1156,11 @@ export class CombatWorld {
 
   /**
    * Applies damage from `by` (null: the world). The shield takes it first; a rear barrier only
-   * stops attacks from behind. Returns 'hit' when the attack landed (also through a shield),
-   * 'blocked' when the shield stopped it entirely, 'immune' when the car could not be hurt.
+   * stops attacks from behind. Returns 'hit' when the attack landed (also through a shield), 'kill'
+   * when it took the last health, 'blocked' when the shield stopped it entirely, 'immune' when the
+   * car could not be hurt.
    */
-  damage(q: CombatPlayer, amount: number, kind: DamageKind, by: CombatPlayer | null, ability: AbilityId | null, fx: Effect | undefined, fromHeading: number, ent: number): 'hit' | 'blocked' | 'immune' {
+  damage(q: CombatPlayer, amount: number, kind: DamageKind, by: CombatPlayer | null, ability: AbilityId | null, fx: Effect | undefined, fromHeading: number, ent: number): HitResult {
     if (q.disabledT > 0 || q.invulnT > 0 || !q.car.active) return 'immune';
     if (by && by !== q && !this.rules.friendlyFire && by.team === q.team) return 'immune';
     let dmg = amount;
@@ -1222,8 +1215,14 @@ export class CombatWorld {
       q.shockT = 0;
       this.emit({ type: 'disable', src: by?.id ?? -1, dst: q.id, ability, fx: { k: 'disable', t: R.HEALTH.DISABLED_TIME }, x: q.car.x, z: q.car.z });
       if (by && by !== q) this.award(by, 'disable', q.id, ability);
+      return 'kill';
     }
     return 'hit';
+  }
+
+  /** points for an attack that landed; where only hits and kills count, the killing hit is paid as the kill */
+  private scoreHit(res: HitResult, by: CombatPlayer, kind: ScoreKind, victim: number, ability: AbilityId, burst = -1) {
+    if (res === 'hit' || (res === 'kill' && this.rules.scoring === 'full')) this.award(by, kind, victim, ability, burst);
   }
 
   private canScoreBlock(defender: CombatPlayer, attacker: number) {
@@ -1342,15 +1341,24 @@ export class CombatWorld {
   // ---------------------------------------------------------------------------------------- scoring
 
   /**
-   * Scores `kind` for `p`. Attacks on the same victim inside ANTI_FARM.SAME_TARGET score nothing
-   * (the damage still counts); combos multiply attack points; a per-player cap stops inflation.
+   * Scores `kind` for `p`. Combat modes: HIT_POINTS for a hit or a kill, nothing for anything else.
+   * Races: attacks on the same victim inside ANTI_FARM.SAME_TARGET score nothing (the damage still
+   * counts); combos multiply attack points; a per-player cap stops inflation.
    */
   award(p: CombatPlayer, kind: ScoreKind, victim: number, ability: AbilityId | null, burst = -1): number {
     const rule = SCORE[kind];
     if (victim === p.id) return 0;
+    if (this.rules.scoring === 'hits') {
+      const n = kind === 'disable' ? HIT_POINTS.KILL : HIT_KINDS.has(kind) ? HIT_POINTS.HIT : 0;
+      if (!n) return 0;
+      p.score.combat += n;
+      p.score.total += n;
+      this.emit({ type: 'score', src: p.id, dst: victim, ability, score: n, cat: 'combat', reason: kind, combo: 1 });
+      return n;
+    }
     if (victim >= 0 && rule.cat === 'combat' && rule.combo) {
       const last = p.scoredOn.get(victim) ?? -Infinity;
-      // the shots of one bolt burst all score; anything else on the same car waits SAME_TARGET
+      // the bullets of one bolt pickup all score; anything else on the same car waits SAME_TARGET
       const sameBurst = kind === 'bolt' && burst >= 0 && p.scoredBurst.get(victim) === burst;
       if (this.time - last < ANTI_FARM.SAME_TARGET && !sameBurst) return 0;
       p.scoredOn.set(victim, this.time);

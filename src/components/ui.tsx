@@ -58,10 +58,12 @@ export function StatBar({ label, value, color = 'from-cyan-400 to-blue-500' }: {
       <span className="w-24 shrink-0 text-xs font-bold uppercase tracking-wider text-white/60">{label}</span>
       <div className="flex h-2.5 flex-1 gap-[3px]">
         {Array.from({ length: 10 }, (_, i) => (
-          <div key={i} className={`h-full flex-1 rounded-sm ${i < value ? `bg-gradient-to-r ${color}` : 'bg-white/10'}`} />
+          <div key={i} className="h-full flex-1 overflow-hidden rounded-sm bg-white/10">
+            <div className={`h-full bg-gradient-to-r ${color}`} style={{ width: `${Math.max(0, Math.min(1, value - i)) * 100}%` }} />
+          </div>
         ))}
       </div>
-      <span className="w-5 text-right font-display text-sm text-white/80">{value}</span>
+      <span className="w-7 text-right font-display text-sm text-white/80">{value}</span>
     </div>
   );
 }

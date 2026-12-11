@@ -10,6 +10,7 @@
 import { GAME_ID, GAME_VERSION, ONLINE_PROTOCOL } from '../../src/net/config';
 import { CONTENT_HASH } from '../../src/net/compat';
 import { errorCode, refuseSocket, settings, type Env } from './env';
+import { regionOf } from './region';
 
 export { GameRoom } from './gameRoom';
 export { Matchmaker } from './matchmaker';
@@ -61,6 +62,7 @@ export default {
       if (cfg.debug && url.searchParams.has('simulateQuota')) throw new Error('Exceeded allowed duration in Durable Objects free tier.');
       const headers = new Headers(req.headers);
       headers.set('x-rmr-ip', ip);
+      headers.set('x-rmr-near', regionOf(req.cf as IncomingRequestCfProperties | undefined));
       const inner = new Request(req, { headers });
       if (url.pathname === '/matchmaking') return await env.MATCHMAKER.get(env.MATCHMAKER.idFromName('global')).fetch(inner);
       const m = /^\/room\/([0-9a-f]{32})$/.exec(url.pathname);

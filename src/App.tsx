@@ -22,6 +22,10 @@ import { enterFullscreen, fullscreenSupported, fullscreenUseful } from './fullsc
 import type { MatchInfo, MatchMode } from './net/protocol';
 import type { GameMode, RaceConfig, RaceResult } from './game/types';
 import { HISTORY_MAX, levelOf, xpForRace } from './data/progress';
+import { preloadAbilityIcons } from './game/combat/icons';
+
+// the pictures of the abilities are there when the first race is built
+preloadAbilityIcons();
 
 type Screen = 'menu' | 'garage' | 'setup' | 'story' | 'race' | 'results' | 'mp' | 'lobby' | 'profile';
 
@@ -62,6 +66,7 @@ function storyConfig(save: SaveData, level: StoryLevel): RaceConfig {
     {
       mapId: level.mapId,
       theme: getMap(level.mapId).theme,
+      season: level.season,
       mode: { kind: 'race', laps: level.laps },
       difficulty: level.difficulty,
       opponents: level.opponents,
@@ -80,6 +85,7 @@ function netConfig(save: SaveData, m: MatchInfo, you: number): RaceConfig {
   return {
     mapId: m.mapId,
     theme: m.theme,
+    season: m.season,
     mode: gameMode(m.mode, m.laps, m.duration),
     carId: me.carId,
     paint: me.paint ?? undefined,
@@ -196,7 +202,7 @@ export default function App() {
     // the profile: experience from what was done in the race, statistics and the match history
     const mine = r.rows.find((x) => x.isPlayer);
     const score = mine?.points ?? 0;
-    const xp = xpForRace({ score, place: r.playerPlace, total: r.rows.length, finished: r.finished ?? true });
+    const xp = xpForRace({ mode: r.mode.kind, points: score, place: r.playerPlace, total: r.rows.length, finished: r.finished ?? true });
     const before = levelOf(saveRef.current.xp);
     const after = levelOf(saveRef.current.xp + xp);
     setGain({ xp, levelUp: after > before ? after : null });
@@ -207,7 +213,6 @@ export default function App() {
         races: s.races + 1,
         wins: s.wins + (r.playerPlace === 1 ? 1 : 0),
         xp: s.xp + xp,
-        combatPoints: s.combatPoints + Math.max(0, Math.round(mine?.score?.combat ?? 0)),
         distance: s.distance + Math.max(0, Math.round(r.distance ?? 0)),
         hits: s.hits + Math.max(0, mine?.hits ?? 0),
         history: [

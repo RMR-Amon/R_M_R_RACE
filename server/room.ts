@@ -428,6 +428,7 @@ export class Room implements MatchHost {
       mode: s.mode,
       mapId: s.mode === 'battle' ? 'arena' : s.mapId,
       theme: s.theme,
+      season: s.season,
       laps: s.laps,
       minutes: s.minutes,
       private: !!this.code,

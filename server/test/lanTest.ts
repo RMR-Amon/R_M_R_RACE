@@ -17,7 +17,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { startServer, type RunningServer } from '../index';
 import { launchServer } from '../launch';
-import { isLanHost, isLanOrigin, primaryAddress } from '../netInfo';
+import { isLanHost, isLanOrigin, isOwnAddress, primaryAddress } from '../netInfo';
+import { checkFirewall, firewallInfo, portListHas, type FwRaw, type FwRule } from '../firewall';
 import { trackFor } from '../gameData';
 import { GAME_ID, GAME_VERSION, NET, PROTOCOL_VERSION } from '../../src/net/config';
 import { CONTENT_HASH } from '../../src/net/compat';
@@ -104,6 +105,39 @@ async function testDiscovery() {
   }
 }
 
+async function testFirewall() {
+  console.log('\n[1b] Windows Firewall: can other devices get in?');
+  const raw = (rules: FwRule[], extra: Partial<FwRaw> = {}): FwRaw => ({ profile: 1, network: 'office', enabled: true, defaultAllow: false, modify: 0, rules, ...extra });
+  // what Windows makes when its "allow access" window is closed: block rules for the program, every port
+  const queryUserBlock: FwRule[] = [{ allow: false, proto: 6, ports: '*' }, { allow: false, proto: 17, ports: '*' }];
+  const ours: FwRule[] = [{ allow: true, proto: 6, ports: '47800,47802-47810,5173' }, { allow: true, proto: 17, ports: '47801' }];
+  const at = (r: FwRaw, tcp = 47800) => firewallInfo(r, tcp, 47801);
+  check('a block rule for the program keeps players out, even next to an allow rule (block wins)', at(raw([...queryUserBlock, ...ours])).tcp === 'blocked' && at(raw([...queryUserBlock, ...ours])).udp === 'blocked');
+  const fixed = at(raw(ours));
+  check('the rules of npm run lan:firewall let the game and the room search in', fixed.tcp === 'open' && fixed.udp === 'open');
+  check('... on the fallback ports too, not on other ports', at(raw(ours), 47806).tcp === 'open' && at(raw(ours), 47811).tcp === 'notAllowed');
+  check('no rule at all: Windows blocks by default (an administrator has to allow it)', at(raw([])).tcp === 'notAllowed');
+  check('firewall off, or "allow" by default: open', at(raw([], { enabled: false })).tcp === 'open' && at(raw([], { defaultAllow: true })).tcp === 'open');
+  check('group policy that blocks all incoming traffic: blocked, managed', at(raw(ours, { modify: 2 })).tcp === 'blocked' && at(raw(ours, { modify: 2 })).managed && !fixed.managed);
+  check('a UDP rule does not open TCP; protocol "any" covers both', at(raw([{ allow: true, proto: 17, ports: '*' }])).tcp === 'notAllowed' && at(raw([{ allow: true, proto: 256, ports: '*' }])).tcp === 'open');
+  check('port lists: single, range, list, keywords', portListHas('47800', 47800) && portListHas('47802-47810', 47805) && !portListHas('47802-47810', 47801) && portListHas('80, 47800', 47800) && !portListHas('RPC', 47800) && portListHas('*', 1));
+  check('network type and name are reported', fixed.profile === 'domain' && fixed.network === 'office' && at(raw([], { profile: 2, network: null })).profile === 'private' && at(raw([], { profile: 2, network: null })).network === null);
+
+  // the fix script opens exactly the game's ports: the default one, its fallbacks (server/launch.ts), npm run dev, room search
+  const script = fs.readFileSync(path.join(process.cwd(), 'scripts', 'lan-firewall.ps1'), 'utf8');
+  const listed = (name: string) => (new RegExp(`\\$${name} = @\\(([^)]*)\\)`).exec(script)?.[1] ?? '').replace(/'/g, '').split(',').map((p) => p.trim()).join(',');
+  const tcp = listed('TcpPorts');
+  const udp = listed('UdpPorts');
+  check('npm run lan:firewall opens the game port, its fallbacks, the dev port and the room search port', tcp === `${NET.HTTP_PORT},${NET.HTTP_PORT + 2}-${NET.HTTP_PORT + 10},5173` && udp === `${NET.DISCOVERY_PORT}`, `TCP ${tcp} / UDP ${udp}`);
+
+  const lan = primaryAddress();
+  check('own addresses of this computer are not "another device"', isOwnAddress('127.0.0.1') && isOwnAddress('::1') && isOwnAddress('::ffff:127.0.0.1') && (lan === null || isOwnAddress(lan)) && !isOwnAddress('192.0.2.77'));
+  if (process.platform === 'win32') {
+    const live = await checkFirewall({ tcpPort: NET.HTTP_PORT, udpPort: NET.DISCOVERY_PORT, address: lan });
+    check('the firewall of this computer is read without administrator rights', live !== null, live ? `${live.network ?? '?'} (${live.profile}): TCP ${live.tcp}, UDP ${live.udp}${live.managed ? ', managed' : ''}` : 'unreadable');
+  }
+}
+
 /** plain HTTP request with full control over the headers */
 function httpGet(port: number, url: string, headers: Record<string, string> = {}): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
   return new Promise((resolve, reject) => {
@@ -153,6 +187,8 @@ async function testBrowserFirst() {
     check('rooms and server info carry the real (fallback) port', info.rooms[0]?.port === 47952 && info.self.port === 47952);
     check('player / room counters are real', info.self.players === 1 && info.self.roomCount === 1);
     check('localhost is never offered as the address for others', info.self.addresses.every((a) => !a.startsWith('127.')));
+    const extra = info.self as unknown as { firewall?: unknown; remoteSeen?: unknown };
+    check('without the firewall check nothing is claimed; requests of this computer are not "another device"', extra.firewall === null && self.firewall === null && extra.remoteSeen === false);
     host.close();
 
     // ---- served page
@@ -307,13 +343,13 @@ async function testLobby(srv: RunningServer) {
   ph.cmd('settings', { s: { ...SETTINGS, name: '<b>x</b>‮ evil', maxPlayers: 99, laps: 50, mapId: 'nope' } });
   await sleep(200);
   const st = ph.last('room')!.room.settings;
-  check('settings are sanitised by the host (bad values replaced)', st.maxPlayers === 4 && st.laps === 3 && st.mapId === 'city' && !st.name.includes('‮'), JSON.stringify(st));
+  check('settings are sanitised by the host (bad values replaced)', st.maxPlayers === 4 && st.laps === 3 && st.mapId === 'tashkent' && !st.name.includes('‮'), JSON.stringify(st));
   for (const b of [ph, ...others.slice(0, 5)]) b.close();
 }
 
 async function testRace(srv: RunningServer) {
   console.log('\n[3] 8-player race: countdown, snapshots, checkpoints, laps, finish order, results');
-  const host = await new Bot(srv.port, 'R0').create({ name: 'Race', maxPlayers: 8, laps: 1, mapId: 'city' });
+  const host = await new Bot(srv.port, 'R0').create({ name: 'Race', maxPlayers: 8, laps: 1, mapId: 'tashkent' });
   const bots = [host];
   for (let i = 1; i < 8; i++) {
     const b = new Bot(srv.port, `R${i}`);
@@ -397,7 +433,7 @@ async function testRace(srv: RunningServer) {
 
 async function testCombat(srv: RunningServer) {
   console.log('\n[4] Combat over the network: clients only ask, the host decides, everybody sees the same result');
-  const host = await new Bot(srv.port, 'K0').create({ name: 'Combat', maxPlayers: 2, laps: 3, mapId: 'city', mode: 'combat', items: true });
+  const host = await new Bot(srv.port, 'K0').create({ name: 'Combat', maxPlayers: 2, laps: 3, mapId: 'tashkent', mode: 'combat', items: true });
   const guest = new Bot(srv.port, 'K1');
   await guest.join(host.roomId);
   const match = await startMatch(host, [guest]);
@@ -430,7 +466,7 @@ async function testCombat(srv: RunningServer) {
         l.d += l.speed * dt;
         l.lat += Math.max(-6 * dt, Math.min(6 * dt, l.want - l.lat));
         const p = track.pointAt(l.d, l.lat);
-        Object.assign(b.s, { x: p.x, z: p.z, y: 0, heading: p.heading, speed: l.speed, vx: Math.sin(p.heading) * l.speed, vz: Math.cos(p.heading) * l.speed, flags: 1 });
+        Object.assign(b.s, { x: p.x, z: p.z, y: track.levelAt(track.project(p.x, p.z)), heading: p.heading, speed: l.speed, vx: Math.sin(p.heading) * l.speed, vz: Math.cos(p.heading) * l.speed, flags: 1 });
         b.sendState(now);
       });
     }
@@ -712,6 +748,7 @@ async function testBrowserSession(srv: RunningServer) {
 const main = async () => {
   console.log(`RMR_race LAN tests — protocol ${PROTOCOL_VERSION}`);
   await testDiscovery();
+  await testFirewall();
   const srv = await startServer({ port: 47930, udpPort: 47931 });
   try {
     await testLobby(srv);

@@ -87,7 +87,7 @@ export class NameTag {
       ctx.fill();
     }
     if (s > 0) {
-      ctx.fillStyle = 'rgba(56,189,248,0.9)';
+      ctx.fillStyle = '#ffffff';
       ctx.beginPath();
       ctx.roundRect(x, y, Math.max(6, (w * s) / 40), 4, 2);
       ctx.fill();

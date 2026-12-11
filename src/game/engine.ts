@@ -1,16 +1,18 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { CARS, carParams, getCar, paintedCar } from '../data/cars';
 import { PHYSICS, groundSpeed, kmh, stepSpeed } from './physics';
-import { getMap, mapName } from '../data/maps';
+import { getMap, mapName, seasonFor } from '../data/maps';
+import { SEASON_RULES, onSeason, windAt, type SeasonId, type SeasonRules } from '../data/seasons';
 import { randomLook } from '../data/cosmetics';
+import { raceCoins } from '../data/progress';
 import { t, type TKey } from '../i18n';
 import { Gearbox, audio, engineRange } from './audio';
-import { buildCar, type CarModel } from './carModel';
+import { buildCar, setDetail, type CarModel } from './carModel';
 import { HIP_H, buildDriver, type DriverModel } from './driver';
-import { PostFX } from './post';
+import { PostFX, sceneTarget } from './post';
+import { Governor } from './governor';
 import { SkidMarks } from './skids';
-import { buildEnvironment, type Environment } from './environment';
+import { World } from './world';
 import { Input } from './input';
 import { NameTag, makeLabel } from './nameTag';
 import { VehicleRig, makeRigAssets, type RigState } from './vehicleFx';
@@ -21,11 +23,10 @@ import { aiChoose } from './combat/ai';
 import { ABILITY_INFO, abilityName } from './combat/info';
 import { COMBAT_RULES as R, COMBO, MODE_RULES, PERKS, cleanPerks, type AbilityId, type CombatMode, type PerkId } from './combat/config';
 import { Particles } from './particles';
+import { pose } from './pose';
 import { clamp, damp, makeRng, wrapAngle } from './rng';
-import { THEME_STYLES } from './themes';
 import { disposeTextureCache } from './textures';
 import { CAR_SCALE, CURB_W, SC_CURB, SC_HALF, SC_NOSE, Track, WALL_GAP, type Projection, type Shortcut } from './track';
-import { buildTrackVisuals, type TrackVisuals } from './trackMesh';
 import { gridSpot, startProgress as gridStartProgress } from './grid';
 import type { RaceEvent, RaceLink } from '../net/raceLink';
 import { AVATARS, F2_INVULN, F2_SPIN, F2_TELEPORT, F_AIR, F_BOOST, F_BRAKE, F_DRIFT, F_FALLING, F_SHIELD, F_THROTTLE, newCarState } from '../net/protocol';
@@ -56,6 +57,9 @@ const WALL_REPORT = 6;
 /** shortest time between two impact reports of one car, and two bump reports of one pair (s) */
 const IMPACT_EVERY = 0.4;
 const BUMP_EVERY = 0.3;
+/** arcs crawling over a car hit by a shock wave (violet) / a shock field (blue) */
+const WAVE_ARC = 0xb06cff;
+const SHOCK_ARC = 0x4cc4ff;
 
 interface DiffTuning {
   /** fraction of the car's top speed the bot aims for */
@@ -91,19 +95,17 @@ const DIFF: Record<Difficulty, DiffTuning> = {
   impossible: { skill: [1.0, 1.03], corner: 1.0, wobble: 0, itemDelay: [0.2, 0.5], dodge: 0.75, aggression: 1, perks: 2, rubberAhead: 1.0, rubberBehind: 1.1, slips: 0, pads: true, shortcut: 0.85, coinMul: 1.7 },
 };
 
-/** intro timeline (seconds, per driver before their stagger delay) */
 /**
- * Big fields (up to 20 cars online / on a LAN, 15 in single player): detail that is only a few
- * pixels on screen is not drawn. Measured with 20 cars: each car costs ~26 draw calls per view, and
- * the three mirror views drew the whole field again (two thirds of all draw calls).
+ * A car farther away than this (m, on a picture 900 pixels high) is drawn as its simple shape / its
+ * simplest one, and without the driver. In the mirrors, which are small, only the simple shapes are used.
  */
-const CROWD = 8;
-/** main view: a seated driver this far from the camera is ~3 px tall */
-const FAR_DRIVER_M = 120;
-/** mirrors (≤ 118 px tall): a car this far behind is under 2 px tall */
-const MIRROR_CAR_M = 90;
-const MIRROR_DRIVER_M = 25;
+const NEAR_M = 28;
+const TINY_M = 65;
+const MIRROR_TINY_M = 14;
+/** what casts the cars' shadows: seen only while the shadows are drawn */
+const SHADOW_LAYER = 3;
 
+/** intro timeline (seconds, per driver before their stagger delay) */
 const INTRO_WAVE = 1.3;
 const INTRO_WALK = 1.9;
 const INTRO_ENTER = 0.6;
@@ -146,6 +148,8 @@ interface Racer {
   isPlayer: boolean;
   def: CarDef;
   params: CarParams;
+  /** the same car on the road of this season (wet, icy) */
+  slick: CarParams;
   model: CarModel;
   /** nitro flames, suspension, shield bubble, damage looks */
   rig: VehicleRig;
@@ -191,6 +195,13 @@ interface Racer {
   disabledT: number;
   /** a jolt makes the steering twitch */
   wobbleT: number;
+  /** caught by a shock wave: seconds of swaying left, of how many, and to which side it starts */
+  swayT: number;
+  swayFor: number;
+  swaySide: number;
+  /** electric arcs over the body after a wave / a shock field: seconds left and their colour */
+  arcT: number;
+  arcColor: number;
   spinT: number;
   spinVis: number;
   fallingT: number;
@@ -202,6 +213,9 @@ interface Racer {
   rubber: number;
   rollVis: number;
   pitchVis: number;
+  /** how the model is tilted with the road: metres up per metre towards +x and +z */
+  gx: number;
+  gz: number;
   lastThrottle: number;
   /** last time this car's wall hit / fall was reported to the combat (this.time) */
   lastImpact: number;
@@ -216,6 +230,8 @@ interface Racer {
   driver: DriverModel;
   /** driver is sitting in the car (false while walking to it in the intro) */
   seated: boolean;
+  /** how the main view shows the car: 0 in full, 1 and 2 as its simple shapes */
+  detail: 0 | 1 | 2;
   gearbox: Gearbox;
   ai: AiState;
   /** LAN: player id on the host (-1 in single player) */
@@ -237,6 +253,8 @@ interface Debris {
   ry: number;
   life: number;
   size: number;
+  /** the road it bounces on */
+  floor: number;
 }
 
 export interface MirrorViews {
@@ -271,8 +289,14 @@ export class Game {
   private scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera;
   private track: Track;
-  private visuals: TrackVisuals;
-  private env: Environment;
+  private scenery: World;
+  private readonly season: SeasonId;
+  private readonly road: SeasonRules;
+  private readonly seed: number;
+  /** the wind of this moment (spring) */
+  private wind = { x: 0, z: 0, force: 0 };
+  private readonly camSpeed = new THREE.Vector3();
+  private readonly camWas = new THREE.Vector3();
   private particles: Particles;
   private smoke: Particles;
   private racers: Racer[] = [];
@@ -290,7 +314,7 @@ export class Game {
   private combat!: CombatState;
   private combatFx!: CombatFx;
   private readonly rigAssets = makeRigAssets();
-  private readonly rigState: RigState = { nitro: 0, shield: 0, shieldLeft: 0, health: 1, disabled: false, revs: 0 };
+  private readonly rigState: RigState = { nitro: 0, shield: 0, shieldLeft: 0, health: 1, disabled: false, revs: 0, arc: 0, arcColor: 0xffffff };
   private readonly abilities: boolean;
   private readonly mode: CombatMode;
   /** the slot the player uses next and the direction it goes */
@@ -311,7 +335,8 @@ export class Game {
   private mirrorsOn: boolean;
   private mirrorCams: { rear: THREE.PerspectiveCamera; left: THREE.PerspectiveCamera; right: THREE.PerspectiveCamera };
   private warnBeepT = 0;
-  private post: PostFX | null = null;
+  private post: PostFX;
+  private gov: Governor;
   private skids = new SkidMarks();
   private readonly diff: DiffTuning;
   private mistakes = 0;
@@ -321,14 +346,10 @@ export class Game {
   private prevThrottle = 0;
   private raf = 0;
   private last = 0;
-  /** dynamic resolution */
-  private ratio = 1;
-  private minRatio = 1;
-  private maxRatio = 1;
-  private frameAvg = 1 / 60;
-  private ratioCooldown = 3;
-  private slowT = 0;
-  private fastT = 0;
+  /** canvas pixels per CSS pixel at most (the real ones of the screen up to here) */
+  private readonly maxRatio: number;
+  /** the size of the canvas in real pixels, as the browser reports it */
+  private deviceBox: { w: number; h: number } | null = null;
   /** mirror rectangles in canvas pixels, refreshed on layout changes (no per-frame DOM reads) */
   private mirrorRects: {
     cam: THREE.PerspectiveCamera;
@@ -336,24 +357,17 @@ export class Game {
     y: number;
     w: number;
     h: number;
-    /** the mirror's texture (medium / high) and the part of it the view uses, in pixels */
-    rt: THREE.WebGLRenderTarget | null;
-    tw: number;
-    th: number;
+    /** the mirror's texture */
+    rt: THREE.WebGLRenderTarget;
     drawn: boolean;
   }[] = [];
   /**
-   * Medium / high: every mirror is drawn into its own texture (linear HDR, like the main view, so the
-   * tone mapping and the colours match it) and then copied into its frame. A texture keeps its last
-   * picture, so on slow frames the two side mirrors take turns while the rear view is drawn every
-   * frame. Low: the mirrors are drawn straight into their frames every frame.
+   * Every mirror is drawn into its own texture (of the same kind as the main view, so the colours match
+   * it) and then copied into its frame. A texture keeps its last picture, so the mirrors take turns: the
+   * rear view in one frame, the two side mirrors in the next.
    */
   private readonly mirrorTargets = new Map<THREE.PerspectiveCamera, THREE.WebGLRenderTarget>();
-  private mirrorBlit: { scene: THREE.Scene; cam: THREE.OrthographicCamera; mat: THREE.MeshBasicMaterial; geo: THREE.PlaneGeometry } | null = null;
-  private mirrorStagger = false;
-  private mirrorTurn = false;
-  /** objects hidden for the mirror views only (restored right after them) */
-  private readonly mirrorHidden: THREE.Object3D[] = [];
+  private mirrorTurn = 0;
   private orientTimer = 0;
   private minimapT = 0;
   private time = 0;
@@ -384,6 +398,10 @@ export class Game {
   private readonly duration: number;
   private readonly mapName: string;
   private tmpV = new THREE.Vector3();
+  private readonly atPr: Projection = { index: 0, d: 0, lat: 0, sc: -1, s: 0 };
+  private readonly grade = { gx: 0, gz: 0 };
+  /** how steeply the road climbs in the direction of the view */
+  private camSlope = 0;
   private tmpV2 = new THREE.Vector2();
   private cfg: RaceConfig;
   private cb: GameCallbacks;
@@ -417,25 +435,24 @@ export class Game {
     this.mode = cfg.mode.kind === 'battle' ? 'score' : cfg.mode.kind === 'combat' ? 'combat' : 'race';
     this.abilities = this.net ? this.net.info.items : cfg.items;
     lastRun.distance = 0;
-    const theme = cfg.theme;
-    const st = THEME_STYLES[theme];
+    const place = map.arena ? cfg.theme : map.theme;
+    const season = (this.season = seasonFor(map.id, place, cfg.season));
+    this.road = SEASON_RULES[season];
+    this.seed = map.seed;
     const mobile = isTouch();
     const q = cfg.quality;
 
     // ---------- renderer
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    const maxRatio = q === 'low' ? 1 : q === 'medium' ? 1.5 : mobile ? 1.75 : 2;
-    this.maxRatio = Math.min(window.devicePixelRatio, maxRatio);
-    // dynamic resolution may drop to here when the device cannot keep up
-    this.minRatio = Math.min(this.maxRatio, q === 'low' ? 0.6 : 0.75);
-    this.ratio = this.maxRatio;
-    this.renderer.setPixelRatio(this.ratio);
+    // the canvas only receives finished pictures (post.ts): it needs neither smoothing nor depth
+    this.renderer = new THREE.WebGLRenderer({ antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
+    this.maxRatio = q === 'low' ? 1.25 : q === 'medium' ? 1.5 : mobile ? 1.75 : 2;
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    this.gov = new Governor(gl, q, mobile, mobile && !!gl.getExtension('WEBGL_multisampled_render_to_texture'));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = q === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
     // refreshed once per frame for the main view and reused by the mirror views
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = st.exposure;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
@@ -443,8 +460,7 @@ export class Game {
     container.appendChild(this.renderer.domElement);
 
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = this.pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = st.envIntensity;
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestored);
 
     this.camera = new THREE.PerspectiveCamera(65, 1, 0.5, 4000);
     this.mirrorCams = {
@@ -455,39 +471,24 @@ export class Game {
 
     // ---------- world
     this.track = new Track(map);
-    this.visuals = buildTrackVisuals(this.track, theme);
-    this.scene.add(this.visuals.group);
-    this.env = buildEnvironment(this.scene, this.track, theme, map.seed);
-    if (q !== 'high') this.env.sun.shadow.mapSize.set(q === 'low' ? 1024 : 1536, q === 'low' ? 1024 : 1536);
-    // scenery (spectators, trees, buildings...) lives on layer 1: the main camera sees it, the small
-    // mirror views skip it, which removes most of their draw calls
-    this.env.group.traverse((o) => {
-      const m = o as THREE.Mesh;
-      if (!m.isMesh && !(o as THREE.Points).isPoints) return;
-      if (o.renderOrder === -10) return; // the sky stays visible everywhere
-      o.layers.set(1);
-      // on lower quality the scenery does not cast shadows
-      if (q !== 'high') m.castShadow = false;
-    });
+    this.scenery = new World(this.scene, this.track, map, place, season, q, mobile, this.net ? this.net.info.roster.length : cfg.opponents + 1);
+    this.scenery.paint(this.renderer, this.pmrem);
+    // three.js picks what it draws before it draws the shadows: at that moment the camera also gets to see
+    // the simple shapes that cast the cars' shadows (and loses them again after the picture)
+    const shadow = this.scenery.sun.shadow;
+    const aim = shadow.updateMatrices.bind(shadow);
+    shadow.updateMatrices = (light) => {
+      aim(light);
+      this.camera.layers.enable(SHADOW_LAYER);
+    };
+    // plants, people and the weather live on layer 1: the mirrors do without them
     this.camera.layers.enable(1);
     this.scene.add(this.skids.mesh);
-    if (q !== 'low') {
-      this.post = new PostFX(this.renderer, this.scene, this.camera, q);
-      const samples = q === 'high' ? 4 : 2;
-      for (const cam of [this.mirrorCams.rear, this.mirrorCams.left, this.mirrorCams.right]) {
-        // sized to the frame in measureMirrors
-        this.mirrorTargets.set(cam, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples }));
-      }
-      const geo = new THREE.PlaneGeometry(2, 2);
-      // never without a texture: the shader is compiled once, with a texture (see warmShaders)
-      const mat = new THREE.MeshBasicMaterial({ map: this.mirrorTargets.get(this.mirrorCams.rear)!.texture, depthTest: false, depthWrite: false });
-      const quad = new THREE.Mesh(geo, mat);
-      quad.position.z = -0.5;
-      quad.frustumCulled = false;
-      const blitScene = new THREE.Scene();
-      blitScene.add(quad);
-      this.mirrorBlit = { scene: blitScene, cam: new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), mat, geo };
-    }
+    this.post = new PostFX(this.renderer, this.scene, this.camera, q, this.gov.level.samples);
+    this.post.setGrade(this.scenery.style.grade);
+    this.post.setSeason(season);
+    // the mirrors are small: smooth edges cost little there (sized to the frames in measureMirrors)
+    for (const cam of [this.mirrorCams.rear, this.mirrorCams.left, this.mirrorCams.right]) this.mirrorTargets.set(cam, sceneTarget(q === 'low' ? 2 : 4));
     this.particles = new Particles(2500, true);
     this.smoke = new Particles(1200, false);
     this.scene.add(this.particles.points, this.smoke.points);
@@ -501,12 +502,24 @@ export class Game {
     // camera starts behind the player
     const p = this.player;
     this.camYaw = p.heading;
-    this.camPos.set(p.x - Math.sin(p.heading) * 14, 7, p.z - Math.cos(p.heading) * 14);
+    this.camPos.set(p.x - Math.sin(p.heading) * 14, p.y + 7, p.z - Math.cos(p.heading) * 14);
     this.camera.position.copy(this.camPos);
-    this.camLook.set(p.x, 1, p.z);
+    this.camLook.set(p.x, p.y + 1, p.z);
 
-    this.resizeObs = new ResizeObserver(() => this.resize());
-    this.resizeObs.observe(container);
+    this.resizeObs = new ResizeObserver((list) => {
+      // the exact size in real pixels: with 125 % scaling the CSS size times 1.25 can be half a pixel off,
+      // and the browser would then blur the whole picture to make it fit
+      for (const e of list) {
+        const b = e.target === container ? e.devicePixelContentBoxSize?.[0] : null;
+        if (b) this.deviceBox = { w: b.inlineSize, h: b.blockSize };
+      }
+      this.resize();
+    });
+    try {
+      this.resizeObs.observe(container, { box: 'device-pixel-content-box' });
+    } catch {
+      this.resizeObs.observe(container);
+    }
     if (mirrors) for (const el of [mirrors.left, mirrors.rear, mirrors.right]) this.resizeObs.observe(el);
     // phones: a rotation can finish its layout after the resize event, so re-measure a bit later too
     window.addEventListener('orientationchange', this.onOrientation);
@@ -540,10 +553,9 @@ export class Game {
   // ======================================================================== setup
 
   /**
-   * Starts compiling the shader of every material in the scene, hidden effects included, for both
-   * ways the scene is drawn: into the post-processing target (the main view and the mirror textures on
-   * medium / high) and straight to the screen (everything on low). The browser compiles them in the
-   * background while the intro or the countdown runs. Without this the first frame with the
+   * Starts compiling the shader of every material in the scene, hidden effects included, for the kind of
+   * texture the scene is drawn into (main view and mirrors use the same one). The browser compiles them
+   * in the background while the intro or the countdown runs. Without this the first frame with the
    * mirrors compiled ~18 shaders at once (a 2 s freeze at the start on integrated graphics) and the
    * first shot, mine or shock field of a race stalled the game again for up to ~0.9 s.
    */
@@ -551,13 +563,8 @@ export class Game {
     const r = this.renderer;
     const prev = r.getRenderTarget();
     try {
-      if (this.post) {
-        r.setRenderTarget(this.post.composer.renderTarget1);
-        r.compile(this.scene, this.camera);
-      }
-      r.setRenderTarget(null);
+      r.setRenderTarget(this.post.target);
       r.compile(this.scene, this.camera);
-      if (this.mirrorBlit) r.compile(this.mirrorBlit.scene, this.mirrorBlit.cam);
     } catch {
       // only a head start: every shader is still compiled when it is first drawn
     } finally {
@@ -569,27 +576,20 @@ export class Game {
    * The first frame with the mirrors stalled for ~0.25 s at the start of the countdown on integrated
    * graphics: the mirror textures were created then and the cars behind the player were sent to the
    * GPU for the first time. Drawing the mirror views once here moves that work into the set-up of the
-   * race. Low draws them straight to the screen: a throwaway texture of the same kind does the same
-   * work unseen.
+   * race.
    */
   private warmMirrors() {
     if (!this.mirrorsOn || !this.mirrorRects.length) return;
-    if (this.mirrorBlit) {
-      this.renderMirrors('textures');
-      // drawn without shadows (no shadow map yet): the first real frame draws all of them again
-      for (const m of this.mirrorRects) m.drawn = false;
-      // and the copy once through an empty scissor (nothing reaches the screen, still black): the first
-      // use of its shader waits for the GPU to catch up
-      const r = this.renderer;
-      r.setScissorTest(true);
-      r.setScissor(0, 0, 0, 0);
-      r.render(this.mirrorBlit.scene, this.mirrorBlit.cam);
-      r.setScissorTest(false);
-    } else {
-      const rt = new THREE.WebGLRenderTarget(64, 64, { samples: 4 });
-      this.renderMirrors(rt);
-      rt.dispose();
-    }
+    this.renderMirrors();
+    // the copy once through an empty scissor (nothing reaches the screen, still black): the first use of
+    // its shader waits for the GPU to catch up
+    const r = this.renderer;
+    r.setScissorTest(true);
+    r.setScissor(0, 0, 0, 0);
+    this.post.blit(this.mirrorRects[0].rt);
+    r.setScissorTest(false);
+    // drawn without shadows (no shadow map yet): the first real frame draws all of them again
+    for (const x of this.mirrorRects) x.drawn = false;
   }
 
   /**
@@ -609,7 +609,7 @@ export class Game {
       );
       this.combat = this.world;
     }
-    this.combatFx = new CombatFx(this.scene, this.particles);
+    this.combatFx = new CombatFx(this.scene, this.particles, this.track);
   }
 
   /** `n` random perks for a bot (at most one per ability, like a player) */
@@ -685,10 +685,7 @@ export class Game {
       p.x = res.x;
       p.z = res.z;
       p.heading = res.heading;
-      const pr = this.track.project(res.x, res.z);
-      p.trackIndex = pr.index;
-      p.lastD = pr.d;
-      p.lat = pr.lat;
+      this.onRoad(p);
       p.progress = res.progress;
       p.lapShown = Math.max(1, Math.floor(res.progress / this.track.length) + 1);
       this.syncModel(p, 0);
@@ -708,8 +705,11 @@ export class Game {
     netId: number,
     avatar = '',
   ): Racer {
-    const model = buildCar(def, this.cfg.quality);
+    const model = buildCar(def, this.cfg.quality, true);
     model.root.scale.setScalar(CAR_SCALE);
+    const caster = model.far!.caster;
+    caster.visible = true;
+    caster.layers.set(SHADOW_LAYER);
     this.scene.add(model.root);
     const rig = new VehicleRig(def, model, this.rigAssets);
     const warnLabel = makeLabel(150, 64);
@@ -734,13 +734,14 @@ export class Game {
       isPlayer,
       def,
       params: carParams(def),
+      slick: onSeason(carParams(def), this.road),
       model,
       rig,
       tag,
       avatar,
       cid: netId >= 0 ? netId : k,
       x: pos.x,
-      y: 0,
+      y: this.track.levelAt(proj),
       z: pos.z,
       vx: 0,
       vz: 0,
@@ -769,6 +770,11 @@ export class Game {
       shockSlow: 1,
       disabledT: 0,
       wobbleT: 0,
+      swayT: 0,
+      swayFor: 1,
+      swaySide: 1,
+      arcT: 0,
+      arcColor: 0xffffff,
       spinT: 0,
       spinVis: 0,
       fallingT: 0,
@@ -780,6 +786,8 @@ export class Game {
       rubber: 1,
       rollVis: 0,
       pitchVis: 0,
+      gx: 0,
+      gz: 0,
       lastThrottle: 0,
       lastImpact: -Infinity,
       dist: 0,
@@ -789,6 +797,7 @@ export class Game {
       lastBrake: 0,
       driver,
       seated: false,
+      detail: 0,
       gearbox: new Gearbox(carParams(def).gears, def.engine),
       ai: {
         lane: lat,
@@ -818,6 +827,28 @@ export class Game {
     if (isPlayer) this.player = r;
     this.syncModel(r, 0);
     return r;
+  }
+
+  /** where a car that was put somewhere is on the track, standing on the road there (also over the river) */
+  private onRoad(r: Racer) {
+    const pr = this.track.project(r.x, r.z);
+    r.trackIndex = pr.index;
+    r.lastD = pr.d;
+    r.lat = pr.lat;
+    r.sc = pr.sc;
+    r.scS = pr.s;
+    r.y = this.track.levelAt(pr);
+  }
+
+  /** where a car is on the track (one shared object: read it at once) */
+  private at(r: Racer): Projection {
+    const p = this.atPr;
+    p.index = r.trackIndex;
+    p.d = r.lastD;
+    p.lat = r.lat;
+    p.sc = r.sc;
+    p.s = r.scS;
+    return p;
   }
 
   private buildMinimap() {
@@ -891,6 +922,7 @@ export class Game {
     cancelAnimationFrame(this.raf);
     this.input.detach();
     document.removeEventListener('visibilitychange', this.onVisibility);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestored);
     window.removeEventListener('orientationchange', this.onOrientation);
     window.visualViewport?.removeEventListener('resize', this.onOrientation);
     clearTimeout(this.orientTimer);
@@ -916,19 +948,33 @@ export class Game {
     this.rigAssets.dispose();
     this.flashGeo.dispose();
     this.debrisGeo.dispose();
-    this.post?.dispose();
+    this.gov.dispose();
+    this.post.dispose();
     for (const t of this.mirrorTargets.values()) t.dispose();
-    this.mirrorBlit?.geo.dispose();
-    this.mirrorBlit?.mat.dispose();
     // drivers still walking in the intro are not inside a car
     for (const r of this.racers) if (!r.seated) r.driver.dispose();
-    this.scene.environment?.dispose();
+    this.scenery.dispose();
     this.pmrem.dispose();
     disposeTextureCache();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
     this.renderer.domElement.remove();
   }
+
+  /**
+   * The browser can take the graphics chip away from the page for a moment (a driver hiccup, another
+   * program, a phone saving power). three.js then loads models and textures again by itself, but pictures
+   * that were drawn by the chip are gone: without the reflections everything stayed black.
+   */
+  private onContextRestored = () => {
+    this.pmrem.dispose();
+    this.pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scenery.paint(this.renderer, this.pmrem);
+    this.gov.restart();
+    this.resize();
+    this.warmShaders();
+    this.last = performance.now();
+  };
 
   private onVisibility = () => {
     if (document.hidden && !this.ended && !this.paused && !this.net) this.cb.onPauseRequest();
@@ -940,26 +986,50 @@ export class Game {
     this.orientTimer = window.setTimeout(() => this.resize(), 350);
   };
 
+  /** the canvas always has the real pixels of the screen (up to maxRatio): only the scene may be drawn smaller */
   private resize() {
     const w = this.container.clientWidth || 1;
     const h = this.container.clientHeight || 1;
-    this.renderer.setPixelRatio(this.ratio);
-    this.renderer.setSize(w, h, false);
+    const dpr = window.devicePixelRatio || 1;
+    let bw = Math.max(1, Math.floor(w * dpr));
+    let bh = Math.max(1, Math.floor(h * dpr));
+    const box = this.deviceBox;
+    if (box && Math.abs(box.w - w * dpr) < 2 && Math.abs(box.h - h * dpr) < 2) {
+      bw = box.w;
+      bh = box.h;
+    }
+    const shrink = Math.min(1, this.maxRatio / dpr);
+    if (shrink < 1) {
+      bw = Math.max(1, Math.round(bw * shrink));
+      bh = Math.max(1, Math.round(bh * shrink));
+    }
+    const now = this.renderer.getSize(this.tmpV2);
+    if (now.x !== bw || now.y !== bh) this.renderer.setSize(bw, bh, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.post?.setSize(w, h, this.renderer.getPixelRatio());
-    const ph = h * this.renderer.getPixelRatio();
-    this.particles.setScale(ph);
-    this.smoke.setScale(ph);
+    this.post.setSize(bw, bh);
+    this.gov.setCanvas(bw, bh, this.season === 'autumn');
+    this.applyLevel();
     this.measureMirrors();
   }
 
-  /** caches where the mirror frames sit on the canvas (CSS pixels) */
+  /** draws the scene as large and as smooth as the governor allows */
+  private applyLevel() {
+    const { scale, samples } = this.gov.level;
+    this.post.setLevel(scale, samples);
+    this.particles.setScale(this.post.size.y);
+    this.smoke.setScale(this.post.size.y);
+  }
+
+  /** caches where the mirror frames sit on the canvas (its pixels) and sizes their textures */
   private measureMirrors() {
     const views = this.mirrorViews;
     this.mirrorRects = [];
     if (!views) return;
     const cr = this.container.getBoundingClientRect();
+    const size = this.renderer.getSize(this.tmpV2);
+    const kx = size.x / (cr.width || 1);
+    const ky = size.y / (cr.height || 1);
     const list: [HTMLElement, THREE.PerspectiveCamera][] = [
       [views.rear, this.mirrorCams.rear],
       [views.left, this.mirrorCams.left],
@@ -968,16 +1038,13 @@ export class Game {
     for (const [el, cam] of list) {
       const b = el.getBoundingClientRect();
       if (b.width < 8 || b.height < 8) continue;
-      const x = b.left - cr.left;
-      const y = cr.height - (b.top - cr.top) - b.height;
-      const rt = this.mirrorTargets.get(cam) ?? null;
-      const pr = this.renderer.getPixelRatio();
-      const tw = Math.max(1, Math.round(b.width * pr));
-      const th = Math.max(1, Math.round(b.height * pr));
-      // the textures only grow: when dynamic resolution lowers the pixel ratio a view uses a corner of
-      // its texture (recreating the textures stalled the frame for ~40 ms)
-      if (rt && (tw > rt.width || th > rt.height)) rt.setSize(Math.max(tw, rt.width), Math.max(th, rt.height));
-      this.mirrorRects.push({ cam, x, y, w: b.width, h: b.height, rt, tw, th, drawn: false });
+      const x = Math.round((b.left - cr.left) * kx);
+      const y = Math.round((cr.height - (b.top - cr.top) - b.height) * ky);
+      const w = Math.round(b.width * kx);
+      const h = Math.round(b.height * ky);
+      const rt = this.mirrorTargets.get(cam)!;
+      if (rt.width !== w || rt.height !== h) rt.setSize(w, h);
+      this.mirrorRects.push({ cam, x, y, w, h, rt, drawn: false });
       const aspect = b.width / b.height;
       if (Math.abs(cam.aspect - aspect) > 0.01) {
         cam.aspect = aspect;
@@ -986,43 +1053,15 @@ export class Game {
     }
   }
 
-  /**
-   * Dynamic resolution: when frames take too long for a while the render resolution steps down,
-   * and it steps back up once there is headroom again, so the game stays smooth on slow devices.
-   */
-  private adaptResolution(rawDt: number) {
-    this.frameAvg += (Math.min(rawDt, 0.1) - this.frameAvg) * 0.05;
-    this.ratioCooldown -= rawDt;
-    if (this.ratioCooldown > 0) return;
-    if (this.frameAvg > 1 / 48) {
-      this.slowT += rawDt;
-      this.fastT = 0;
-    } else if (this.frameAvg < 1 / 57) {
-      this.fastT += rawDt;
-      this.slowT = 0;
-    } else {
-      this.slowT = this.fastT = 0;
-    }
-    let next = this.ratio;
-    if (this.slowT > 1.2 && this.ratio > this.minRatio + 0.01) next = Math.max(this.minRatio, this.ratio * 0.85);
-    else if (this.fastT > 5 && this.ratio < this.maxRatio - 0.01) next = Math.min(this.maxRatio, this.ratio * 1.1);
-    if (next !== this.ratio) {
-      this.ratio = next;
-      this.slowT = this.fastT = 0;
-      this.ratioCooldown = 2.5;
-      this.resize();
-    }
-  }
-
   // ======================================================================== main loop
 
   private frame = (now: number) => {
     this.raf = requestAnimationFrame(this.frame);
-    let dt = (now - this.last) / 1000;
+    const raw = now - this.last;
     this.last = now;
-    if (!this.paused && dt > 0 && dt < 0.5) this.adaptResolution(dt);
-    if (dt > PHYSICS.MAX_FRAME) dt = PHYSICS.MAX_FRAME;
-    if (dt <= 0) return;
+    if (raw <= 0) return;
+    const dt = Math.min(raw / 1000, PHYSICS.MAX_FRAME);
+    const t0 = performance.now();
     // the gamepad is read even while paused (its Start button resumes)
     this.input.pollGamepad();
     if (this.paused) this.input.consumeCommands();
@@ -1037,127 +1076,94 @@ export class Game {
       if (this.net && this.phase !== 'intro') this.sendNetState();
       this.updateVisuals(dt);
     }
-    this.crowdDetail();
     const mirrors = this.mirrorsOn && this.mirrorViews && this.phase !== 'intro' && this.mirrorRects.length > 0;
-    // medium / high: the mirror textures are drawn before the main view, so the screen itself is then
-    // drawn in one go (on phone GPUs going back to a half-drawn screen means reloading all of it); the
-    // mirrors use the shadow map of the previous frame
-    if (mirrors && this.mirrorBlit) this.renderMirrors('textures');
+    this.gov.begin();
+    // the mirror textures are drawn before the main view, so the screen itself is then drawn in one go (on
+    // phone GPUs going back to a half-drawn screen means reloading all of it); the mirrors use the shadow
+    // map of the previous frame
+    if (mirrors) this.renderMirrors();
+    this.carDetail();
     this.renderer.shadowMap.needsUpdate = true;
-    if (this.post) this.post.render(dt);
-    else this.renderer.render(this.scene, this.camera);
-    if (mirrors) {
-      if (this.mirrorBlit) this.copyMirrors(this.mirrorBlit);
-      else this.renderMirrors('screen');
-    }
+    this.post.render();
+    this.camera.layers.disable(SHADOW_LAYER);
+    if (mirrors) this.copyMirrors();
+    this.gov.end();
+    if (this.gov.tick(raw, performance.now() - t0)) this.applyLevel();
   };
 
-  /** big fields: drivers of far-away cars are not drawn (decided every frame, so nothing stays hidden) */
-  private crowdDetail() {
-    const crowd = this.racers.length > CROWD;
+  /** main view: every car as detailed as it can be seen */
+  private carDetail() {
     const c = this.camera.position;
+    const k = this.post.size.y / 900;
     for (const r of this.racers) {
-      if (!r.seated) continue;
-      r.driver.root.visible = !crowd || r === this.player || (r.x - c.x) ** 2 + (r.z - c.z) ** 2 < FAR_DRIVER_M * FAR_DRIVER_M;
+      const d = Math.hypot(r.x - c.x, r.y - c.y, r.z - c.z) / k;
+      // a car near a border keeps its shape for a moment: it does not flicker between two
+      const now = r.detail;
+      const near = NEAR_M * (now === 0 ? 1.08 : 1);
+      const tiny = TINY_M * (now === 2 ? 1 : 1.08);
+      r.detail = r === this.player || d < near ? 0 : d < tiny ? 1 : 2;
+      setDetail(r.model, r.detail);
+      if (r.seated) r.driver.root.visible = r.detail === 0;
     }
   }
 
-  /**
-   * Rear-view camera + both side mirrors, for the frames at the top of the HUD: into their textures
-   * (medium / high, see mirrorTargets), straight into the frames (low), or all into one throwaway
-   * target (warmMirrors).
-   */
-  private renderMirrors(to: 'textures' | 'screen' | THREE.WebGLRenderTarget) {
+  /** rear-view camera + both side mirrors, for the frames at the top of the HUD (see mirrorTargets) */
+  private renderMirrors() {
     const p = this.player;
-    // big fields: the small mirror views skip cars that would be specks and drivers that would be dots
-    const hidden = this.mirrorHidden;
-    hidden.length = 0;
-    if (this.racers.length > CROWD) {
-      for (const r of this.racers) {
-        if (r === p) continue;
-        const d2 = (r.x - p.x) ** 2 + (r.z - p.z) ** 2;
-        const obj = d2 > MIRROR_CAR_M * MIRROR_CAR_M ? r.model.root : r.seated && d2 > MIRROR_DRIVER_M * MIRROR_DRIVER_M ? r.driver.root : null;
-        if (obj?.visible) {
-          obj.visible = false;
-          hidden.push(obj);
-        }
-      }
+    for (const r of this.racers) {
+      setDetail(r.model, r !== p && Math.hypot(r.x - p.x, r.z - p.z) > MIRROR_TINY_M ? 2 : 1);
+      if (r.seated) r.driver.root.visible = false;
     }
     const fx = Math.sin(p.heading);
     const fz = Math.cos(p.heading);
     // driver's right-hand side
     const rx = -fz;
     const rz = fx;
-    const y = Math.max(p.y, -2);
+    const tr = this.track;
+    const y = Math.max(p.y, tr.roadAt(this.at(p)) - 2);
+    // looking back along the road: down behind a car that climbs
+    const back = p.sc >= 0 ? tr.scPoint(tr.shortcuts[p.sc], p.scS) : tr.samples[p.trackIndex];
+    const fall = tr.slopeAt(this.at(p), false) * (back.tx * fx + back.tz * fz);
     const cams = this.mirrorCams;
     const r = this.renderer;
     // rear window camera: above the boot, looking straight back
     cams.rear.position.set(p.x - fx * 2.5 * CAR_SCALE, y + 1.75 * CAR_SCALE, p.z - fz * 2.5 * CAR_SCALE);
-    cams.rear.lookAt(p.x - fx * 40, y + 0.6, p.z - fz * 40);
+    cams.rear.lookAt(p.x - fx * 40, y + 0.6 - fall * 40, p.z - fz * 40);
     // side mirrors sit at the doors and look back and slightly outward
     for (const side of [-1, 1]) {
       const cam = side < 0 ? cams.left : cams.right;
       const px = p.x + (rx * side * 1.25 + fx * 0.6) * CAR_SCALE;
       const pz = p.z + (rz * side * 1.25 + fz * 0.6) * CAR_SCALE;
       cam.position.set(px, y + 1.15 * CAR_SCALE, pz);
-      cam.lookAt(px - fx * 30 + rx * side * 6, y + 0.5, pz - fz * 30 + rz * side * 6);
+      cam.lookAt(px - fx * 30 + rx * side * 6, y + 0.5 - fall * 30, pz - fz * 30 + rz * side * 6);
     }
     // point sprites are sized for the full screen and would look huge in the small mirrors
     this.particles.points.visible = false;
     this.smoke.points.visible = false;
-    if (to === 'textures') {
-      // below ~48 frames/s the side mirrors are redrawn every other frame, one at a time (in a full
-      // field each costs about as much as the main view); every frame again above ~56
-      if (this.frameAvg > 1 / 48) this.mirrorStagger = true;
-      else if (this.frameAvg < 1 / 56) this.mirrorStagger = false;
-      this.mirrorTurn = !this.mirrorTurn;
-      for (const m of this.mirrorRects) {
-        if (!m.rt) continue;
-        if (this.mirrorStagger && m.drawn && m.cam !== cams.rear && (m.cam === cams.left) !== this.mirrorTurn) continue;
-        m.rt.viewport.set(0, 0, m.tw, m.th);
-        r.setRenderTarget(m.rt);
-        r.render(this.scene, m.cam);
-        m.drawn = true;
-      }
-      r.setRenderTarget(null);
-    } else if (to !== 'screen') {
-      r.setRenderTarget(to);
-      for (const m of this.mirrorRects) r.render(this.scene, m.cam);
-      r.setRenderTarget(null);
-    } else {
-      r.setScissorTest(true);
-      for (const m of this.mirrorRects) {
-        r.setViewport(m.x, m.y, m.w, m.h);
-        r.setScissor(m.x, m.y, m.w, m.h);
-        r.render(this.scene, m.cam);
-      }
-      r.setScissorTest(false);
-      const size = r.getSize(this.tmpV2);
-      r.setViewport(0, 0, size.x, size.y);
+    // the rear view in one frame, the side mirrors in the next; below 60 pictures per second even on the
+    // lowest level: one of the three per frame
+    const turn = this.mirrorTurn++;
+    for (const m of this.mirrorRects) {
+      const k = m.cam === cams.rear ? 0 : m.cam === cams.left ? 1 : 2;
+      const due = this.gov.strained ? turn % 3 === k : turn % 2 === Math.min(1, k);
+      if (m.drawn && !due) continue;
+      r.setRenderTarget(m.rt);
+      r.render(this.scene, m.cam);
+      m.drawn = true;
     }
+    r.setRenderTarget(null);
     this.particles.points.visible = true;
     this.smoke.points.visible = true;
-    for (const o of hidden) o.visible = true;
-    hidden.length = 0;
   }
 
-  /**
-   * Medium / high: the mirror textures into their frames. The copy applies the tone mapping and the
-   * sRGB output, as the post-processing does for the main view, so the colours match it.
-   */
-  private copyMirrors(blit: NonNullable<Game['mirrorBlit']>) {
+  /** the mirror textures into their frames */
+  private copyMirrors() {
     const r = this.renderer;
-    r.setScissorTest(true);
     for (const m of this.mirrorRects) {
-      if (!m.rt || !m.drawn) continue;
+      if (!m.drawn) continue;
       r.setViewport(m.x, m.y, m.w, m.h);
-      r.setScissor(m.x, m.y, m.w, m.h);
-      const tex = m.rt.texture;
-      tex.repeat.set(m.tw / m.rt.width, m.th / m.rt.height);
-      blit.mat.map = tex;
-      r.render(blit.scene, blit.cam);
+      this.post.blit(m.rt);
     }
-    r.setScissorTest(false);
     const size = r.getSize(this.tmpV2);
     r.setViewport(0, 0, size.x, size.y);
   }
@@ -1191,6 +1197,7 @@ export class Game {
       // online: one shared race clock (host time since the green light)
       if (this.net && this.net.goAt !== null) this.raceTime = Math.max(0, (this.net.now() - this.net.goAt) / 1000);
       else this.raceTime += dt;
+      if (this.road.wind) this.wind = windAt(this.seed, this.raceTime);
     }
 
     const racing = this.phase !== 'countdown';
@@ -1222,14 +1229,21 @@ export class Game {
 
   // ======================================================================== physics
 
+  /** rain, snow and wind do not reach into the tunnels */
+  private sheltered(r: Racer) {
+    return r.sc < 0 && this.track.tunnelAt(r.lastD, -4) >= 0;
+  }
+
   private physics(r: Racer, ctl: Controls, dt: number) {
-    const p = r.params;
     const tr = this.track;
+    const dry = this.sheltered(r);
+    const p = dry ? r.params : r.slick;
 
     r.boostT = Math.max(0, r.boostT - dt);
     r.brakeT = Math.max(0, r.brakeT - dt);
     r.shockT = Math.max(0, r.shockT - dt);
     r.wobbleT = Math.max(0, r.wobbleT - dt);
+    r.swayT = Math.max(0, r.swayT - dt);
     r.disabledT = Math.max(0, r.disabledT - dt);
     r.invulnT = Math.max(0, r.invulnT - dt);
     r.hitCooldown = Math.max(0, r.hitCooldown - dt);
@@ -1269,6 +1283,10 @@ export class Game {
     // smooth steering input -> no jerky, sharp turns
     const steerRate = steerIn === 0 ? 7 : 3.2;
     r.steer += (steerIn - r.steer) * damp(steerRate, dt);
+    // a shock wave leaves the car swaying: it swings left and right whatever the driver does, and
+    // slides more; both fade out
+    const sway = this.swayOf(r);
+    const swing = sway > 0 ? this.swayPhase(r) * R.BARGE.SWAY_STEER * sway : 0;
 
     // drift: hold the drift key while steering at speed — less grip, sharper turn, the tail slides out
     const drifting = ctl.drift && !r.airborne && r.spinT <= 0 && r.disabledT <= 0 && Math.abs(r.speed) > 12 && Math.abs(steerIn) > 0.2;
@@ -1297,7 +1315,7 @@ export class Game {
     const high = 1 - 0.32 * clamp(absS / p.maxSpeed, 0, 1.2);
     const air = r.airborne ? AIR_STEER : 1;
     const dir = r.speed >= 0 ? 1 : -1;
-    r.heading -= r.steer * p.turnRate * low * high * air * dir * (drifting ? 1.35 : 1) * dt;
+    r.heading -= (r.steer * (1 - 0.5 * sway) + swing) * p.turnRate * low * high * air * dir * (drifting ? 1.35 : 1) * dt;
 
     // in the air the car turns with the road below it (arcade help: it can hardly steer up there,
     // and flying straight on over a bending road ended every jump in the wall)
@@ -1318,11 +1336,17 @@ export class Game {
     const fx = Math.sin(r.heading);
     const fz = Math.cos(r.heading);
     const grip = r.airborne ? 0.3 : r.spinT > 0 ? 0.7 : drifting ? Math.max(2.2, p.grip * 0.45) : p.grip;
-    const k = damp(grip, dt);
+    const k = damp(grip * (1 - (1 - R.BARGE.SWAY_GRIP) * sway), dt);
     r.vx += (fx * r.speed - r.vx) * k;
     r.vz += (fz * r.speed - r.vz) * k;
     r.x += r.vx * dt;
     r.z += r.vz * dt;
+    // a gust carries a moving car along (one that stands stays where it is)
+    if (this.road.wind && !dry) {
+      const push = this.road.wind * this.wind.force * Math.min(1, absS / 15) * dt;
+      r.x += this.wind.x * push;
+      r.z += this.wind.z * push;
+    }
     r.dist += Math.hypot(r.vx, r.vz) * dt;
 
     // drift quality: needs both time in the slide and a real slip angle
@@ -1369,7 +1393,7 @@ export class Game {
     }
 
     // ---------- vertical: ramp, jump, cliff
-    this.vertical(r, pr.d, dt, pr.sc >= 0 ? undefined : pr.lat);
+    this.vertical(r, pr, dt);
 
     // AI stuck detection
     if (!r.isPlayer || r.finished) {
@@ -1390,6 +1414,16 @@ export class Game {
     }
   }
 
+  /** how strongly a car still sways after a shock wave (1 → 0) */
+  private swayOf(r: Racer) {
+    return r.swayT > 0 ? Math.min(1, (r.swayT / r.swayFor) * 1.25) : 0;
+  }
+
+  /** where the swaying car is in its swing (-1 … 1); it starts towards the side it was pushed to */
+  private swayPhase(r: Racer) {
+    return Math.sin((r.swayFor - r.swayT) * 5.6) * r.swaySide;
+  }
+
   /** signed curvature of the road under a car (its heading angle grows by this per metre) */
   private roadCurv(r: Racer) {
     const tr = this.track;
@@ -1404,10 +1438,10 @@ export class Game {
     return tr.sampleAt(r.lastD).curv;
   }
 
-  /** `lat` is given on the main road, where the launch ramps are */
-  private vertical(r: Racer, d: number, dt: number, lat?: number) {
+  private vertical(r: Racer, pr: Projection, dt: number) {
     const tr = this.track;
-    const ground = tr.groundAt(d, lat);
+    const d = pr.d;
+    const ground = tr.groundAt(d, pr.lat, pr.sc, pr.s);
     if (!r.airborne) {
       if (ground < r.y - 0.4) {
         // r.kick stays set when the car flies off the end of a launch ramp
@@ -1415,7 +1449,7 @@ export class Game {
       } else {
         r.vy = clamp((ground - r.y) / dt, -25, 25);
         r.y = ground;
-        r.kick = lat !== undefined && ground > 0.25 && tr.kickerAt(d, lat) > 0;
+        r.kick = pr.sc < 0 && tr.kickerAt(d, pr.lat) > 0.25;
       }
     }
     if (r.airborne) {
@@ -1437,7 +1471,7 @@ export class Game {
           if (r.isPlayer) audio.boost();
         }
         if (hard) {
-          this.smoke.burst(r.x, 0.3, r.z, 12, 6, ['#d6d3d1', '#a8a29e'], 2.2, 0.8, -1);
+          this.smoke.burst(r.x, ground + 0.3, r.z, 12, 6, ['#d6d3d1', '#a8a29e'], 2.2, 0.8, -1);
           if (r.isPlayer) {
             this.shake = Math.max(this.shake, 0.3);
             audio.land();
@@ -1445,7 +1479,7 @@ export class Game {
         }
       }
     }
-    if (tr.inGap(d) && r.y < -0.4) {
+    if (pr.sc < 0 && tr.inGap(d) && r.y < tr.baseAt(d) - 0.4) {
       r.fallingT = 1.6;
       this.stats.falls++;
       r.spinT = 0;
@@ -1665,7 +1699,6 @@ export class Game {
     r.progress += delta;
     r.x = p.x;
     r.z = p.z;
-    r.y = 0;
     r.vy = 0;
     r.vx = r.vz = 0;
     r.speed = 0;
@@ -1675,12 +1708,7 @@ export class Game {
     r.invulnT = 2;
     r.ai.stuckT = 0;
     r.teleported = true;
-    const pr = tr.project(p.x, p.z);
-    r.trackIndex = pr.index;
-    r.lastD = pr.d;
-    r.lat = pr.lat;
-    r.sc = pr.sc;
-    r.scS = pr.s;
+    this.onRoad(r);
     r.kick = false;
     r.ai.scTake = -1;
   }
@@ -1688,7 +1716,7 @@ export class Game {
   private respawnAfterFall(r: Racer) {
     const g = this.track.gap!;
     this.respawnAt(r, g.gapEnd + 10, clamp(r.lat, -this.track.halfWidth * 0.5, this.track.halfWidth * 0.5));
-    this.smoke.burst(r.x, 1, r.z, 20, 5, ['#ffffff', '#e0f2fe'], 2, 0.8);
+    this.smoke.burst(r.x, r.y + 1, r.z, 20, 5, ['#ffffff', '#e0f2fe'], 2, 0.8);
     if (r.isPlayer) this.flash(t('msg.respawn'));
   }
 
@@ -1697,11 +1725,13 @@ export class Game {
   private interact(r: Racer, dt: number) {
     if (r.fallingT > 0) return;
     const tr = this.track;
+    // (far above the road on a jump: over everything)
+    const up = r.y - tr.levelAt(this.at(r));
 
     // barricades: smashed on contact — the car slows to a crawl and rolls on through the wreck
     for (let bi = 0; bi < tr.barriers.length; bi++) {
       const b = tr.barriers[bi];
-      if (b.brokenT > 0 || r.y > 1.8) continue;
+      if (b.brokenT > 0 || up > 1.8) continue;
       const dx = r.x - b.x;
       const dz = r.z - b.z;
       if (dx * dx + dz * dz > 100) continue;
@@ -1716,7 +1746,7 @@ export class Game {
     // the thin wall across a shortcut entrance bursts on contact (and costs 10 km/h)
     for (let gi = 0; gi < tr.shortcuts.length; gi++) {
       const g = tr.shortcuts[gi].gate;
-      if (g.brokenT > 0 || r.y > 2.4) continue;
+      if (g.brokenT > 0 || up > 2.4) continue;
       const dx = r.x - g.x;
       const dz = r.z - g.z;
       if (dx * dx + dz * dz > 144) continue;
@@ -1778,7 +1808,7 @@ export class Game {
     this.stats.barriers++;
 
     // the barricade bursts into flying chunks
-    const group = this.visuals.barrierMeshes[bi];
+    const group = this.scenery.barriers[bi];
     group.visible = false;
     const mat = (group.children[0] as THREE.Mesh).material as THREE.Material;
     const nx = -b.tz;
@@ -1789,7 +1819,7 @@ export class Game {
       const size = this.rng.range(0.5, 1.1);
       const mesh = new THREE.Mesh(this.debrisGeo, mat);
       mesh.scale.set(size * 1.4, size, size);
-      mesh.position.set(b.x + nx * off, 0.4 + this.rng.range(0, 1.2), b.z + nz * off);
+      mesh.position.set(b.x + nx * off, b.y + 0.4 + this.rng.range(0, 1.2), b.z + nz * off);
       mesh.rotation.set(this.rng.range(0, 3), this.rng.range(0, 3), 0);
       mesh.castShadow = true;
       this.scene.add(mesh);
@@ -1803,10 +1833,11 @@ export class Game {
         ry: this.rng.range(-8, 8),
         life: this.rng.range(1.4, 2.0),
         size,
+        floor: b.y,
       });
     }
-    this.particles.burst(b.x, 1, b.z, 30, 12, ['#ffd166', '#ff7b00', '#ffffff'], 0.6, 0.5, 16);
-    this.smoke.burst(b.x, 1, b.z, 12, 4, ['#9ca3af', '#6b7280'], 2.2, 0.9, -1);
+    this.particles.burst(b.x, b.y + 1, b.z, 30, 12, ['#ffd166', '#ff7b00', '#ffffff'], 0.6, 0.5, 16);
+    this.smoke.burst(b.x, b.y + 1, b.z, 12, 4, ['#9ca3af', '#6b7280'], 2.2, 0.9, -1);
     if (r.isPlayer) {
       this.shake = Math.max(this.shake, shielded ? 0.2 : 0.7);
       audio.smash();
@@ -1837,7 +1868,7 @@ export class Game {
       }
     }
     // the panel bursts into planks
-    const group = this.visuals.gateMeshes[gi];
+    const group = this.scenery.gates[gi];
     group.visible = false;
     const mat = (group.children[0] as THREE.Mesh).material as THREE.Material;
     const nx = -g.tz;
@@ -1848,7 +1879,7 @@ export class Game {
       const size = this.rng.range(0.35, 0.75);
       const mesh = new THREE.Mesh(this.debrisGeo, mat);
       mesh.scale.set(size * 1.4, size, size);
-      mesh.position.set(g.x + nx * off, 0.5 + this.rng.range(0, 1), g.z + nz * off);
+      mesh.position.set(g.x + nx * off, g.y + 0.5 + this.rng.range(0, 1), g.z + nz * off);
       mesh.rotation.set(this.rng.range(0, 3), this.rng.range(0, 3), 0);
       this.scene.add(mesh);
       const push = 3 + hitSpeed * this.rng.range(0.3, 0.6);
@@ -1861,9 +1892,10 @@ export class Game {
         ry: this.rng.range(-9, 9),
         life: this.rng.range(1.1, 1.7),
         size,
+        floor: g.y,
       });
     }
-    this.particles.burst(g.x, 1, g.z, 26, 10, ['#ffffff', '#fde68a', '#fb923c'], 0.55, 0.45, 12);
+    this.particles.burst(g.x, g.y + 1, g.z, 26, 10, ['#ffffff', '#fde68a', '#fb923c'], 0.55, 0.45, 12);
     if (r.isPlayer) {
       this.shake = Math.max(this.shake, 0.35);
       audio.smash();
@@ -1891,7 +1923,7 @@ export class Game {
         continue;
       }
       g.brokenT = 0;
-      const m = this.visuals.gateMeshes[gi];
+      const m = this.scenery.gates[gi];
       m.visible = true;
       m.scale.set(1, 0.02, 1);
       this.gateScale[gi] = 0.02;
@@ -1908,7 +1940,7 @@ export class Game {
       b.brokenT -= dt;
       if (b.brokenT > 0) continue;
       const blocked = this.racers.some((r) => {
-        if (r.y > 2.5) return false;
+        if (r.y - b.y > 2.5) return false;
         const dx = r.x - b.x;
         const dz = r.z - b.z;
         const along = dx * b.tx + dz * b.tz;
@@ -1920,11 +1952,11 @@ export class Game {
         continue;
       }
       b.brokenT = 0;
-      const g = this.visuals.barrierMeshes[bi];
+      const g = this.scenery.barriers[bi];
       g.visible = true;
       g.scale.setScalar(0.02);
       this.barrierScale[bi] = 0.02;
-      this.particles.burst(b.x, 1, b.z, 16, 5, ['#ffffff', '#fde68a'], 0.5, 0.5, 4);
+      this.particles.burst(b.x, b.y + 1, b.z, 16, 5, ['#ffffff', '#fde68a'], 0.5, 0.5, 4);
       if ((b.x - this.player.x) ** 2 + (b.z - this.player.z) ** 2 < 70 * 70) audio.rebuild();
     }
   }
@@ -1972,7 +2004,7 @@ export class Game {
             b.rig.impact(rel * 0.06);
           }
           if (rel > 5) {
-            this.particles.burst(a.x + nx * CAR_R, 0.9, a.z + nz * CAR_R, 10, 7, ['#ffd166', '#ffffff'], 0.45, 0.35, 14);
+            this.particles.burst(a.x + nx * CAR_R, a.y + 0.9, a.z + nz * CAR_R, 10, 7, ['#ffd166', '#ffffff'], 0.45, 0.35, 14);
             if (a.isPlayer || b.isPlayer) {
               this.shake = Math.max(this.shake, Math.min(0.5, rel * 0.04));
               audio.hit();
@@ -2185,7 +2217,7 @@ export class Game {
         r.vx += fx.ix;
         r.vz += fx.iz;
         r.speed = r.vx * Math.sin(r.heading) + r.vz * Math.cos(r.heading);
-        r.rig.impact(2);
+        r.rig.impact(4);
         break;
       case 'shock':
         r.shockT = fx.t;
@@ -2215,6 +2247,7 @@ export class Game {
         r.shockT = 0;
         r.spinT = 0;
         r.wobbleT = 0;
+        r.swayT = 0;
         break;
     }
   }
@@ -2236,13 +2269,20 @@ export class Game {
     const mine = !!src && src === me;
     const atMe = !!dst && dst === me;
     if (e.fx && dst && this.drives(dst)) this.applyFx(dst, e.fx);
+    if (e.fx?.k === 'push' && dst) {
+      // every screen shows the car swaying and the wave's arcs over it
+      dst.swayT = dst.swayFor = Math.max(0.1, e.fx.sway);
+      dst.swaySide = e.fx.ix * Math.cos(dst.heading) - e.fx.iz * Math.sin(dst.heading) > 0 ? -1 : 1;
+      dst.arcT = 1.1;
+      dst.arcColor = WAVE_ARC;
+    }
     const ex = e.x ?? 0;
     const ez = e.z ?? 0;
     switch (e.type) {
       case 'pickup': {
         // src -1: a pickup came back
         if (e.src < 0 || !e.ability) break;
-        this.particles.burst(ex, (src?.y ?? 0) + 1.6, ez, 18, 7, [ABILITY_INFO[e.ability].color, '#ffffff'], 0.6, 0.5, 6);
+        this.particles.burst(ex, (src?.y ?? this.yAt(ex, ez)) + 1.6, ez, 18, 7, [ABILITY_INFO[e.ability].color, '#ffffff'], 0.6, 0.5, 6);
         if (mine) {
           this.stats.boxes++;
           audio.pickup();
@@ -2281,38 +2321,45 @@ export class Game {
           } else if (atMe && src) this.flash(t('msg.dodgedOther', { name: src.name }));
           break;
         }
-        if (src) this.particles.burst(src.x, src.y + 1.2, src.z, 26, 9, ['#7dd3fc', '#ffffff'], 0.6, 0.45);
+        if (src) {
+          this.particles.burst(src.x, src.y + 1.2, src.z, 26, 9, ['#e2e8f0', '#ffffff'], 0.6, 0.45);
+          src.rig.shieldHit();
+        }
         if (mine || atMe) audio.shield();
         if (mine) this.flash(t('msg.shieldBlock'));
         break;
       case 'intercept':
       case 'miss':
-        if (typeof e.x === 'number') this.particles.burst(ex, 1.5, ez, 14, 6, ['#fde68a', '#ffffff'], 0.4, 0.35, 8);
+        if (typeof e.x === 'number') this.particles.burst(ex, this.yAt(ex, ez) + 1.5, ez, 14, 6, ['#fde68a', '#ffffff'], 0.4, 0.35, 8);
         break;
       case 'shieldUp':
         if (dst && (atMe || this.near(dst, 60))) audio.shield();
         break;
       case 'shieldBreak':
-        if (dst) this.particles.burst(dst.x, dst.y + 1.2, dst.z, 40, 11, ['#38bdf8', '#e0f2fe', '#ffffff'], 0.7, 0.5);
+        if (dst) this.particles.burst(dst.x, dst.y + 1.2, dst.z, 40, 11, ['#cbd5e1', '#f8fafc', '#ffffff'], 0.7, 0.5);
         if (atMe) this.flash(t('msg.shieldBreak'));
         break;
       case 'mineDrop':
         if (src && (mine || this.near(src, 60))) audio.drop();
         break;
       case 'mineHit':
-        if (typeof e.x === 'number') this.explosion(ex, (dst?.y ?? 0) + 1, ez);
+        if (typeof e.x === 'number') this.explosion(ex, (dst?.y ?? this.yAt(ex, ez)) + 1, ez);
         break;
       case 'shockField':
         if (mine || atMe) audio.shock();
         if (atMe) this.flash(t('msg.shockWarn'));
         break;
       case 'shockHit':
-        if (dst) this.particles.burst(dst.x, dst.y + 1.4, dst.z, 30, 8, ['#a5f3fc', '#22d3ee', '#ffffff'], 0.5, 0.4);
+        if (dst) {
+          this.particles.burst(dst.x, dst.y + 1.4, dst.z, 30, 8, ['#bfe9ff', ABILITY_INFO.shock.color, '#ffffff'], 0.5, 0.4);
+          dst.arcT = R.SHOCK.DURATION;
+          dst.arcColor = SHOCK_ARC;
+        }
         if (atMe) this.flash(t('msg.shocked'));
         break;
       case 'barge':
         if (src) {
-          this.combatFx.wave(e.x ?? src.x, src.y, e.z ?? src.z, e.dmg ?? R.BARGE.RADIUS);
+          this.combatFx.wave(src, e.dmg ?? R.BARGE.RADIUS, e.dir === -1);
           if (mine || this.near(src, 80)) audio.barge();
           if (mine) this.shake = Math.max(this.shake, 0.35);
         }
@@ -2351,11 +2398,17 @@ export class Game {
     }
   }
 
+  /** height of the road at a place */
+  private yAt(x: number, z: number) {
+    return this.track.levelAt(this.track.project(x, z));
+  }
+
   private showHit(e: CombatEvent, src: Racer | undefined, dst: Racer | undefined) {
     if (!dst) return;
     const me = this.player;
     const heavy = e.kind === 'projectile' || e.kind === 'explosion' || e.kind === 'hazard';
     if (heavy && e.ability !== 'barge' && e.ability !== 'shock' && e.ability !== 'bolt') this.explosion(dst.x, dst.y + 1, dst.z);
+    else if (e.ability === 'barge') this.particles.burst(dst.x, dst.y + 1, dst.z, 34, 11, ['#ffd166', '#c084fc', '#ede9fe', '#ffffff'], 0.5, 0.55, 14);
     else this.particles.burst(dst.x, dst.y + 1, dst.z, e.ability === 'bolt' ? 12 : 16, 8, ['#ffd166', '#ffffff'], 0.45, 0.35, 12);
     this.stats.hits++;
     const dmg = Math.round(e.dmg ?? 0);
@@ -2376,10 +2429,11 @@ export class Game {
     return this.lockOn(r).dist;
   }
 
-  /** the nearest homing rocket locked on this car, and whether it comes from the front */
-  private lockOn(r: Racer): { dist: number; front: boolean } {
+  /** the nearest homing rocket locked on this car, whether it comes from the front, its seconds left */
+  private lockOn(r: Racer): { dist: number; front: boolean; life: number } {
     let best = Infinity;
     let front = false;
+    let life = 0;
     const shots = this.combat.shots;
     for (let i = 0; i < shots.length; i++) {
       const s = shots[i];
@@ -2387,10 +2441,23 @@ export class Game {
       const d = Math.hypot(s.x - r.x, s.z - r.z);
       if (d < best) {
         best = d;
+        life = s.life;
         front = (s.x - r.x) * Math.sin(r.heading) + (s.z - r.z) * Math.cos(r.heading) > 0;
       }
     }
-    return { dist: best, front };
+    return { dist: best, front, life };
+  }
+
+  /** seconds until the player's own rocket destroys itself (the newest one), null when none is flying */
+  private ownRocket(): number | null {
+    let id = -1;
+    let life = 0;
+    for (const s of this.combat.shots) {
+      if (s.kind !== 'shunt' || s.owner !== this.player.cid || s.id < id) continue;
+      id = s.id;
+      life = s.life;
+    }
+    return id >= 0 ? life : null;
   }
 
   // ======================================================================== LAN multiplayer
@@ -2478,16 +2545,13 @@ export class Game {
           if (delta < -this.track.length / 2) delta += this.track.length;
           p.progress += delta;
           p.x = ev.x;
-          p.y = Math.max(ev.y, this.track.groundAt(pr.d));
           p.z = ev.z;
           p.heading = ev.heading;
           p.vx = p.vz = p.vy = 0;
           p.speed = 0;
           p.fallingT = 0;
           p.airborne = false;
-          p.trackIndex = pr.index;
-          p.lastD = pr.d;
-          p.lat = pr.lat;
+          this.onRoad(p);
           p.teleported = true;
           break;
         }
@@ -2655,7 +2719,9 @@ export class Game {
     if (this.track.oval) return this.aiArena(r, dt);
     const tr = this.track;
     const ai = r.ai;
-    const p = r.params;
+    const p = this.sheltered(r) ? r.params : r.slick;
+    // on a slippery road a bot steers and brakes earlier and takes the bends more slowly
+    const hold = p.grip / r.params.grip;
     const hw = tr.halfWidth;
     const d = r.lastD;
     const absS = Math.abs(r.speed);
@@ -2772,8 +2838,8 @@ export class Game {
     ai.lane += (lane - ai.lane) * damp(1.6, dt);
 
     // steering towards a look-ahead point; speed: slow down for upcoming curves
-    const look = 9 + absS * 0.55;
-    const horizon = Math.max(20, absS * 1.7);
+    const look = 9 + absS * (0.55 + 0.0 * (1 - hold));
+    const horizon = Math.max(20, (absS * 1.7) / Math.sqrt(p.brake / r.params.brake));
     let tp: { x: number; z: number };
     // sharpest bend ahead on the main road and on the shortcut the bot is heading for
     let maxCurv = 0;
@@ -2794,12 +2860,14 @@ export class Game {
     const desired = Math.atan2(tp.x - r.x, tp.z - r.z);
     const diff = wrapAngle(desired - r.heading);
     let steer = clamp(-diff * 2.6, -1, 1);
-    // the fastest speed a bend can be taken at with this much of the steering lock
-    const cornerSpeed = (curv: number, rate: number) => (curv > 0.0005 ? (rate / (curv + (0.32 * rate) / p.maxSpeed)) * df.corner : 999);
+    // the fastest speed a bend can be taken at with this much of the steering lock, and without
+    // sliding wide (the slide grows with turning speed / grip)
+    const cornerSpeed = (curv: number, rate: number) =>
+      curv > 0.0005 ? Math.min(rate / (curv + (0.32 * rate) / p.maxSpeed), (0.2 * p.grip) / curv) * df.corner : 999;
     // a shortcut is narrow, so there the bot keeps some lock in hand: fast cars that steer badly
     // ran wide off a shortcut's entry curve into the island
     const safe = Math.min(cornerSpeed(maxCurv, p.turnRate), cornerSpeed(scCurv, p.turnRate * 0.7));
-    let targetSpeed = Math.min(p.maxSpeed * 1.5, safe) * ai.skill;
+    let targetSpeed = Math.min(p.maxSpeed * 1.5, safe * (0.8 + 0.2 * hold)) * ai.skill;
     // boost speed is shed before a real bend and before a shortcut's narrow entrance: at that speed
     // the bot steers too late and ran into the wall on the outside
     if (Math.max(maxCurv, scCurv) > 0.006 || (pathS !== null && pathS > -80 && pathS < tr.shortcuts[plan].sOut + 10))
@@ -2895,7 +2963,11 @@ export class Game {
     // nitro is kept for later before a shortcut's narrow entrance and before the big jump
     const busy = ai.scTake >= 0 || (!!tr.gap && tr.ahead(r.lastD, tr.gap.rampStart) < 120);
     const c = aiChoose(w, p, { bend, busy, aggression: this.diff.aggression, held: ai.holdT });
-    if (c && w.use(r.cid, c.slot, c.dir)) ai.holdT = 0;
+    if (c && w.use(r.cid, c.slot, c.dir)) {
+      ai.holdT = 0;
+      // more bullets in the slot: the next one follows quickly
+      if (p.slots[c.slot]) ai.itemT = this.rng.range(0.2, 0.45);
+    }
   }
 
   /** Battle-arena bots: hunt rivals, collect boxes, wander, keep off the wall */
@@ -3084,17 +3156,12 @@ export class Game {
   private finishGame() {
     this.ended = true;
     this.rank();
-    const placeReward = [500, 350, 250, 160, 110, 70, 50, 40, 35, 30, 26, 22, 18, 15, 12, 11, 10, 9, 8, 7];
-    const lapMul = 0.5 + this.laps * 0.25;
-    // the same pay as on a LAN / online host (combat/score modes pay more for points), times the difficulty
+    // the same pay as on a LAN / online host, times the difficulty
     const rows: ResultRow[] = [...this.racers]
       .sort((a, b) => a.place - b.place)
       .map((r) => {
-        const base = placeReward[r.place - 1] ?? 7;
         const sc: Scores = this.world?.players.get(r.cid)?.score ?? { racing: 0, combat: 0, skill: 0, total: r.points };
-        const pay = this.battle
-          ? sc.total / 12 + base * 0.6 * (this.duration / 120)
-          : (r.finished ? base * lapMul : base * 0.4) + sc.total / (this.mode === 'combat' ? 15 : 25);
+        const pay = raceCoins({ mode: this.cfg.mode.kind, place: r.place, points: sc.total, finished: r.finished || this.battle, laps: this.laps, duration: this.duration });
         return {
           name: r.name,
           isPlayer: r.isPlayer,
@@ -3167,7 +3234,7 @@ export class Game {
     const slots: (SlotHud | null)[] = [];
     for (let i = 0; i < R.SLOTS; i++) {
       const x = me?.slots[i];
-      slots.push(x ? { ability: x.ability, charges: x.charges, wait: Math.max(0, me!.readyAt[x.ability] - now, me!.gcdUntil - now), oldest: i === oldest } : null);
+      slots.push(x ? { ability: x.ability, charges: x.charges, max: R.ABILITIES[x.ability].charges, wait: Math.max(0, me!.readyAt[x.ability] - now, me!.gcdUntil - now), oldest: i === oldest } : null);
     }
     const comboOn = !!me && me.combo.count > 0 && now <= me.combo.until;
     const lockOn = this.lockOn(p);
@@ -3206,7 +3273,8 @@ export class Game {
         disabled: me ? me.disabledT : 0,
         critical: !!me && me.hp > 0 && me.hp <= R.HEALTH.CRITICAL,
         shocked: !!me && me.shockT > 0,
-        incoming: lock < 200 ? { dist: Math.round(lock), front: lockOn.front } : null,
+        incoming: lock < 200 ? { dist: Math.round(lock), front: lockOn.front, left: lockOn.life } : null,
+        rocket: this.ownRocket(),
         feed: this.feed.map(({ id, text, pts, tone, ability }) => ({ id, text, pts, tone, ability })),
       },
       mistakes: this.mistakes,
@@ -3223,20 +3291,35 @@ export class Game {
   private syncModel(r: Racer, dt: number) {
     const m = r.model;
     m.root.position.set(r.x, r.y, r.z);
-    m.root.rotation.y = r.heading;
+    // square on the road, uphill, downhill and on the ramps; in the air it levels out slowly
+    const g = this.grade;
+    const flying = r.airborne || r.fallingT > 0;
+    if (flying) g.gx = g.gz = 0;
+    else this.track.gradeAt(this.at(r), g);
+    const follow = damp(flying ? 2.5 : 16, dt || 1);
+    r.gx += (g.gx - r.gx) * follow;
+    r.gz += (g.gz - r.gz) * follow;
+    pose(m.root, r, r.heading);
     // body roll in bends and pitch under power / braking, by the car's own suspension
     const sp = r.rig.config.suspension;
     const ratio = r.speed / r.params.maxSpeed;
-    const rollTarget = r.airborne ? 0 : r.steer * ratio * sp.roll;
+    // after a shock wave the body rocks from side to side
+    // (counted here only for the cars of other players, which are not simulated)
+    if (r.remote) r.swayT = Math.max(0, r.swayT - dt);
+    r.arcT = Math.max(0, r.arcT - dt);
+    const sway = this.swayOf(r);
+    const rollTarget = (r.airborne ? 0 : r.steer * ratio * sp.roll) + (sway > 0 ? this.swayPhase(r) * 0.2 * sway : 0);
     const pitchGround = r.lastBrake > 0 && r.speed > 3 ? sp.pitch * 1.4 : r.lastThrottle > 0 && r.speed < r.params.maxSpeed * 0.9 ? -sp.pitch : 0;
-    const pitchTarget = r.airborne ? clamp(-r.vy * 0.035, -0.4, 0.4) : pitchGround;
-    r.rollVis += (rollTarget - r.rollVis) * damp(6, dt || 1);
+    // (nose up is negative; in the air the nose follows the flight, whatever is left of the road's tilt)
+    const pitchTarget = r.airborne ? clamp(-r.vy * 0.035, -0.4, 0.4) + r.gx * Math.sin(r.heading) + r.gz * Math.cos(r.heading) : pitchGround;
+    r.rollVis += (rollTarget - r.rollVis) * damp(sway > 0 ? 14 : 6, dt || 1);
     r.pitchVis += (pitchTarget - r.pitchVis) * damp(5, dt || 1);
     m.body.rotation.set(r.pitchVis, r.spinVis, r.rollVis, 'YXZ');
     if (r.fallingT > 0) m.body.rotation.x = Math.min(0.9, (1.6 - r.fallingT) * 0.8);
     const spin = (r.speed * dt) / (m.wheelRadius * CAR_SCALE);
     for (const w of m.wheels) w.rotation.x += spin;
     for (const fp of m.frontPivots) fp.rotation.y = -r.steer * 0.45;
+    m.surf.brake.value += ((r.lastBrake > 0 || r.brakeT > 0 ? 3 : 0) - m.surf.brake.value) * damp(18, dt || 1);
     const cp = this.combat?.players.get(r.cid);
     const st = this.rigState;
     st.nitro = r.boostT > 0 && r.fallingT <= 0 ? Math.min(1, 0.55 + r.boostT) : 0;
@@ -3245,6 +3328,8 @@ export class Game {
     st.health = cp ? cp.hp / R.HEALTH.MAX : 1;
     st.disabled = !!cp && cp.disabledT > 0;
     st.revs = clamp(Math.abs(r.speed) / r.params.maxSpeed, 0, 1) * (r.lastThrottle > 0 ? 1 : 0.6);
+    st.arc = Math.min(1, r.arcT * 2);
+    st.arcColor = r.arcColor;
     r.rig.update(st, dt, this.time);
     // invulnerable for a moment after a respawn or a recovery: the car blinks
     const inv = r.invulnT > 0 || (!!cp && cp.invulnT > 0);
@@ -3277,13 +3362,13 @@ export class Game {
       // drift / spin smoke
       const right = r.vx * Math.cos(r.heading) - r.vz * Math.sin(r.heading);
       if (!r.airborne && r.fallingT <= 0 && (Math.abs(right) > 5 || r.spinT > 0) && Math.random() < 0.6) {
-        this.smoke.emit(r.x + (Math.random() - 0.5) * 2, 0.3, r.z + (Math.random() - 0.5) * 2, 0, 0.8, 0, '#d4d4d8', 1.6, 0.8, -0.5, 1.5);
+        this.smoke.emit(r.x + (Math.random() - 0.5) * 2, r.y + 0.3, r.z + (Math.random() - 0.5) * 2, 0, 0.8, 0, '#d4d4d8', 1.6, 0.8, -0.5, 1.5);
       }
       // sparks from the rear tyres show a drift good enough to shake off a homing shunt
       if (r.driftAmt >= GOOD_DRIFT && Math.random() < 0.7) {
         const bx = r.x - Math.sin(r.heading) * 1.8;
         const bz = r.z - Math.cos(r.heading) * 1.8;
-        this.particles.emit(bx + (Math.random() - 0.5) * 2, 0.3, bz, (Math.random() - 0.5) * 4, 2 + Math.random() * 2, (Math.random() - 0.5) * 4, Math.random() > 0.5 ? '#fbbf24' : '#60a5fa', 0.45, 0.3);
+        this.particles.emit(bx + (Math.random() - 0.5) * 2, r.y + 0.3, bz, (Math.random() - 0.5) * 4, 2 + Math.random() * 2, (Math.random() - 0.5) * 4, Math.random() > 0.5 ? '#fbbf24' : '#60a5fa', 0.45, 0.3);
       }
       // "homing shot locked on" marker above targeted bots
       r.warn.visible = !r.isPlayer && this.lockDist(r) < 250 && Math.sin(t * 14) > -0.3;
@@ -3306,7 +3391,7 @@ export class Game {
     }
 
     // the combat: pickups, rockets, bolts, mines, shock fields, shock waves
-    this.combatFx.update(this.combat, t, dt);
+    this.combatFx.update(this.combat, t, dt, this.camera.position);
 
     // barricade wreckage
     for (let i = this.debris.length - 1; i >= 0; i--) {
@@ -3318,8 +3403,8 @@ export class Game {
       m.position.y += d.vy * dt;
       m.position.z += d.vz * dt;
       const half = d.size * 0.5;
-      if (m.position.y < half) {
-        m.position.y = half;
+      if (m.position.y < d.floor + half) {
+        m.position.y = d.floor + half;
         d.vy *= -0.3;
         d.vx *= 0.7;
         d.vz *= 0.7;
@@ -3342,14 +3427,14 @@ export class Game {
       const ns = Math.min(1, s + dt * 2.5);
       this.barrierScale[i] = ns;
       const e = 1 - (1 - ns) ** 3;
-      this.visuals.barrierMeshes[i].scale.set(1, Math.max(0.02, e), 1);
+      this.scenery.barriers[i].scale.set(1, Math.max(0.02, e), 1);
     }
     for (let i = 0; i < this.gateScale.length; i++) {
       const s = this.gateScale[i];
       if (s >= 1) continue;
       const ns = Math.min(1, s + dt * 2.5);
       this.gateScale[i] = ns;
-      this.visuals.gateMeshes[i].scale.set(1, Math.max(0.02, 1 - (1 - ns) ** 3), 1);
+      this.scenery.gates[i].scale.set(1, Math.max(0.02, 1 - (1 - ns) ** 3), 1);
     }
     // radar beep while a homing shot is locked on the player
     {
@@ -3376,9 +3461,16 @@ export class Game {
 
     this.particles.update(dt);
     this.smoke.update(dt);
-    this.visuals.update(t);
     this.updateCamera(dt);
-    this.env.update(t, dt, this.tmpV.set(this.player.x, 0, this.player.z));
+    this.camSpeed.copy(this.camera.position).sub(this.camWas).divideScalar(Math.max(dt, 1e-3));
+    this.camWas.copy(this.camera.position);
+    this.scenery.update(t, dt, this.camera, this.player, Math.max(0, this.raceTime), this.camSpeed, this.post.size.y);
+    const fast = clamp((Math.abs(this.player.speed) - 26) / 34, 0, 1);
+    // where the gusts go as the driver sees it: to the right of the picture and away from it
+    const view = this.camera.getWorldDirection(this.tmpV);
+    const racing = this.phase === 'racing' || this.phase === 'finished';
+    this.post.setAir(t, this.scenery.open, this.season === 'spring' && racing ? this.wind.force : 0, -this.wind.x * view.z + this.wind.z * view.x, fast);
+    this.post.setRush(this.phase === 'racing' ? fast * 0.55 + (this.player.boostT > 0 ? 0.45 : 0) : 0);
     this.fixSelection();
 
     this.updateAudio(dt);
@@ -3410,7 +3502,7 @@ export class Game {
       }
       this.tmpV.copy(w);
       m.root.localToWorld(this.tmpV);
-      this.skids.add(key, this.tmpV.x, r.y + 0.06, this.tmpV.z);
+      this.skids.add(key, this.tmpV.x, this.tmpV.y + 0.06, this.tmpV.z);
     });
   }
 
@@ -3463,8 +3555,8 @@ export class Game {
       const e = k * k * (3 - 2 * k);
       const a = r.heading + Math.PI * 0.3 + Math.PI * 0.7 * e;
       const dist = (17 - 6.5 * e) * CHASE;
-      this.camPos.set(r.x + Math.sin(a) * dist, 5.5 - 1.1 * e, r.z + Math.cos(a) * dist);
-      this.camLook.set(r.x + Math.sin(r.heading) * 3 * e, 1.2, r.z + Math.cos(r.heading) * 3 * e);
+      this.camPos.set(r.x + Math.sin(a) * dist, r.y + 5.5 - 1.1 * e, r.z + Math.cos(a) * dist);
+      this.camLook.set(r.x + Math.sin(r.heading) * 3 * e, r.y + 1.2, r.z + Math.cos(r.heading) * 3 * e);
       this.camYaw = r.heading;
       cam.position.copy(this.camPos);
       cam.lookAt(this.camLook);
@@ -3476,16 +3568,22 @@ export class Game {
       this.camYaw += wrapAngle(yawTarget - this.camYaw) * damp(4.5, dt);
       const dist = ((portrait ? 13 : 10.5) + ratio * 2.5) * CHASE;
       const height = ((portrait ? 5.6 : 4.4) + ratio * 0.6) * CHASE;
-      const desired = this.tmpV.set(
-        r.x - Math.sin(this.camYaw) * dist,
-        Math.max(r.y, 0) * 0.8 + height,
-        r.z - Math.cos(this.camYaw) * dist,
-      );
+      const sin = Math.sin(this.camYaw);
+      const cos = Math.cos(this.camYaw);
+      // the camera stands behind the car along the road: lower on a climb, higher on a descent. A jump
+      // lifts it less than the car
+      const tr = this.track;
+      const along = r.sc >= 0 ? tr.scPoint(tr.shortcuts[r.sc], r.scS) : tr.samples[r.trackIndex];
+      const slope = tr.slopeAt(this.at(r), false) * (along.tx * sin + along.tz * cos);
+      this.camSlope += (slope - this.camSlope) * damp(5, dt);
+      const road = tr.roadAt(this.at(r));
+      const desired = this.tmpV.set(r.x - sin * dist, road + Math.max(0, r.y - road) * 0.8 + height - this.camSlope * dist, r.z - cos * dist);
       this.camPos.lerp(desired, damp(8, dt));
-      const look = new THREE.Vector3(r.x + Math.sin(this.camYaw) * 7, r.y + 1.4 * CHASE, r.z + Math.cos(this.camYaw) * 7);
+      this.keepInTunnel();
+      const look = this.tmpV.set(r.x + sin * 7, r.y + 1.4 * CHASE + this.camSlope * 7, r.z + cos * 7);
       this.camLook.lerp(look, damp(12, dt));
     } else {
-      this.camLook.lerp(new THREE.Vector3(r.x, r.y, r.z), damp(6, dt));
+      this.camLook.lerp(this.tmpV.set(r.x, r.y, r.z), damp(6, dt));
     }
 
     cam.position.copy(this.camPos);
@@ -3505,6 +3603,23 @@ export class Game {
       cam.fov += (fov - cam.fov) * damp(3, dt);
       cam.updateProjectionMatrix();
     }
+  }
+
+  /** behind a car in a bend the camera swings out over the wall: in a tunnel (and just before it) it must not */
+  private keepInTunnel() {
+    const tr = this.track;
+    if (!tr.tunnels.length) return;
+    const c = this.camPos;
+    const pr = tr.projectMain(c.x, c.z, this.player.trackIndex);
+    if (tr.tunnelAt(pr.d, 40) < 0) return;
+    let out = 40;
+    for (const t of tr.tunnels) out = Math.min(out, Math.max(0, t.d0 - pr.d, pr.d - t.d1));
+    const lim = tr.halfWidth + CURB_W - 1.4 + out * 0.2;
+    if (Math.abs(pr.lat) <= lim) return;
+    const s = tr.samples[pr.index];
+    const off = pr.lat - Math.sign(pr.lat) * lim;
+    c.x -= s.nx * off;
+    c.z -= s.nz * off;
   }
 
   private drawMinimap() {

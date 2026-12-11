@@ -44,6 +44,8 @@ export interface ShotState {
   heading: number;
   speed: number;
   target: number;
+  /** seconds until it destroys itself (the rocket's countdown) */
+  life: number;
 }
 
 export interface MineState {
@@ -104,12 +106,9 @@ export interface CombatState {
  */
 export function pickupSpots(tr: Track): { x: number; y: number; z: number; d: number; lat: number }[] {
   const out: { x: number; y: number; z: number; d: number; lat: number }[] = [];
-  const add = (x: number, z: number, d: number, lat: number) => {
-    const y = Math.max(0, tr.oval || d < 0 ? 0 : tr.groundAt(d, lat)) + 1.4;
-    out.push({ x, y, z, d, lat });
-  };
+  const add = (x: number, z: number, road: number, d: number, lat: number) => out.push({ x, y: road + 1.4, z, d, lat });
   if (tr.oval) {
-    for (const p of tr.arenaBoxes) add(p.x, p.z, -1, 0);
+    for (const p of tr.arenaBoxes) add(p.x, p.z, 0, -1, 0);
     return out;
   }
   const n: number = R.PICKUPS.PER_ROW;
@@ -119,17 +118,17 @@ export function pickupSpots(tr: Track): { x: number; y: number; z: number; d: nu
     for (let i = 0; i < n; i++) {
       const lat = (n === 1 ? 0 : -spread + (2 * spread * i) / (n - 1)) * hw;
       const p = tr.pointAt(d, lat);
-      add(p.x, p.z, d, lat);
+      add(p.x, p.z, tr.levelAt({ d, lat, sc: -1, s: 0 }), d, lat);
     }
   }
   // every shortcut gets a pair in its middle; their d is -(10 + shortcut number): not a place on the
-  // main road, the same for both blocks of the pair (shortcuts are flat, so the ground is 0)
+  // main road, the same for both blocks of the pair
   const m: number = R.PICKUPS.PER_SHORTCUT;
   tr.shortcuts.forEach((sc, k) => {
     const mid = tr.scPoint(sc, sc.length / 2);
     for (let i = 0; i < m; i++) {
       const lat = (m === 1 ? 0 : -0.5 + i / (m - 1)) * R.PICKUPS.SHORTCUT_GAP;
-      add(mid.x + mid.nx * lat, mid.z + mid.nz * lat, -(10 + k), lat);
+      add(mid.x + mid.nx * lat, mid.z + mid.nz * lat, mid.y, -(10 + k), lat);
     }
   });
   return out;
@@ -148,7 +147,7 @@ export interface CombatSnap {
   t: number;
   /** player rows that changed: see PLAYER_FIELDS, then 3 × (ability, charges, order), then the 8 ready times */
   p?: number[][];
-  /** shots: id, kind, owner, dir, x, y, z, heading, speed, target */
+  /** shots: id, kind, owner, dir, x, y, z, heading, speed, target, seconds left */
   s?: number[][];
   /** mines: id, owner, x, y, z, fromX, fromZ, launchedAt, landAt, armAt, dieAt, radius */
   m?: number[][];
@@ -182,7 +181,7 @@ export function snapOf(w: CombatWorld): CombatSnap & { p: number[][]; k: number[
     p.push(row);
   }
   const snap: CombatSnap & { p: number[][]; k: number[] } = { t: Math.round(t * 1000) / 1000, p, k: w.pickups.map((k) => (k.active ? ABILITY_IDS.indexOf(k.ability) : -1)), full: 1 };
-  const s = w.shots.filter((x) => !x.dead).map((x) => [x.id, SHOT_KINDS.indexOf(x.kind), x.owner, x.dir, r2(x.x), r2(x.y), r2(x.z), Math.round(x.heading * 1000) / 1000, r2(x.speed), x.target]);
+  const s = w.shots.filter((x) => !x.dead).map((x) => [x.id, SHOT_KINDS.indexOf(x.kind), x.owner, x.dir, r2(x.x), r2(x.y), r2(x.z), Math.round(x.heading * 1000) / 1000, r2(x.speed), x.target, r2(Math.max(0, x.life))]);
   if (s.length) snap.s = s;
   if (w.mines.length) snap.m = w.mines.map((m) => [m.id, m.owner, r2(m.x), r2(m.y), r2(m.z), r2(m.fromX), r2(m.fromZ), r2(m.launchedAt), r2(m.landAt), r2(m.armAt), r2(m.dieAt), r2(m.radius)]);
   if (w.fields.length) snap.f = w.fields.map((f) => [f.id, f.owner, r2(f.x), r2(f.y), r2(f.z), r2(f.liveAt), r2(f.dieAt), r2(f.radius)]);
@@ -319,7 +318,7 @@ export class CombatMirror implements CombatState {
     }
     this.shots = (snap.s ?? []).map((v) => ({
       id: num(v[0]), kind: SHOT_KINDS[num(v[1])] ?? 'bolt', owner: num(v[2]), dir: v[3] === -1 ? -1 : 1,
-      x: num(v[4]), y: num(v[5]), z: num(v[6]), heading: num(v[7]), speed: num(v[8]), target: num(v[9], -1),
+      x: num(v[4]), y: num(v[5]), z: num(v[6]), heading: num(v[7]), speed: num(v[8]), target: num(v[9], -1), life: num(v[10]),
     }));
     this.mines = (snap.m ?? []).map((v) => ({
       id: num(v[0]), owner: num(v[1]), x: num(v[2]), y: num(v[3]), z: num(v[4]), fromX: num(v[5]), fromZ: num(v[6]),
@@ -435,6 +434,7 @@ export class CombatMirror implements CombatState {
     }
     const tr = this.track;
     for (const s of this.shots) {
+      s.life = Math.max(0, s.life - dt);
       s.x += Math.sin(s.heading) * s.speed * dt;
       s.z += Math.cos(s.heading) * s.speed * dt;
       if (s.kind !== 'bolt' && !tr.oval) {

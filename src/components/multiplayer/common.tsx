@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Choice, TrackThumb } from '../ui';
-import { ARENA_MAP, RACE_MAPS, THEMES, getMap, mapName, themeName } from '../../data/maps';
+import { ARENA_MAP, RACE_MAPS, THEMES, getMap, mapName, seasonFor, themeName } from '../../data/maps';
+import { SEASON_INFO, type SeasonId } from '../../data/seasons';
+import SeasonPicker from '../SeasonPicker';
 import { getCar } from '../../data/cars';
 import { GAME_VERSION, NET, PROTOCOL_VERSION, SITE_URL } from '../../net/config';
 import { buildInfo, compatWith } from '../../net/compat';
@@ -19,7 +21,8 @@ export const DEFAULT_SETTINGS: RoomSettings = {
   maxPlayers: 4,
   mode: 'race',
   mapId: RACE_MAPS[0].id,
-  theme: 'city',
+  theme: RACE_MAPS[0].theme,
+  season: RACE_MAPS[0].seasons[0],
   laps: 3,
   minutes: 3,
   items: true,
@@ -143,10 +146,11 @@ export function incompatText(room: { version: string; proto?: number; content?: 
   return c === 'updateSelf' ? t('mp.incompatNewer') : c === 'updateOther' ? t('mp.incompatOlder') : t('mp.incompatOther');
 }
 
-export function matchLabel(s: { mode: MatchMode; mapId: string; theme: ThemeId; laps: number; minutes: number }) {
-  if (s.mode === 'battle') return `⚔️ ${mapName(ARENA_MAP)} · ${themeName(s.theme)} · ${t('setup.min', { n: s.minutes })}`;
+export function matchLabel(s: { mode: MatchMode; mapId: string; theme: ThemeId; season: SeasonId; laps: number; minutes: number }) {
+  const season = SEASON_INFO[s.season]?.emoji ?? '';
+  if (s.mode === 'battle') return `⚔️ ${mapName(ARENA_MAP)} · ${themeName(s.theme)} ${season} · ${t('setup.min', { n: s.minutes })}`;
   const icon = s.mode === 'combat' ? '💥' : '🏁';
-  return `${icon} ${mapName(getMap(s.mapId))} · ${t('res.laps', { n: s.laps })}`;
+  return `${icon} ${mapName(getMap(s.mapId))} ${season} · ${t('res.laps', { n: s.laps })}`;
 }
 
 export function PingBadge({ ms }: { ms: number }) {
@@ -267,7 +271,12 @@ export function RoomSettingsForm({
   /** online rooms are always private (invite code): no access switch */
   online?: boolean;
 }) {
-  const set = (patch: Partial<RoomSettings>) => onChange({ ...value, ...patch });
+  const place = (v: RoomSettings) => (v.mode === 'battle' ? { mapId: 'arena', theme: v.theme } : { mapId: v.mapId, theme: getMap(v.mapId).theme });
+  const set = (patch: Partial<RoomSettings>) => {
+    const v = { ...value, ...patch };
+    const p = place(v);
+    onChange({ ...v, season: seasonFor(p.mapId, p.theme, v.season) });
+  };
   return (
     <fieldset disabled={disabled} className={`space-y-5 ${disabled ? 'opacity-70' : ''}`}>
       <section>
@@ -309,7 +318,7 @@ export function RoomSettingsForm({
       {value.mode !== 'battle' ? (
         <section>
           <Label>{t('mp.map')}</Label>
-          <div className={`grid gap-3 ${compact ? 'grid-cols-3 sm:grid-cols-5' : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'}`}>
+          <div className={`grid gap-3 ${compact ? 'grid-cols-3 sm:grid-cols-4' : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4'}`}>
             {RACE_MAPS.map((m) => {
               const th = THEMES[m.theme];
               const active = m.id === value.mapId;
@@ -350,6 +359,11 @@ export function RoomSettingsForm({
           </div>
         </section>
       )}
+
+      <section>
+        <Label>{t('setup.season')}</Label>
+        <SeasonPicker {...place(value)} value={value.season} onPick={(season) => set({ season })} compact={compact} />
+      </section>
 
       <div className="grid gap-5 sm:grid-cols-2">
         <section>

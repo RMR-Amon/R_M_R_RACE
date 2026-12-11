@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Game, type MirrorViews } from '../game/engine';
+import { COMBAT_RULES } from '../game/combat/config';
 import { ABILITY_INFO, abilityName, abilityUse } from '../game/combat/info';
 import AbilityIcon from './AbilityIcon';
 import { DEFAULT_BINDINGS, keyLabel, padLabel, type Bindings } from '../game/bindings';
@@ -162,25 +163,25 @@ export default function RaceScreen({
                 <button
                   onClick={onToggleMirrors}
                   title={t('hud.mirrors')}
-                  className={`hud-btn grid place-items-center rounded-xl text-base ring-1 backdrop-blur ${mirrors ? 'bg-sky-500/40 ring-sky-300/60' : 'bg-black/45 ring-white/15'}`}
+                  className={`hud-btn grid place-items-center rounded-xl text-base ring-1 ${mirrors ? 'bg-sky-500/40 ring-sky-300/60' : 'bg-black/45 ring-white/15'}`}
                 >
                   🪞
                 </button>
-                <button onClick={onToggleSound} className="hud-btn grid place-items-center rounded-xl bg-black/45 text-base ring-1 ring-white/15 backdrop-blur">
+                <button onClick={onToggleSound} className="hud-btn grid place-items-center rounded-xl bg-black/45 text-base ring-1 ring-white/15">
                   {muted ? '🔇' : '🔊'}
                 </button>
-                <FullscreenButton className="hud-btn grid place-items-center rounded-xl bg-black/45 text-base text-white ring-1 ring-white/15 backdrop-blur" />
+                <FullscreenButton className="hud-btn grid place-items-center rounded-xl bg-black/45 text-base text-white ring-1 ring-white/15" />
               </>
             )}
             <button
               onClick={() => setPaused(true)}
               aria-label={t('pause.title')}
-              className={`${touch ? 'tc-pause' : 'hud-btn'} grid place-items-center rounded-xl bg-black/45 text-sm font-black ring-1 ring-white/15 backdrop-blur`}
+              className={`${touch ? 'tc-pause' : 'hud-btn'} grid place-items-center rounded-xl bg-black/45 text-sm font-black ring-1 ring-white/15`}
             >
               ❚❚
             </button>
           </div>
-          <div className="rounded-2xl bg-black/35 p-1 ring-1 ring-white/15 backdrop-blur sm:p-1.5">
+          <div className="rounded-2xl bg-black/35 p-1 ring-1 ring-white/15 sm:p-1.5">
             <canvas ref={minimap} className="minimap" />
           </div>
           {hud && <Leaderboard rows={hud.standings} short={short} touch={touch} />}
@@ -195,7 +196,8 @@ export default function RaceScreen({
           <MirrorFrame ref={mirrorRear} label={t('hud.rear')} className="mirror-rear" />
           <MirrorFrame ref={mirrorRight} className="mirror-side mt-1" />
         </div>
-        {c?.incoming && live && <LockWarning dist={c.incoming.dist} front={c.incoming.front} />}
+        {c?.incoming && live && <LockWarning {...c.incoming} />}
+        {c && c.rocket !== null && live && <OwnRocket left={c.rocket} />}
       </div>
 
       {/* -------- bottom: speed, health, shield, the three ability slots */}
@@ -219,7 +221,7 @@ export default function RaceScreen({
       {hud?.phase === 'intro' && (
         <>
           <div className="pointer-events-none absolute inset-x-0 top-[18%] flex justify-center px-4">
-            <span className="animate-pop rounded-2xl bg-black/50 px-5 py-2 text-center font-display text-2xl text-white text-outline ring-1 ring-white/20 backdrop-blur sm:px-6 sm:py-3 sm:text-5xl short:text-3xl">
+            <span className="animate-pop rounded-2xl bg-black/50 px-5 py-2 text-center font-display text-2xl text-white text-outline ring-1 ring-white/20 sm:px-6 sm:py-3 sm:text-5xl short:text-3xl">
               {t('hud.ready')}
             </span>
           </div>
@@ -247,7 +249,7 @@ export default function RaceScreen({
       {/* -------- multiplayer: waiting for the other players to load / connection trouble */}
       {netHud?.waiting && hud?.phase === 'countdown' && (
         <div className="pointer-events-none absolute inset-0 grid place-items-center">
-          <span className="animate-pulse rounded-2xl bg-black/55 px-5 py-3 text-center font-display text-xl text-white ring-1 ring-white/20 backdrop-blur sm:text-3xl">
+          <span className="animate-pulse rounded-2xl bg-black/55 px-5 py-3 text-center font-display text-xl text-white ring-1 ring-white/20 sm:text-3xl">
             ⏳ {t('hud.waiting')}
           </span>
         </div>
@@ -332,7 +334,7 @@ function NetChip({ rtt, conn, rx, tx }: { rtt: number; conn: string; rx: number;
   const bad = conn !== 'open';
   const tone = bad ? 'bg-amber-500/60 ring-amber-200/70' : rtt < 0 || rtt > 150 ? 'bg-rose-500/45 ring-rose-300/50' : rtt > 60 ? 'bg-amber-400/40 ring-amber-200/50' : 'bg-emerald-500/35 ring-emerald-300/50';
   return (
-    <span className={`hud-btn grid w-auto place-items-center rounded-xl px-2 font-mono text-[10px] font-bold ring-1 backdrop-blur sm:text-xs ${tone}`} style={{ width: 'auto' }}>
+    <span className={`hud-btn grid w-auto place-items-center rounded-xl px-2 font-mono text-[10px] font-bold ring-1 sm:text-xs ${tone}`} style={{ width: 'auto' }}>
       {bad ? '📡' : `${Math.max(0, rtt)}ms`}
       {!bad && <span className="hidden font-normal opacity-80 sm:inline">↓{rx}/s ↑{tx}/s</span>}
     </span>
@@ -343,7 +345,7 @@ function NetChip({ rtt, conn, rx, tx }: { rtt: number; conn: string; rx: number;
 function PlaceBox({ hud, battle, byScore }: { hud: HudState; battle: boolean; byScore: boolean }) {
   const c = hud.combat;
   return (
-    <div className="w-fit rounded-2xl bg-black/45 px-2.5 py-1.5 ring-1 ring-white/15 backdrop-blur sm:px-4 sm:py-2 short:px-2.5 short:py-1">
+    <div className="w-fit rounded-2xl bg-black/45 px-2.5 py-1.5 ring-1 ring-white/15 sm:px-4 sm:py-2 short:px-2.5 short:py-1">
       {battle ? (
         <div className="flex items-baseline gap-2">
           <span className="font-display text-2xl tabular-nums text-amber-300 sm:text-5xl short:text-3xl">{hud.points}</span>
@@ -384,7 +386,7 @@ function Feed({ items, max }: { items: FeedItem[]; max: number }) {
       {items.slice(0, max).map((f, i) => (
         <div
           key={f.id}
-          className={`flex w-fit max-w-full animate-slideUp items-center gap-2 rounded-xl px-2 py-0.5 text-xs font-bold text-white ring-1 backdrop-blur sm:text-sm ${tone[f.tone]}`}
+          className={`flex w-fit max-w-full animate-slideUp items-center gap-2 rounded-xl px-2 py-0.5 text-xs font-bold text-white ring-1 sm:text-sm ${tone[f.tone]}`}
           style={{ opacity: 1 - i * 0.18 }}
         >
           {f.ability && <AbilityIcon id={f.ability} className="h-5 w-5 shrink-0 sm:h-6 sm:w-6" />}
@@ -420,7 +422,7 @@ function Leaderboard({ rows, short, touch }: { rows: StandingRow[]; short: boole
   const me = rows.findIndex((r) => r.isPlayer);
   const shown = short ? standingsWindow(rows.length, me, 4, 1) : touch ? standingsWindow(rows.length, me, 6, 2) : standingsWindow(rows.length, me);
   return (
-    <div className={`overflow-hidden rounded-2xl bg-black/45 ring-1 ring-white/10 backdrop-blur ${short ? 'w-40' : 'w-48 sm:w-60'}`}>
+    <div className={`overflow-hidden rounded-2xl bg-black/55 ring-1 ring-white/10 ${short ? 'w-40' : 'w-48 sm:w-60'}`}>
       {shown.map((i, k) => {
         if (i < 0) {
           return (
@@ -442,7 +444,7 @@ function Leaderboard({ rows, short, touch }: { rows: StandingRow[]; short: boole
             <span className="shrink-0">{s.avatar ?? '🏎️'}</span>
             <span className="min-w-0 flex-1">
               <span className="flex items-center gap-1">
-                <span className="truncate" style={{ color: s.isPlayer ? undefined : s.color }}>
+                <span className="truncate" style={{ color: s.isPlayer ? undefined : `color-mix(in srgb, ${s.color} 45%, white)` }}>
                   {s.name}
                 </span>
                 {s.offline && <span title={t('hud.offline')}>📡</span>}
@@ -454,7 +456,7 @@ function Leaderboard({ rows, short, touch }: { rows: StandingRow[]; short: boole
                   className={`absolute inset-y-0 left-0 rounded-full ${hp > 50 ? 'bg-emerald-400' : hp > 25 ? 'bg-amber-400' : 'bg-rose-500'}`}
                   style={{ width: `${hp}%` }}
                 />
-                {s.shield > 0 && <span className="absolute inset-y-0 left-0 rounded-full bg-sky-300/90" style={{ width: `${Math.min(100, s.shield)}%`, height: '50%' }} />}
+                {s.shield > 0 && <span className="absolute inset-y-0 left-0 rounded-full bg-white" style={{ width: `${Math.min(100, s.shield)}%`, height: '50%' }} />}
               </span>
             </span>
             {!short && <CarIcon carId={s.carId} />}
@@ -466,11 +468,31 @@ function Leaderboard({ rows, short, touch }: { rows: StandingRow[]; short: boole
   );
 }
 
-function LockWarning({ dist, front }: { dist: number; front: boolean }) {
+/** a rocket is after the player: how far it is and the seconds until it destroys itself */
+function LockWarning({ dist, front, left }: { dist: number; front: boolean; left: number }) {
   return (
-    <div className="animate-pulse rounded-2xl bg-red-600/85 px-4 py-1.5 text-center ring-2 ring-white/80 shadow-[0_0_30px_rgba(239,68,68,.8)]">
-      <div className="font-display text-sm text-white sm:text-xl">{t('hud.lock', { d: dist })}</div>
-      <div className="text-[11px] font-bold text-white/90 sm:text-sm">{t(front ? 'hud.lockHintFront' : 'hud.lockHint')}</div>
+    <div className="flex items-center gap-3 rounded-2xl bg-red-600/85 px-4 py-1.5 ring-2 ring-white/80 shadow-[0_0_30px_rgba(239,68,68,.8)]">
+      <div className="text-center">
+        <div className="animate-pulse font-display text-sm text-white sm:text-xl">{t('hud.lock', { d: dist })}</div>
+        <div className="text-[11px] font-bold text-white/90 sm:text-sm">{t(front ? 'hud.lockHintFront' : 'hud.lockHint')}</div>
+      </div>
+      <div data-rocket-in className="w-[2.6em] text-center font-display text-2xl leading-none tabular-nums text-white sm:text-4xl">{left.toFixed(1)}</div>
+    </div>
+  );
+}
+
+/** the player's own rocket is on its way: its countdown */
+function OwnRocket({ left }: { left: number }) {
+  const full = COMBAT_RULES.SHUNT.LIFE;
+  return (
+    <div className="flex items-center gap-2 rounded-full bg-black/60 py-1 pl-1.5 pr-3 ring-1 ring-white/25" title={t('hud.rocket')}>
+      <AbilityIcon id="shunt" className="h-7 w-7 sm:h-8 sm:w-8" />
+      <span className="h-1.5 w-20 overflow-hidden rounded-full bg-white/20 sm:w-28">
+        <span className={`block h-full rounded-full ${left <= 3 ? 'bg-rose-400' : 'bg-white'}`} style={{ width: `${Math.min(100, (left / full) * 100)}%` }} />
+      </span>
+      <span data-rocket-out className={`w-[2.2em] text-right font-display text-lg leading-none tabular-nums sm:text-2xl ${left <= 3 ? 'text-rose-300' : 'text-white'}`}>
+        {left.toFixed(1)}
+      </span>
     </div>
   );
 }
@@ -534,7 +556,7 @@ function CombatBar({
   return (
     <div className="flex flex-col items-center gap-1">
       {/* health */}
-      <div className={`${barW} rounded-full bg-black/55 p-[3px] ring-1 ring-white/20 backdrop-blur`} title={t('hud.health')}>
+      <div className={`${barW} rounded-full bg-black/55 p-[3px] ring-1 ring-white/20`} title={t('hud.health')}>
         <div className="relative h-2.5 overflow-hidden rounded-full bg-white/10 sm:h-3">
           <div
             className={`absolute inset-y-0 left-0 rounded-full transition-[width] duration-200 ${
@@ -544,7 +566,7 @@ function CombatBar({
           />
           {sh > 0 && (
             <div
-              className={`absolute inset-x-0 top-0 h-1/2 rounded-full ${c.shieldRear ? 'bg-amber-300/90' : 'bg-sky-300/90'}`}
+              className={`absolute inset-x-0 top-0 h-1/2 rounded-full ${c.shieldRear ? 'bg-white/70' : 'bg-white shadow-[0_0_8px_#fff]'}`}
               style={{ width: `${sh * 100}%` }}
             />
           )}
@@ -554,13 +576,19 @@ function CombatBar({
         <span>
           {t('hud.hp')} {Math.ceil(c.hp)}
         </span>
-        {c.shield > 0 && <span className={c.shieldRear ? 'text-amber-200' : 'text-sky-200'}>🛡️ {c.shieldRear ? `${t('hud.rearShield')} ` : ''}{Math.ceil(c.shield)}</span>}
+        {c.shield > 0 && (
+          <span className="flex items-center gap-1 text-white">
+            <AbilityIcon id="shield" className="h-4 w-4" />
+            {c.shieldRear ? `${t('hud.rearShield')} ` : ''}
+            {Math.ceil(c.shield)}
+          </span>
+        )}
       </div>
 
       {/* the three slots */}
       {c.abilities && (
         <>
-          <div className="pointer-events-auto flex items-end gap-1.5 sm:gap-2">
+          <div className="pointer-events-auto mt-1 flex items-end gap-1.5 sm:gap-2">
             {c.slots.map((s, i) => (
               <Slot key={i} slot={s} index={i} selected={i === c.selected} dir={c.dir} touch={touch} onSelect={() => onSelect(i)} />
             ))}
@@ -597,7 +625,7 @@ function Slot({ slot, index, selected, dir, touch, onSelect }: { slot: SlotHud |
         onSelect();
       }}
       title={slot ? `${abilityName(slot.ability)} — ${abilityUse(slot.ability, dir)}${slot.oldest ? ` · ${t('hud.replaceNext')}` : ''}` : t('hud.empty')}
-      className={`relative grid ${size} place-items-center rounded-2xl ring-[3px] backdrop-blur transition ${
+      className={`relative grid ${size} place-items-center rounded-2xl ring-[3px] transition ${
         selected ? 'z-10 scale-110 bg-white/25 ring-yellow-300' : slot ? 'bg-black/45 ring-white/25' : 'border-2 border-dashed border-white/25 bg-black/25 ring-transparent'
       }`}
       style={selected && info ? { boxShadow: `0 0 22px ${info.color}` } : undefined}
@@ -609,14 +637,25 @@ function Slot({ slot, index, selected, dir, touch, onSelect }: { slot: SlotHud |
           {slot!.wait.toFixed(1)}
         </span>
       )}
-      {slot && slot.charges > 1 && (
-        <span className="absolute -bottom-1.5 -right-1.5 grid h-5 min-w-5 place-items-center rounded-full bg-amber-300 px-1 font-display text-[11px] text-black ring-2 ring-black/60">
-          ×{slot.charges}
+      {/* an ability with several uses (three bullets): one bar for each use left */}
+      {slot && slot.max > 1 && (
+        <span data-charges={slot.charges} className="absolute inset-x-1.5 -bottom-1 flex gap-[3px]">
+          {Array.from({ length: slot.max }, (_, i) => (
+            <span
+              key={i}
+              className={`h-1.5 flex-1 rounded-full ring-1 ring-black/70 transition sm:h-2 ${i < slot.charges ? '' : 'opacity-40'}`}
+              style={i < slot.charges ? { background: info!.color, boxShadow: `0 0 8px ${info!.color}` } : { background: '#27272a' }}
+            />
+          ))}
         </span>
       )}
       {/* the next pickup replaces this one */}
       {slot?.oldest && (
-        <span className="absolute -left-1.5 -top-1.5 grid h-5 w-5 place-items-center rounded-full bg-zinc-700 text-[11px] text-white ring-2 ring-black/60">↻</span>
+        <span aria-hidden className="absolute -left-1.5 -top-1.5 grid h-5 w-5 place-items-center rounded-full bg-zinc-700 ring-2 ring-black/60">
+          <svg viewBox="0 0 10 10" className="h-3 w-3" fill="none" stroke="#fff" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M8.3 5 A3.3 3.3 0 1 1 7.1 2.45 M7.4 0.9 V2.7 H5.6" />
+          </svg>
+        </span>
       )}
       {/* the direction of the selected slot, in the free corner (an SVG arrow: the display font has no arrows) */}
       {selected && slot && (
@@ -644,7 +683,7 @@ function Toast({ text, id }: { text: string; id: number }) {
   if (!visible || !text) return null;
   return (
     <div className="pointer-events-none absolute inset-x-0 top-[26%] flex justify-center px-4">
-      <span key={id} className="animate-pop rounded-2xl bg-black/50 px-4 py-1.5 text-center font-display text-xl text-white text-outline ring-1 ring-white/20 backdrop-blur sm:px-5 sm:py-2 sm:text-4xl short:text-2xl">
+      <span key={id} className="animate-pop rounded-2xl bg-black/50 px-4 py-1.5 text-center font-display text-xl text-white text-outline ring-1 ring-white/20 sm:px-5 sm:py-2 sm:text-4xl short:text-2xl">
         {text}
       </span>
     </div>
@@ -845,7 +884,7 @@ function TouchControls({ input, mode, slot }: { input: Input; mode: TouchControl
 
   const ready = !!slot && slot.wait <= 0.05;
   const icon = slot ? <AbilityIcon id={slot.ability} className="h-[1.25em] w-[1.25em]" /> : <span>·</span>;
-  const pad = 'grid place-items-center font-display text-white ring-2 backdrop-blur-md shadow-lg transition-transform';
+  const pad = 'grid place-items-center font-display text-white ring-2 shadow-lg transition-transform';
   const btn = (c: Ctl, cls: string, label: ReactNode) => (
     <div data-ctl={c} className={`${pad} ${cls} ${held.has(c) ? 'scale-90 brightness-125 !ring-white/80' : ''}`}>
       {label}

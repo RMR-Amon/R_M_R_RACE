@@ -14,6 +14,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { GAME_ID, ONLINE_PROTOCOL, WS_PING, WS_PONG } from '../../src/net/config';
 import { CONTENT_HASH, buildInfo } from '../../src/net/compat';
 import { CODE_ALPHABET, CODE_LENGTH, cleanCode, cleanSettings, isObj, type ErrorCode, type MmServerMsg, type RoomKind, type RoomSettings } from '../../src/net/protocol';
+import { getMap } from '../../src/data/maps';
 import { RACE_MAP_IDS, mapTheme } from '../../server/gameData';
 import { Bucket, closeSocket, errorCode, isLimitError, isPid, randomHex, sendText, settings, type Env, type Settings } from './env';
 import type { Seat } from './gameRoom';
@@ -34,6 +35,8 @@ interface Attachment {
   /** a room is being prepared for this player */
   busy: boolean;
   at: number;
+  /** where a room for this player should run (see region.ts) */
+  near: string;
 }
 
 export class Matchmaker extends DurableObject<Env> {
@@ -73,7 +76,7 @@ export class Matchmaker extends DurableObject<Env> {
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
     this.ctx.acceptWebSocket(pair[1]);
-    pair[1].serializeAttachment({ pid: null, ip, since: 0, busy: false, at: Date.now() } satisfies Attachment);
+    pair[1].serializeAttachment({ pid: null, ip, since: 0, busy: false, at: Date.now(), near: req.headers.get('x-rmr-near') ?? '' } satisfies Attachment);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
@@ -180,7 +183,7 @@ export class Matchmaker extends DurableObject<Env> {
         const s = cleanSettings(msg.settings, RACE_MAP_IDS);
         if (!s) return this.err(ws, 'badMessage');
         if (!this.allow(this.created, a.ip, 12, 600_000)) return this.err(ws, 'rateLimit');
-        return this.withRoom(ws, a.pid, (seat) => this.createRoom('private', { ...s, private: true, maxPlayers: Math.min(s.maxPlayers, this.cfg.maxPlayers) }, [seat]));
+        return this.withRoom(ws, a.pid, (seat) => this.createRoom('private', { ...s, private: true, maxPlayers: Math.min(s.maxPlayers, this.cfg.maxPlayers) }, [seat], a.near));
       }
       case 'join': {
         if (a.busy) return;
@@ -266,9 +269,9 @@ export class Matchmaker extends DurableObject<Env> {
       waiting = this.queue(Date.now()).slice(0, this.cfg.maxPlayers);
       if (waiting.length < this.cfg.minPlayers) return;
       const map = RACE_MAP_IDS[crypto.getRandomValues(new Uint32Array(1))[0] % RACE_MAP_IDS.length];
-      const s: RoomSettings = { name: 'Quick Play', maxPlayers: this.cfg.maxPlayers, mode: 'race', mapId: map, theme: mapTheme(map), laps: 2, minutes: 3, items: true, private: false };
+      const s: RoomSettings = { name: 'Quick Play', maxPlayers: this.cfg.maxPlayers, mode: 'race', mapId: map, theme: mapTheme(map), season: getMap(map).seasons[0], laps: 2, minutes: 3, items: true, private: false };
       const ok = await this.give(waiting, async (seats) => {
-        const r = await this.createRoom('quick', s, seats);
+        const r = await this.createRoom('quick', s, seats, this.att(waiting[0].ws)?.near ?? '');
         if (!r.room) throw new Error(r.error === 'serviceLimit' ? 'Exceeded allowed rooms (daily limit)' : 'room was not created');
         return { room: r.room, taken: seats.map((x) => x.pid) };
       });
@@ -308,11 +311,12 @@ export class Matchmaker extends DurableObject<Env> {
 
   // ------------------------------------------------------------------------------------------ rooms
 
-  private room(id: string) {
-    return this.env.ROOMS.get(this.env.ROOMS.idFromName(id));
+  /** `near` counts only for the first call to a room: it decides where the room is made */
+  private room(id: string, near = '') {
+    return this.env.ROOMS.get(this.env.ROOMS.idFromName(id), near ? { locationHint: near as DurableObjectLocationHint } : undefined);
   }
 
-  private async createRoom(kind: RoomKind, s: RoomSettings, seats: Seat[]): Promise<{ room?: string; error?: ErrorCode }> {
+  private async createRoom(kind: RoomKind, s: RoomSettings, seats: Seat[], near: string): Promise<{ room?: string; error?: ErrorCode }> {
     const openRooms = this.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM rooms`).one().n;
     if (openRooms >= this.cfg.maxOpenRooms) return { error: 'serverFull' };
     if (!this.takeDaily()) return { error: 'serviceLimit' };
@@ -322,7 +326,7 @@ export class Matchmaker extends DurableObject<Env> {
       do code = this.newCode();
       while ([...this.sql.exec(`SELECT id FROM rooms WHERE code = ?`, code)].length);
     }
-    await this.room(id).create({ id, kind, code, settings: s, seats });
+    await this.room(id, near).create({ id, kind, code, settings: s, seats });
     this.sql.exec(`INSERT INTO rooms (id, kind, code, open, created) VALUES (?, ?, ?, ?, ?)`, id, kind, code, kind === 'quick' && seats.length < s.maxPlayers ? 1 : 0, Date.now());
     return { room: id };
   }

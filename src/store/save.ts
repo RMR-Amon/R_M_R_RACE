@@ -38,8 +38,7 @@ export interface SaveData {
   uid: string;
   avatar: string;
   xp: number;
-  /** combat points earned in all races, metres driven, hits landed */
-  combatPoints: number;
+  /** metres driven and hits landed in all races */
   distance: number;
   hits: number;
   /** the last matches (newest first) */
@@ -94,7 +93,6 @@ const DEFAULT: SaveData = {
   uid: '',
   avatar: '🏎️',
   xp: 0,
-  combatPoints: 0,
   distance: 0,
   hits: 0,
   history: [],
@@ -246,7 +244,6 @@ function cleanProfileData(d: SaveData): SaveData {
     uid: typeof d.uid === 'string' && /^[0-9a-f]{16}$/.test(d.uid) ? d.uid : newUid(),
     avatar: typeof d.avatar === 'string' && d.avatar ? d.avatar : DEFAULT.avatar,
     xp: count(d.xp),
-    combatPoints: count(d.combatPoints),
     distance: count(d.distance),
     hits: count(d.hits),
     history: Array.isArray(d.history) ? d.history.filter((h) => h && typeof h === 'object' && typeof h.at === 'number').slice(0, HISTORY_MAX) : [],

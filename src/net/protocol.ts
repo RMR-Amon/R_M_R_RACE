@@ -13,6 +13,8 @@ import type { Accessory, DriverLook, Paint, ThemeId } from '../game/types';
 import { PERK_IDS, cleanPerks, type PerkId } from '../game/combat/config';
 import type { CombatEvent } from '../game/combat/world';
 import type { CombatSnap } from '../game/combat/view';
+import { THEMES, seasonFor } from '../data/maps';
+import type { SeasonId } from '../data/seasons';
 
 // ============================================================================ shared types
 
@@ -44,8 +46,9 @@ export interface RoomSettings {
   mode: MatchMode;
   /** race track id (race mode); the arena is always used for battle */
   mapId: string;
-  /** arena theme (battle mode) */
+  /** where the arena stands (battle mode) */
   theme: ThemeId;
+  season: SeasonId;
   laps: number;
   minutes: number;
   items: boolean;
@@ -94,6 +97,7 @@ export interface RoomListing {
   mode: MatchMode;
   mapId: string;
   theme: ThemeId;
+  season: SeasonId;
   laps: number;
   minutes: number;
   private: boolean;
@@ -129,6 +133,29 @@ export interface HostInfo {
   version: string;
   proto: number;
   content: string;
+  /** Windows Firewall of the server's computer; null / missing: not Windows, or not known yet */
+  firewall?: FirewallInfo | null;
+  /** a device other than the server's own computer has connected (so the firewall lets players in) */
+  remoteSeen?: boolean;
+}
+
+/**
+ * Can other devices reach the LAN server through Windows Firewall? 'blocked': a rule blocks the
+ * program; 'notAllowed': no rule allows it, Windows blocks it by default (and asks an administrator).
+ */
+export type FirewallPortState = 'open' | 'blocked' | 'notAllowed';
+
+export interface FirewallInfo {
+  /** the type Windows gave the network the players use */
+  profile: 'domain' | 'private' | 'public';
+  /** that network's name as Windows shows it (null: unknown) */
+  network: string | null;
+  /** the game itself: the page and its WebSocket */
+  tcp: FirewallPortState;
+  /** room search broadcasts */
+  udp: FirewallPortState;
+  /** the organization's group policy manages the firewall: rules made on this computer have no effect */
+  managed: boolean;
 }
 
 /** browser ↔ local LAN service ("agent" socket used for the room list) */
@@ -147,6 +174,7 @@ export interface MatchInfo {
   mode: MatchMode;
   mapId: string;
   theme: ThemeId;
+  season: SeasonId;
   laps: number;
   /** battle length in seconds */
   duration: number;
@@ -503,7 +531,8 @@ export function decodeSnapshot(v: DataView, scratch: CarState, each: (id: number
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
 const ACCESSORIES: readonly Accessory[] = ['glasses', 'shades', 'cap', 'crown', 'headphones', 'scarf', 'chain', 'mohawk', 'cape'];
-const THEMES: readonly ThemeId[] = ['city', 'desert', 'ocean', 'pixel', 'candy', 'snow', 'jungle', 'volcano', 'harbor', 'autumn'];
+/** a place of the game; anything else becomes the first one */
+export const cleanTheme = (v: unknown): ThemeId => (typeof v === 'string' && Object.prototype.hasOwnProperty.call(THEMES, v) ? (v as ThemeId) : 'tashkent');
 
 export const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 export const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -560,12 +589,16 @@ export { PERK_IDS };
 export function cleanSettings(v: unknown, raceMapIds: readonly string[]): RoomSettings | null {
   if (!isObj(v)) return null;
   const mode: MatchMode = v.mode === 'battle' ? 'battle' : v.mode === 'combat' ? 'combat' : 'race';
+  const mapId = typeof v.mapId === 'string' && raceMapIds.includes(v.mapId) ? v.mapId : raceMapIds[0];
+  const theme = cleanTheme(v.theme);
   return {
     name: cleanName(v.name, 24, 'RMR room'),
     maxPlayers: isInt(v.maxPlayers, NET.MIN_PLAYERS, NET.MAX_PLAYERS) ? v.maxPlayers : 4,
     mode,
-    mapId: typeof v.mapId === 'string' && raceMapIds.includes(v.mapId) ? v.mapId : raceMapIds[0],
-    theme: THEMES.includes(v.theme as ThemeId) ? (v.theme as ThemeId) : 'city',
+    mapId,
+    theme,
+    // a season the place does not have becomes the one it is known for
+    season: seasonFor(mode === 'battle' ? 'arena' : mapId, theme, v.season as SeasonId),
     laps: isInt(v.laps, 1, 5) ? v.laps : 3,
     minutes: isInt(v.minutes, 1, 10) ? v.minutes : 3,
     // combat race and score attack are about the abilities: they are always on there

@@ -61,10 +61,19 @@ export class Page {
     const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId, newWindow: true, width: 1280, height: 760 });
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
     const p = new Page(name, sessionId);
+    // the page and its workers (the socket of a match lives in one, see src/net/wire.ts)
+    const mine = new Set([sessionId]);
     listeners.push((m) => {
-      if (m.sessionId !== sessionId) return;
+      if (!m.sessionId || !mine.has(m.sessionId)) return;
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const a = m.params as any;
+      if (m.method === 'Target.attachedToTarget') {
+        // the worker waits until its network is watched, so nothing it opens is missed
+        const s = a.sessionId as string;
+        mine.add(s);
+        const quiet = () => undefined;
+        for (const c of ['Runtime.enable', 'Network.enable', 'Runtime.runIfWaitingForDebugger']) void send(c, {}, s).catch(quiet);
+      }
       if (m.method === 'Runtime.exceptionThrown') errors.push(`${name}: ${a.exceptionDetails.exception?.description ?? a.exceptionDetails.text}`);
       if (m.method === 'Runtime.consoleAPICalled' && a.type === 'error') errors.push(`${name}: ${a.args.map((x: { value?: string; description?: string }) => x.value ?? x.description).join(' ')}`.slice(0, 300));
       if (m.method === 'Network.requestWillBeSent' && /^https?:/.test(a.request.url)) {
@@ -78,6 +87,7 @@ export class Page {
       if (m.method === 'Network.webSocketCreated') sockets.push(`${name} ${a.url}`);
     });
     for (const d of ['Runtime', 'Page', 'Network']) await send(`${d}.enable`, {}, sessionId);
+    await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sessionId);
     await send('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId);
     if (prepare) await prepare(p);
     pageUrls.set(name, url);

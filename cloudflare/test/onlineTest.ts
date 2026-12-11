@@ -36,7 +36,7 @@ async function until(cond: () => boolean | Promise<boolean>, ms: number, step = 
 
 const LOOK = { skin: '#f1c27d', suit: '#e11d48', suitAccent: '#f8fafc', helmet: '#f8fafc', visor: '#0b1220', hair: '#1c1917', accessories: [] };
 const profile = (name: string, uid = crypto.randomBytes(8).toString('hex')): Profile => ({ name, carId: 'f2002', paint: null, look: LOOK, uid, avatar: '🏎️', level: 1, perks: [] });
-const SETTINGS: RoomSettings = { name: 'Friends', maxPlayers: 8, mode: 'race', mapId: 'city', theme: 'city', laps: 1, minutes: 1, items: true, private: true };
+const SETTINGS: RoomSettings = { name: 'Friends', maxPlayers: 8, mode: 'race', mapId: 'tashkent', theme: 'tashkent', season: 'summer', laps: 1, minutes: 1, items: true, private: true };
 const hex = (n: number) => crypto.randomBytes(n).toString('hex');
 
 let base = `ws://127.0.0.1:${PORT}`;
@@ -503,8 +503,8 @@ async function testPrivate() {
   f1.cmd('kick', { id: h.id });
   await sleep(300);
   check('only the host starts and kicks', h.room!.status === 'lobby' && !h.closed);
-  h.cmd('settings', { s: { ...SETTINGS, name: 'Mine', maxPlayers: 4, mapId: 'ocean', laps: 1 } });
-  check('settings reach everybody immediately', await until(() => f1.room?.settings.mapId === 'ocean' && f2.room?.settings.maxPlayers === 4, 2000));
+  h.cmd('settings', { s: { ...SETTINGS, name: 'Mine', maxPlayers: 4, mapId: 'coast', season: 'autumn', laps: 1 } });
+  check('settings reach everybody immediately', await until(() => f1.room?.settings.mapId === 'coast' && f1.room.settings.season === 'autumn' && f2.room?.settings.maxPlayers === 4, 2000));
   f1.cmd('profile', { p: { ...profile('Friend1'), carId: 'nope', paint: { color: '#00ff00', accent: 'red' } } });
   f1.cmd('profile', { p: { ...profile('New<b>‮Name'), paint: { color: '#00ff00', accent: '#ff0000' } } });
   check('car, colour and name changes reach everybody (cleaned)', await until(() => h.room?.players.find((p) => p.id === f1.id)?.paint?.color === '#00ff00', 2000), h.room?.players.find((p) => p.id === f1.id)?.name);
@@ -520,7 +520,7 @@ async function testPrivate() {
   const from = [h, f1].map((x) => x.msgs.length);
   h.cmd('start');
   const match = await loadAll([h, f1], from);
-  check('host starts the race', match.mapId === 'ocean' && match.roster.length === 2);
+  check('host starts the race', match.mapId === 'coast' && match.season === 'autumn' && match.roster.length === 2);
   check('nobody joins a running race', (await new Bot('Late').join(code)) === 'inProgress');
   // host leaves in the middle: the race goes on, somebody else becomes host
   await sleep(4100);
@@ -685,7 +685,7 @@ async function testParallel() {
   for (let r = 0; r < 3; r++) {
     const n = r === 0 ? 8 : 2;
     const h = new Bot(`H${r}`);
-    await h.create({ name: `Room ${r}`, mapId: ['city', 'desert', 'candy'][r] });
+    await h.create({ name: `Room ${r}`, mapId: ['tashkent', 'desert', 'miami'][r] });
     const others: Bot[] = [];
     for (let i = 1; i < n; i++) {
       const b = new Bot(`P${r}${i}`);
@@ -779,8 +779,8 @@ async function testHibernation() {
   const b1 = await debug('info', h.roomId);
   check('an idle lobby hibernates (the object is rebuilt on demand)', !!b1 && b1.boot !== b0, `${b0} → ${b1?.boot}`);
   check('sockets stay open and players are still known', !h.closed && !f.closed && b1?.players === 2 && b1.sockets === 2);
-  h.cmd('settings', { s: { ...SETTINGS, mapId: 'candy', laps: 1 } });
-  check('the lobby works after waking up', await until(() => f.room?.settings.mapId === 'candy', 3000) && f.room?.hostId === h.id);
+  h.cmd('settings', { s: { ...SETTINGS, mapId: 'miami', laps: 1 } });
+  check('the lobby works after waking up', await until(() => f.room?.settings.mapId === 'miami', 3000) && f.room?.hostId === h.id);
   const g = new Bot('Slow');
   check('joining works after waking up', (await g.join(h.room!.code!)) === 'ok');
   f.cmd('ready', { v: true });

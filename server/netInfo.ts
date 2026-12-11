@@ -55,6 +55,20 @@ export function isLanAddress(addr: string | undefined): boolean {
 
 export const plainIp = (addr: string | undefined) => (addr?.startsWith('::ffff:') ? addr.slice(7) : addr ?? '');
 
+let own: { at: number; set: Set<string> } | null = null;
+
+/** loopback, or an address of this very computer (a page it opened through its own LAN address) */
+export function isOwnAddress(addr: string | undefined): boolean {
+  const ip = plainIp(addr).split('%')[0].toLowerCase();
+  if (!ip || ip === '::1' || ip.startsWith('127.')) return true;
+  // cached for 2 s like the interface list: asking Windows for the adapters is slow
+  const now = Date.now();
+  if (!own || now - own.at > 2000) {
+    own = { at: now, set: new Set(Object.values(os.networkInterfaces()).flatMap((list) => (list ?? []).map((a) => a.address.toLowerCase()))) };
+  }
+  return own.set.has(ip);
+}
+
 const VIRTUAL = /vethernet|virtualbox|vbox|vmware|hyper-v|wsl|docker|loopback|bluetooth|tailscale|zerotier|hamachi|radmin|vpn|tap-|tun/i;
 const PHYSICAL = /wi-?fi|wlan|wireless|беспровод|ethernet|eth\d|en\d|подключение по локальной сети/i;
 

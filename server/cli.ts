@@ -6,7 +6,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GAME_VERSION, NET } from '../src/net/config';
+import { GAME_VERSION, NET, SITE_URL } from '../src/net/config';
+import type { FirewallInfo } from '../src/net/protocol';
 import { launchServer } from './launch';
 import { log, setLogLevel } from './log';
 import { rankedInterfaces } from './netInfo';
@@ -30,8 +31,34 @@ if (!process.env.RMR_LOG) setLogLevel('warn');
 
 const line = (s = '') => console.log(s);
 
+/**
+ * What Windows Firewall means for the players. The self check cannot see it (this computer's own
+ * connections are never filtered), so without these lines "RUNNING" would look fine while every
+ * phone gets "site can't be reached".
+ */
+function firewallLines(fw: FirewallInfo | null, tcp: number, udp: number): string[] {
+  if (!fw) {
+    return process.platform === 'win32' ? ['  If Windows Firewall asks: allow Node.js on PRIVATE networks only.'] : [];
+  }
+  const where = `${fw.network ? `"${fw.network}", ` : ''}${fw.profile === 'domain' ? 'work (domain)' : fw.profile} network`;
+  if (fw.tcp === 'open') {
+    return [`  Firewall:   OK — other devices may connect (${where})${fw.udp === 'open' ? '' : `; room search (UDP ${udp}) is blocked: players type the address`}`];
+  }
+  return [
+    `  Firewall:   ${fw.tcp === 'blocked' ? 'BLOCKED' : 'NOT ALLOWED'} — Windows Firewall keeps other devices away from Node.js on this network (${where}).`,
+    '              The game works on this computer, but phones and other computers cannot open the LAN address.',
+    ...(fw.managed
+      ? [
+          `              Your organization manages this firewall: ask the IT administrator to allow Node.js on TCP ${tcp} and UDP ${udp}`,
+          '              for the local network.',
+        ]
+      : ['              Fix (needs administrator rights):  npm run lan:firewall        (undo: npm run lan:firewall:undo)']),
+    `              Or: run the server on another computer, or play online at ${SITE_URL}`,
+  ];
+}
+
 async function main() {
-  const { srv, check, fellBack } = await launchServer({ port, udpPort, distDir, fixedPort: !!portArg });
+  const { srv, check, fellBack } = await launchServer({ port, udpPort, distDir, fixedPort: !!portArg, firewall: true });
   const ifaces = rankedInterfaces();
   const main = ifaces.find((i) => !i.virtual) ?? ifaces[0];
 
@@ -60,16 +87,18 @@ async function main() {
     }`,
   );
   line('  WebSocket:  ACTIVE');
+  for (const l of firewallLines(check.firewall, srv.port, udpPort)) line(l);
   line('  Players:    0');
   line();
   line('  Waiting for players…   (Ctrl+C stops the server)');
-  line('  If Windows Firewall asks: allow Node.js on PRIVATE networks only.');
   line();
 
   // keep the organizer informed (only when something changes)
   let players = 0;
   let rooms = 0;
   let address = main?.address;
+  let firewall = JSON.stringify(check.firewall);
+  let remote = false;
   const status = setInterval(() => {
     const p = srv.players();
     const r = srv.manager.rooms.size;
@@ -83,6 +112,17 @@ async function main() {
     if (a !== address) {
       address = a;
       line(a ? `  ${new Date().toLocaleTimeString()}  network changed — LAN address is now http://${a}:${srv.port}` : '  network lost');
+    }
+    const fw = srv.firewall();
+    if (fw && JSON.stringify(fw) !== firewall) {
+      firewall = JSON.stringify(fw);
+      line(`  ${new Date().toLocaleTimeString()}  firewall changed:`);
+      for (const l of firewallLines(fw, srv.port, udpPort)) line(l);
+    }
+    // a device other than this computer got in: whatever the rules say, the way is open
+    if (!remote && srv.remoteSeen()) {
+      remote = true;
+      if (fw && fw.tcp !== 'open') line(`  ${new Date().toLocaleTimeString()}  another device has connected — the firewall does let players in`);
     }
   }, 1000);
 

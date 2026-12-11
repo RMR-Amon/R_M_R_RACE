@@ -35,6 +35,7 @@ import { gridSpot, startProgress, type GridSpot } from '../src/game/grid';
 import { CURB_W, SC_CURB, SC_HALF, SC_NOSE, type Track } from '../src/game/track';
 import { carColor, mapTheme, speedLimit, trackFor } from './gameData';
 import { carParams, getCar } from '../src/data/cars';
+import { raceCoins } from '../src/data/progress';
 import { CombatWorld } from '../src/game/combat/world';
 import { SnapSender, packEvents } from '../src/game/combat/view';
 import type { CombatMode, Dir } from '../src/game/combat/config';
@@ -44,7 +45,6 @@ import { log } from './log';
 const ROAD_SLACK = 1.8 + 2.5;
 /** combat snapshots go out this often (ms); events go out at once */
 const COMBAT_SNAP_MS = 100;
-const PLACE_REWARD = [500, 350, 250, 160, 110, 70, 50, 40, 35, 30, 26, 22, 18, 15, 12, 11, 10, 9, 8, 7];
 
 export interface MatchHost {
   broadcast(msg: ServerMsg, exceptId?: number): void;
@@ -139,6 +139,8 @@ class MCar {
     readonly vmax: number,
     start: number,
     proj: { index: number; d: number; lat: number },
+    /** height of the road at its grid spot */
+    readonly spotY: number,
   ) {
     this.progress = start;
     this.lastD = proj.d;
@@ -146,6 +148,7 @@ class MCar {
     this.lat = proj.lat;
     this.place = entry.slot + 1;
     this.s.x = spot.x;
+    this.s.y = spotY;
     this.s.z = spot.z;
     this.s.heading = spot.heading;
   }
@@ -198,6 +201,7 @@ export class Match {
       mode: settings.mode,
       mapId,
       theme: this.battle ? settings.theme : mapTheme(mapId),
+      season: settings.season,
       laps: this.laps,
       duration: this.durationMs / 1000,
       items: settings.items,
@@ -207,7 +211,7 @@ export class Match {
     for (const e of roster) {
       const spot = gridSpot(this.track, e.slot, this.total, this.battle);
       const proj = this.track.project(spot.x, spot.z);
-      this.cars.set(e.id, new MCar(e, spot, speedLimit(e.carId), startProgress(this.track, spot, this.battle), proj));
+      this.cars.set(e.id, new MCar(e, spot, speedLimit(e.carId), startProgress(this.track, spot, this.battle), proj, this.track.levelAt(proj)));
     }
     this.combat = new CombatWorld(
       this.track,
@@ -374,7 +378,7 @@ export class Match {
     if (this.phase === 'countdown' && now < this.goAt) {
       // on the grid: the car may roll a little (bumps) but must not leave its spot
       if (Math.hypot(s.x - c.spot.x, s.z - c.spot.z) > 5) {
-        this.correctTo(c, now, c.spot.x, 0, c.spot.z, c.spot.heading);
+        this.correctTo(c, now, c.spot.x, c.spotY, c.spot.z, c.spot.heading);
         return;
       }
       this.accept(c, s, ct, now, 0);
@@ -391,10 +395,12 @@ export class Match {
     const teleport = (s.flags2 & F2_TELEPORT) !== 0;
     const gap = tr.gap;
     const inGapZone = (d: number) => !!gap && d > gap.gapStart - 30 && d < gap.gapEnd + 6;
+    // how high above the road (far below it only while falling into the river)
+    const up = s.y - tr.roadAt(pr);
 
     let reason = '';
     if (Math.abs(s.speed) > c.vmax + 2) reason = 'speed';
-    else if (s.y > 16 || s.y < -120) reason = 'height';
+    else if (up > 16 || up < -120) reason = 'height';
     else if (moved > allowed) {
       // legal jumps: the respawn after a fall into the chasm, and the "stuck" respawn in place
       const gapRespawn = teleport && gap && inGapZone(c.lastD) && tr.ahead(gap.gapEnd, pr.d) < 30;
@@ -689,16 +695,13 @@ export class Match {
   private end() {
     this.phase = 'over';
     this.rank();
-    const lapMul = 0.5 + this.laps * 0.25;
     const rows: ResultInfo[] = [...this.cars.values()]
       .sort((a, b) => a.place - b.place)
       .map((c) => {
-        const base = PLACE_REWARD[c.place - 1] ?? 7;
         const sc = this.combat.players.get(c.entry.id)?.score ?? { racing: 0, combat: 0, skill: 0, total: c.points };
-        // coins: the place and the score both pay; points alone are worth less than winning
-        const coins = this.battle
-          ? Math.round(sc.total / 12 + base * 0.6 * (this.durationMs / 120000))
-          : Math.round((c.finished ? base * lapMul : base * 0.4) + sc.total / (this.settings.mode === 'combat' ? 15 : 25));
+        const coins = Math.round(
+          raceCoins({ mode: this.settings.mode, place: c.place, points: sc.total, finished: c.finished || this.battle, laps: this.laps, duration: this.durationMs / 1000 }),
+        );
         return {
           id: c.entry.id,
           name: c.entry.name,
