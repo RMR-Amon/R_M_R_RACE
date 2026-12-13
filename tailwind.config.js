@@ -17,6 +17,12 @@ export default {
         shine: { '0%': { backgroundPosition: '-200% 0' }, '100%': { backgroundPosition: '200% 0' } },
         slideUp: { '0%': { transform: 'translateY(24px)', opacity: '0' }, '100%': { transform: 'translateY(0)', opacity: '1' } },
         fadeIn: { '0%': { opacity: '0' }, '100%': { opacity: '1' } },
+        // the intro's start screen: a slow push into the still, a breathing call, light running along a line
+        kenburns: { '0%': { transform: 'scale(1.06) translate(0, 0)' }, '100%': { transform: 'scale(1.16) translate(-1.5%, -1%)' } },
+        breath: { '0%,100%': { opacity: '0.45' }, '50%': { opacity: '1' } },
+        streak: { '0%': { transform: 'translateX(-100%)' }, '100%': { transform: 'translateX(300%)' } },
+        // a glint over the menu's title, then a long pause
+        sweep: { '0%': { backgroundPosition: '150% 0' }, '30%,100%': { backgroundPosition: '-100% 0' } },
       },
       animation: {
         floaty: 'floaty 3s ease-in-out infinite',
@@ -24,6 +30,10 @@ export default {
         shine: 'shine 3s linear infinite',
         slideUp: 'slideUp 0.4s ease-out both',
         fadeIn: 'fadeIn 0.35s ease-out both',
+        kenburns: 'kenburns 16s ease-in-out infinite alternate',
+        breath: 'breath 2.4s ease-in-out infinite',
+        streak: 'streak 2.2s cubic-bezier(.6,0,.4,1) infinite',
+        sweep: 'sweep 7s ease-in-out infinite',
       },
     },
   },

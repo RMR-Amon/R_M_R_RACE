@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import CarPreview from './CarPreview';
-import { Choice, CoinBadge, FullscreenButton, ScreenShell } from './ui';
+import { CarPicture } from './CarPicture';
+import MenuFilm from './MenuFilm';
+import { Choice, CoinBadge, FullscreenButton } from './ui';
 import { getCar, paintedCar } from '../data/cars';
-import { LANGS, t, useLang } from '../i18n';
+import { LANGS, t, useLang, type TKey } from '../i18n';
 import type { SaveData, TouchControlsMode } from '../store/save';
-import type { Quality } from '../game/types';
+import type { CarDef, Quality } from '../game/types';
 import { levelOf } from '../data/progress';
 
 interface Props {
@@ -23,8 +24,10 @@ export default function MainMenu({ save, update, onPlay, onStory, onGarage, onMu
   const [settings, setSettings] = useState(false);
   const car = paintedCar(getCar(save.selectedCar), save.paints[save.selectedCar]);
   return (
-    <ScreenShell>
-      <div className="mx-auto flex min-h-[100dvh] max-w-6xl flex-col px-4 pb-6 pt-4 sm:px-8">
+    <div className="relative h-full w-full overflow-y-auto overflow-x-hidden bg-black scrollbar-thin">
+      {/* races behind the menu */}
+      <MenuFilm />
+      <div className="relative mx-auto flex min-h-[100dvh] max-w-7xl flex-col px-4 pb-6 pt-4 sm:px-8">
         <header className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <CoinBadge coins={save.coins} />
@@ -52,21 +55,16 @@ export default function MainMenu({ save, update, onPlay, onStory, onGarage, onMu
           </div>
         </header>
 
-        <div className="grid flex-1 items-center gap-6 py-4 lg:grid-cols-[1fr_1.1fr] short:grid-cols-[1fr_1fr] short:gap-3 short:py-1">
-          <div className="order-2 flex flex-col items-center text-center lg:order-1 lg:items-start lg:text-left short:order-1">
+        <div className="grid flex-1 items-center gap-6 py-4 lg:grid-cols-2 short:grid-cols-[1.25fr_1fr] short:gap-3 short:py-1">
+          <div className="flex flex-col items-center text-center lg:items-start lg:text-left">
             <p className="mb-2 animate-slideUp rounded-full bg-white/10 px-4 py-1 text-xs font-extrabold uppercase tracking-[0.3em] text-pink-200 ring-1 ring-white/15">
               {t('menu.tagline')}
             </p>
             <h1 className="animate-slideUp font-display text-5xl leading-[0.9] sm:text-7xl lg:text-8xl short:text-5xl">
-              <span className="bg-gradient-to-br from-yellow-200 via-orange-400 to-rose-500 bg-clip-text text-transparent drop-shadow-[0_6px_0_rgba(127,29,29,.6)]">
-                R_M_R
-              </span>
-              <br />
-              <span className="bg-gradient-to-br from-cyan-200 via-sky-400 to-violet-500 bg-clip-text text-transparent drop-shadow-[0_6px_0_rgba(30,27,75,.8)]">
-                RACE
-              </span>
+              <Shiny text="R_M_R" colors="from-yellow-200 via-orange-400 to-rose-500" shadow="drop-shadow-[0_6px_0_rgba(127,29,29,.6)]" />
+              <Shiny text="RACE" colors="from-cyan-200 via-sky-400 to-violet-500" shadow="drop-shadow-[0_6px_0_rgba(30,27,75,.8)]" delay="0.12s" />
             </h1>
-            <p className="mt-3 max-w-md animate-slideUp text-sm text-white/70 sm:mt-4 sm:text-lg short:hidden">{t('menu.desc')}</p>
+            <p className="mt-3 max-w-md animate-slideUp text-sm text-white/75 drop-shadow-[0_2px_6px_rgba(0,0,0,.8)] sm:mt-4 sm:text-lg short:hidden">{t('menu.desc')}</p>
 
             <div className="mt-6 flex w-full max-w-sm flex-col gap-3 sm:mt-8 sm:gap-4 short:mt-3 short:gap-2">
               <button onClick={onStory} className="btn-primary w-full text-lg sm:!py-3.5 sm:text-xl">
@@ -88,7 +86,7 @@ export default function MainMenu({ save, update, onPlay, onStory, onGarage, onMu
               </button>
             </div>
 
-            <div className="mt-5 flex flex-wrap justify-center gap-4 text-xs text-white/60 sm:mt-6 sm:gap-6 sm:text-sm short:mt-3">
+            <div className="mt-5 flex flex-wrap justify-center gap-4 text-xs text-white/65 drop-shadow-[0_1px_4px_rgba(0,0,0,.9)] sm:mt-6 sm:gap-6 sm:text-sm short:mt-3">
               <span>
                 🏁 {t('menu.races')}: <b className="text-white">{save.races}</b>
               </span>
@@ -101,31 +99,69 @@ export default function MainMenu({ save, update, onPlay, onStory, onGarage, onMu
             </div>
           </div>
 
-          <div className="order-1 lg:order-2 short:order-2">
-            <div className="relative mx-auto aspect-[4/3] w-full max-w-xl short:max-h-[62vh] short:w-auto">
-              <div className="absolute inset-[12%] rounded-full bg-fuchsia-500/30 blur-3xl" />
-              <CarPreview car={car} driver={save.driver} className="absolute inset-0 cursor-grab active:cursor-grabbing" />
-              <div className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full bg-black/50 px-4 py-1 font-display text-sm tracking-wider ring-1 ring-white/15">
-                {car.name}
-              </div>
-            </div>
+          <div className="flex justify-center lg:justify-end lg:self-end short:self-center">
+            <CarCard car={car} onGarage={onGarage} />
           </div>
         </div>
 
-        <footer className="text-center text-xs text-white/40">
+        <footer className="text-center text-xs text-white/45">
           <span className="hidden sm:inline">{t('menu.controls')} · </span>
           <span className="font-display tracking-wider text-white/60">© R_M_R</span>
         </footer>
       </div>
 
       {settings && <Settings save={save} update={update} onClose={() => setSettings(false)} />}
-    </ScreenShell>
+    </div>
+  );
+}
+
+/** a line of the title; a light runs over it every few seconds */
+function Shiny({ text, colors, shadow, delay }: { text: string; colors: string; shadow: string; delay?: string }) {
+  return (
+    <span className="relative block">
+      <span className={`bg-gradient-to-br ${colors} bg-clip-text text-transparent ${shadow}`}>{text}</span>
+      <span
+        aria-hidden
+        className="absolute inset-0 animate-sweep bg-clip-text motion-reduce:hidden text-transparent [background-image:linear-gradient(110deg,transparent_42%,rgba(255,255,255,.9)_50%,transparent_58%)] [background-size:250%_100%]"
+        style={delay ? { animationDelay: delay } : undefined}
+      >
+        {text}
+      </span>
+    </span>
+  );
+}
+
+/** the player's car over the film; it opens the garage */
+function CarCard({ car, onGarage }: { car: CarDef; onGarage: () => void }) {
+  return (
+    <button
+      onClick={onGarage}
+      className="group relative w-full max-w-[22rem] animate-slideUp overflow-hidden rounded-3xl bg-black/35 p-3 text-left ring-1 ring-white/15 backdrop-blur-md transition hover:bg-black/50 hover:ring-pink-400/60 short:max-w-[17rem] short:p-2"
+    >
+      <span className="flex items-center justify-between gap-2 px-1">
+        <span className="text-[10px] font-black uppercase tracking-[0.3em] text-pink-200/85">{t('lobby.yourCar')}</span>
+        <span className="shrink-0 rounded-full bg-white/10 px-3 py-1 text-[11px] font-black uppercase tracking-wider text-white/80 ring-1 ring-white/15 transition group-hover:bg-pink-500/35 group-hover:text-white">
+          {t('menu.garage')} →
+        </span>
+      </span>
+      <CarPicture
+        car={car}
+        fit="contain"
+        className="aspect-[16/9]"
+        backdrop={`radial-gradient(ellipse 58% 20% at 50% 80%, ${car.color}80, transparent 70%)`}
+        imgClassName="drop-shadow-[0_14px_14px_rgba(0,0,0,.7)] transition duration-500 group-hover:scale-[1.05]"
+      />
+      <span className="block px-1 font-display text-lg leading-tight sm:text-xl">{car.name}</span>
+      <span className="block px-1 text-[10px] font-black uppercase tracking-[0.2em] text-white/50">
+        {t(`body.${car.body}` as TKey)} · {car.year}
+      </span>
+    </button>
   );
 }
 
 function Settings({ save, update, onClose }: { save: SaveData; update: Props['update']; onClose: () => void }) {
   useLang();
-  const toggle = (key: 'mirrors' | 'intro') => update((s) => ({ ...s, [key]: !s[key] }));
+  const toggle = (key: 'mirrors' | 'intro' | 'siteIntro') => update((s) => ({ ...s, [key]: !s[key] }));
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4 backdrop-blur-sm" onClick={onClose}>
       <div className="panel max-h-[92dvh] w-full max-w-lg animate-pop space-y-4 overflow-y-auto p-5 sm:space-y-5 sm:p-6" onClick={(e) => e.stopPropagation()}>
@@ -169,7 +205,7 @@ function Settings({ save, update, onClose }: { save: SaveData; update: Props['up
           <p className="mt-2 text-xs text-white/50">{t('settings.touchHint')}</p>
         </section>
         <section className="space-y-2">
-          {(['mirrors', 'intro'] as const).map((k) => (
+          {(['mirrors', 'intro', 'siteIntro'] as const).map((k) => (
             <button key={k} onClick={() => toggle(k)} className="flex w-full items-center justify-between rounded-2xl bg-white/5 px-4 py-3 ring-1 ring-white/10 hover:bg-white/10">
               <span className="font-bold">{t(`settings.${k}`)}</span>
               <span className={`rounded-full px-3 py-0.5 text-sm font-black ${save[k] ? 'bg-emerald-400 text-black' : 'bg-white/15 text-white/70'}`}>

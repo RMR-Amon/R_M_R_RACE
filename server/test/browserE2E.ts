@@ -260,11 +260,14 @@ async function main() {
         const name = decodeURIComponent(new URL(a.request.url).pathname).replace(/^\/+/, '') || 'index.html';
         const file = path.join(distDir, name);
         const ok = fs.existsSync(file) && fs.statSync(file).isFile();
-        const type = name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : name.endsWith('.woff2') ? 'font/woff2' : 'text/html';
-        void send('Fetch.fulfillRequest', {
+        const TYPES: Record<string, string> = { js: 'text/javascript', css: 'text/css', woff2: 'font/woff2', webm: 'video/webm', mp4: 'video/mp4', jpg: 'image/jpeg', webp: 'image/webp' };
+        const type = TYPES[path.extname(name).slice(1)] ?? 'text/html';
+        send('Fetch.fulfillRequest', {
           requestId: a.requestId, responseCode: ok ? 200 : 404, responseHeaders: [{ name: 'content-type', value: type }],
           body: ok ? fs.readFileSync(file).toString('base64') : '',
-        }, p.session);
+        }, p.session).catch(() => {
+          /* the page dropped the request meanwhile (the menu film stops loading when the menu closes) */
+        });
       });
       await send('Fetch.enable', { patterns: [{ urlPattern: 'https://r-m-r-race.netlify.app/*' }] }, p.session);
     };

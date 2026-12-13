@@ -163,14 +163,16 @@ export class Page {
 }
 
 /** starts a headless browser that can only reach the given hosts; returns a function that stops it */
-export async function launchBrowser(allow: string[]): Promise<{ exe: string; stop: () => Promise<void> }> {
+/** `gpu`: draw on the graphics chip instead of the software renderer (scripts/art/film.ts) */
+export async function launchBrowser(allow: string[], opts: { gpu?: boolean } = {}): Promise<{ exe: string; stop: () => Promise<void> }> {
   const exe = findBrowser();
   if (!exe) throw new Error('Chrome / Edge not found (set CHROME_PATH)');
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rmr-browser-'));
+  const graphics = opts.gpu ? ['--enable-gpu', '--ignore-gpu-blocklist', ...(process.platform === 'win32' ? ['--use-angle=d3d11'] : [])] : ['--enable-unsafe-swiftshader'];
   const chrome: ChildProcess = spawn(exe, [
     '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profileDir}`, '--no-first-run', '--lang=en-US',
     '--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
-    '--disable-backgrounding-occluded-windows', '--mute-audio', '--enable-unsafe-swiftshader',
+    '--disable-backgrounding-occluded-windows', '--mute-audio', ...graphics,
     // no internet: nothing but this computer can be reached
     `--host-resolver-rules=MAP * ~NOTFOUND , ${allow.map((h) => `EXCLUDE ${h}`).join(' , ')}`, 'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });

@@ -20,6 +20,8 @@ export interface SaveData {
   lang: Lang;
   quality: Quality;
   intro: boolean;
+  /** the intro film when the game opens (once per visit) */
+  siteIntro: boolean;
   difficulty: Difficulty;
   /** custom paint per car id */
   paints: Record<string, Paint>;
@@ -82,6 +84,7 @@ const DEFAULT: SaveData = {
   lang: detectLang(),
   quality: isMobile() ? 'medium' : 'high',
   intro: true,
+  siteIntro: true,
   difficulty: 'medium',
   paints: {},
   driver: DEFAULT_LOOK,
@@ -229,6 +232,7 @@ function load(): SaveData {
     if (!data.owned.includes(data.selectedCar)) data.selectedCar = DEFAULT.selectedCar;
     if (typeof data.netName !== 'string') data.netName = '';
     if (data.touchControls !== 'arrows' && data.touchControls !== 'wheel') data.touchControls = 'arrows';
+    if (typeof data.siteIntro !== 'boolean') data.siteIntro = DEFAULT.siteIntro;
     return cleanProfileData(data);
   } catch {
     return cleanProfileData({ ...DEFAULT });

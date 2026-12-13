@@ -283,6 +283,8 @@ export class Game {
   readonly input = new Input();
   /** debug: let the AI drive the player's car */
   autopilot = false;
+  /** a film camera (scripts/art/film): when set it places the camera instead of the chase view */
+  cine: ((cam: THREE.PerspectiveCamera, dt: number) => void) | null = null;
   /** debug counters (visible via ?debug) */
   readonly stats = { falls: 0, jumps: 0, items: 0, hits: 0, barriers: 0, boxes: 0, pads: 0 };
   private renderer: THREE.WebGLRenderer;
@@ -3546,6 +3548,10 @@ export class Game {
   private updateCamera(dt: number) {
     const r = this.player;
     const cam = this.camera;
+    if (this.cine) {
+      this.cine(cam, dt);
+      return;
+    }
     const ratio = clamp(Math.abs(r.speed) / r.params.maxSpeed, 0, 1.4);
     const portrait = cam.aspect < 1;
 

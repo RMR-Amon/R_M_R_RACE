@@ -1,13 +1,13 @@
 import { useState } from 'react';
 import CarPreview from './CarPreview';
-import { useCarThumb } from './carThumbs';
+import { CarPicture } from './CarPicture';
 import { CoinBadge, ScreenShell, StatBar, Swatches, TopBar } from './ui';
 import { CARS, carDesc, gameKmh, getCar, massKg, nextCar, paintedCar, topSpeed, zeroTo100 } from '../data/cars';
 import { PHYSICS, kmh } from '../game/physics';
 import { ACCESSORIES, HAIR_COLORS, HELMET_COLORS, PAINT_COLORS, SKIN_TONES, SUIT_COLORS, VISOR_COLORS, accessorySlot } from '../data/cosmetics';
 import { fmtNum, t, useLang, type TKey } from '../i18n';
 import type { SaveData } from '../store/save';
-import type { Accessory, CarDef, DriverLook } from '../game/types';
+import type { Accessory, DriverLook } from '../game/types';
 
 interface Props {
   save: SaveData;
@@ -16,25 +16,6 @@ interface Props {
 }
 
 type Tab = 'cars' | 'paint' | 'driver';
-
-const BODY_ICON: Record<string, string> = { f1: '🏎️', gt: '🏁', proto: '⏱️', rally: '🌲', hyper: '🚀' };
-
-/** the card's picture: the car's own 3D model; its colours and class icon while it is being drawn */
-function CarPicture({ car }: { car: CarDef }) {
-  const url = useCarThumb(car);
-  return (
-    <div
-      className="relative mb-3 aspect-[16/9] overflow-hidden rounded-xl"
-      style={{ background: `radial-gradient(circle at 50% 70%, ${car.color}55, ${car.accent}22 55%, #0b0f17 100%)` }}
-    >
-      {url ? (
-        <img src={url} alt={car.name} draggable={false} className="h-full w-full animate-fadeIn object-cover" />
-      ) : (
-        <div className="flex h-full items-center justify-center text-3xl opacity-70 drop-shadow">{BODY_ICON[car.body] ?? '🚗'}</div>
-      )}
-    </div>
-  );
-}
 
 export default function Garage({ save, update, onBack }: Props) {
   useLang();
@@ -183,7 +164,7 @@ export default function Garage({ save, update, onBack }: Props) {
                     active ? 'bg-white/15 ring-pink-400' : 'bg-white/[0.05] ring-white/10 hover:bg-white/10'
                   }`}
                 >
-                  <CarPicture car={c} />
+                  <CarPicture car={c} className="mb-3 aspect-[16/9] rounded-xl" />
                   <div className="truncate font-display text-sm">{c.name}</div>
                   <div className="truncate text-xs text-white/50">
                     {t(`body.${c.body}` as TKey)} · {c.year}

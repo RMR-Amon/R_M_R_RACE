@@ -10,10 +10,12 @@
  */
 import path from 'node:path';
 import fs from 'node:fs';
+import { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { BrowserWindow, app, ipcMain, net, protocol, session, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 import { LanController } from './lan';
 import { log } from '../server/log';
+import { byteRange } from '../server/static';
 
 const SCHEME = 'app';
 const ORIGIN = `${SCHEME}://rmr`;
@@ -76,6 +78,8 @@ const MIME: Record<string, string> = {
   '.mp3': 'audio/mpeg',
   '.ogg': 'audio/ogg',
   '.wav': 'audio/wav',
+  '.webm': 'video/webm',
+  '.mp4': 'video/mp4',
 };
 
 const CSP = [
@@ -112,9 +116,29 @@ export function registerAppProtocolFor(ses: Electron.Session) {
     } catch {
       target = path.join(distDir, 'index.html');
     }
-    const res = await net.fetch(pathToFileURL(target).toString());
     const type = MIME[path.extname(target).toLowerCase()] ?? 'application/octet-stream';
-    return new Response(res.body, { status: 200, headers: { 'content-type': type, 'content-security-policy': CSP } });
+    const headers = { 'content-type': type, 'content-security-policy': CSP, 'accept-ranges': 'bytes' };
+    // films are read in parts: the page asks for ranges to start, loop and jump in a video
+    const asked = req.headers.get('range');
+    if (asked) {
+      let size = -1;
+      try {
+        size = fs.statSync(target).size;
+      } catch {
+        /* gone meanwhile: answered as a whole below */
+      }
+      const r = size < 0 ? null : byteRange(asked, size);
+      if (r === 'bad') return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}` } });
+      if (r) {
+        const body = Readable.toWeb(fs.createReadStream(target, r)) as unknown as ConstructorParameters<typeof Response>[0];
+        return new Response(body, {
+          status: 206,
+          headers: { ...headers, 'content-range': `bytes ${r.start}-${r.end}/${size}`, 'content-length': String(r.end - r.start + 1) },
+        });
+      }
+    }
+    const res = await net.fetch(pathToFileURL(target).toString());
+    return new Response(res.body, { status: 200, headers });
   });
 }
 
@@ -204,9 +228,11 @@ async function smokeReport() {
   await new Promise<void>((r) => w.webContents.once('did-finish-load', () => r()));
   await new Promise((r) => setTimeout(r, 4000));
   const text: string = await w.webContents.executeJavaScript('document.body.textContent');
+  // the intro film comes before the main menu when the game opens
+  const intro: boolean = await w.webContents.executeJavaScript("!!document.querySelector('[data-intro]')");
   const info = lan.info();
   console.log(`[smoke] lan=${info.running ? `running:${info.port}` : 'stopped'} discovery=${info.discovery} ip=${info.primary}`);
-  console.log(`[smoke] screen=${text.includes('LAN server') || text.includes('LAN-сервер') ? 'lan-multiplayer' : text.includes('R_M_R') ? 'main-menu' : 'other'}`);
+  console.log(`[smoke] screen=${intro ? 'intro' : text.includes('LAN server') || text.includes('LAN-сервер') ? 'lan-multiplayer' : text.includes('R_M_R') ? 'main-menu' : 'other'}`);
   console.log(`[smoke] text=${text.replace(/\s+/g, ' ').slice(0, 220)}`);
   app.exit(0);
 }

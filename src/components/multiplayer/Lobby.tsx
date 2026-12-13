@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ScreenShell } from '../ui';
+import { CarPicture } from '../CarPicture';
 import { Avatar, ErrorModal, GarageImport, NoticeToasts, PingBadge, RoomSettingsForm, errorText, matchLabel, profileFromSave } from './common';
 import { CARS, getCar, paintedCar } from '../../data/cars';
 import { NET } from '../../net/config';
@@ -8,7 +9,8 @@ import { LanAddress } from './LanAddress';
 import { inviteLink } from '../../net/online';
 import { net, useNet } from '../../net/session';
 import { t, useLang } from '../../i18n';
-import type { RoomSettings, RoomState } from '../../net/protocol';
+import type { PlayerInfo, RoomSettings, RoomState } from '../../net/protocol';
+import type { CarDef } from '../../game/types';
 import type { SaveData } from '../../store/save';
 
 interface Props {
@@ -85,6 +87,8 @@ export default function Lobby({ save, update, onExit }: Props) {
   };
   const free = Math.max(0, room.settings.maxPlayers - room.players.length);
   const full = free === 0;
+  /** free places drawn as cards (the last one sums up the rest) */
+  const freeShown = Math.min(free, SHOWN_FREE_SLOTS);
 
   return (
     <ScreenShell>
@@ -112,64 +116,16 @@ export default function Lobby({ save, update, onExit }: Props) {
               </span>
             )}
           </div>
-          {/* big rooms (up to NET.MAX_PLAYERS) use two columns so the whole grid stays on one screen */}
-          <div className={room.players.length > 6 ? 'grid gap-2 sm:grid-cols-2' : 'space-y-2'}>
-            {room.players.map((p, i) => {
-              const car = paintedCar(getCar(p.carId), p.paint ?? undefined);
-              return (
-                <div
-                  key={p.id}
-                  style={{ animationDelay: `${Math.min(i, 8) * 50}ms` }}
-                  className={`flex animate-slideUp items-center gap-3 rounded-2xl px-3 py-2.5 ring-1 transition ${
-                    p.id === view.you ? 'bg-white/[0.12] ring-pink-400/50' : 'bg-white/[0.05] ring-white/10'
-                  } ${p.status !== 'online' ? 'opacity-60' : ''}`}
-                >
-                  <Avatar profile={p} />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate font-display text-base">{p.name}</span>
-                      <span className="shrink-0 rounded-full bg-amber-400/20 px-1.5 text-[10px] font-black tabular-nums text-amber-200 ring-1 ring-amber-300/30" title={t('profile.level', { n: p.level })}>
-                        ★{p.level}
-                      </span>
-                      {p.host && <span title={t('lobby.hostBadge')}>👑</span>}
-                      {p.id === view.you && <span className="rounded-full bg-pink-500/30 px-1.5 text-[10px] font-black uppercase">{t('lobby.you')}</span>}
-                    </div>
-                    <div className="truncate text-xs text-white/55">
-                      <span className="mr-1 inline-block h-2 w-2 rounded-full align-middle" style={{ background: car.color }} />
-                      {car.name}
-                    </div>
-                  </div>
-                  <div className="flex flex-col items-end gap-1">
-                    {p.status === 'online' ? (
-                      <span className={`rounded-full px-2 py-0.5 text-[11px] font-black ${p.ready ? 'bg-emerald-400 text-black' : 'bg-white/10 text-white/60'}`}>
-                        {p.host ? t('lobby.hostBadge') : p.ready ? `✓ ${t('lobby.ready')}` : t('lobby.notReady')}
-                      </span>
-                    ) : (
-                      <span className="animate-pulse rounded-full bg-amber-400/25 px-2 py-0.5 text-[11px] font-bold text-amber-100">{t('lobby.reconnecting')}</span>
-                    )}
-                    <PingBadge ms={p.ping} />
-                  </div>
-                  {isHost && p.id !== view.you && (
-                    <button onClick={() => net.kick(p.id)} className="rounded-xl bg-rose-500/20 px-2 py-1.5 text-xs font-bold text-rose-200 ring-1 ring-rose-400/40 hover:bg-rose-500/35" title={t('lobby.kick')}>
-                      ✕<span className="hidden sm:inline"> {t('lobby.kick')}</span>
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-            {/* a few free places are drawn; the rest is one line (a 20-player room would show 18 empty rows) */}
-            {Array.from({ length: Math.min(free, free > SHOWN_FREE_SLOTS ? SHOWN_FREE_SLOTS - 1 : SHOWN_FREE_SLOTS) }, (_, i) => (
-              <div key={`free${i}`} className="flex items-center gap-3 rounded-2xl border-2 border-dashed border-white/10 px-3 py-2.5 text-sm text-white/30">
-                <span className="grid h-11 w-11 place-items-center rounded-2xl bg-white/5 text-xl">＋</span>
-                {t('lobby.freeSlot')}
-              </div>
+          {/* every player's car, in the order they line up at the start; big rooms get smaller cards */}
+          <div className={`grid gap-2.5 sm:gap-3 ${room.players.length + freeShown > 9 ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-2 sm:grid-cols-3'}`}>
+            {room.players.map((p, i) => (
+              <PlayerCard key={p.id} player={p} n={i + 1} me={p.id === view.you} canKick={isHost && p.id !== view.you} />
             ))}
-            {free > SHOWN_FREE_SLOTS && (
-              <div className="flex items-center gap-3 rounded-2xl border-2 border-dashed border-white/10 px-3 py-2.5 text-sm text-white/30">
-                <span className="grid h-11 w-11 place-items-center rounded-2xl bg-white/5 text-xl">＋</span>
-                {t('lobby.moreFree', { n: free - (SHOWN_FREE_SLOTS - 1) })}
-              </div>
-            )}
+            {/* a few free places are drawn; the rest is one card (a 20-player room would show 18 empty ones) */}
+            {Array.from({ length: freeShown - (free > SHOWN_FREE_SLOTS ? 1 : 0) }, (_, i) => (
+              <FreeCard key={`free${i}`} text={t('lobby.freeSlot')} />
+            ))}
+            {free > SHOWN_FREE_SLOTS && <FreeCard text={t('lobby.moreFree', { n: free - (SHOWN_FREE_SLOTS - 1) })} />}
           </div>
           {room.kind === 'private' && room.code ? <InviteCode code={room.code} /> : room.kind === 'quick' ? <QuickHint /> : <InviteHint />}
         </section>
@@ -189,10 +145,11 @@ export default function Lobby({ save, update, onExit }: Props) {
                   <button
                     key={c.id}
                     onClick={() => update((s) => ({ ...s, selectedCar: c.id }))}
-                    className={`min-w-0 rounded-2xl px-3 py-2 text-left ring-2 transition ${active ? 'bg-white/20 ring-pink-400' : 'bg-white/5 ring-white/10 hover:bg-white/10'}`}
+                    title={car.name}
+                    className={`min-w-0 overflow-hidden rounded-2xl text-left ring-2 transition ${active ? 'bg-white/20 ring-pink-400' : 'bg-white/5 ring-white/10 hover:bg-white/10'}`}
                   >
-                    <span className="mb-1 block h-2 w-full rounded-full" style={{ background: `linear-gradient(90deg, ${car.color}, ${car.accent})` }} />
-                    <span className="block truncate font-display text-xs">{car.name}</span>
+                    <CarPicture car={car} className="aspect-[16/9]" />
+                    <span className="block truncate px-2 py-1.5 font-display text-xs">{car.name}</span>
                   </button>
                 );
               })}
@@ -238,6 +195,80 @@ export default function Lobby({ save, update, onExit }: Props) {
         </div>
       )}
     </ScreenShell>
+  );
+}
+
+/** a showroom behind a car: a light from above, the wall, the floor and the car's colour on it */
+const showroom = (car: CarDef) =>
+  [
+    `radial-gradient(ellipse 56% 16% at 50% 80%, ${car.color}75, transparent 70%)`,
+    'radial-gradient(ellipse 75% 55% at 50% -8%, rgba(255,255,255,.17), transparent 62%)',
+    'linear-gradient(180deg, #1d1638 0%, #130e29 60%, #0b0919 60.4%, #06050d 100%)',
+  ].join(', ');
+
+/** a player in the room: the car first, then who drives it and whether they are ready */
+function PlayerCard({ player: p, n, me, canKick }: { player: PlayerInfo; n: number; me: boolean; canKick: boolean }) {
+  const car = paintedCar(getCar(p.carId), p.paint ?? undefined);
+  const online = p.status === 'online';
+  const state = !online
+    ? { text: t('lobby.reconnecting'), tone: 'animate-pulse bg-amber-400/25 text-amber-100' }
+    : p.host
+      ? { text: `👑 ${t('lobby.hostBadge')}`, tone: 'bg-amber-400/15 text-amber-200' }
+      : p.ready
+        ? { text: `✓ ${t('lobby.ready')}`, tone: 'bg-emerald-400 text-black' }
+        : { text: t('lobby.notReady'), tone: 'bg-white/[0.06] text-white/55' };
+  return (
+    <div
+      style={{ animationDelay: `${Math.min(n - 1, 8) * 50}ms` }}
+      className={`relative flex min-w-0 animate-slideUp flex-col overflow-hidden rounded-2xl transition ${
+        me ? 'bg-white/[0.11] ring-2 ring-pink-400/70' : 'bg-white/[0.05] ring-1 ring-white/10'
+      } ${online ? '' : 'opacity-60'}`}
+    >
+      <CarPicture car={car} fit="contain" backdrop={showroom(car)} className="aspect-[16/10]" imgClassName="drop-shadow-[0_10px_10px_rgba(0,0,0,.65)]">
+        <span className="absolute left-1.5 top-1.5 flex items-center gap-1">
+          <span className="rounded-md bg-black/60 px-1.5 py-0.5 font-display text-[11px] tabular-nums text-white/85 ring-1 ring-white/10">#{n}</span>
+          {me && <span className="rounded-md bg-pink-500/80 px-1.5 py-0.5 text-[10px] font-black uppercase">{t('lobby.you')}</span>}
+        </span>
+        <span className="absolute right-1.5 top-1.5">
+          <PingBadge ms={p.ping} />
+        </span>
+        {canKick && (
+          <button
+            onClick={() => net.kick(p.id)}
+            title={t('lobby.kick')}
+            aria-label={`${t('lobby.kick')}: ${p.name}`}
+            className="absolute bottom-1.5 right-1.5 grid h-7 w-7 place-items-center rounded-lg bg-black/55 text-xs font-black text-rose-200 ring-1 ring-rose-400/40 transition hover:bg-rose-500/40"
+          >
+            ✕
+          </button>
+        )}
+      </CarPicture>
+      <div className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-2">
+        <Avatar profile={p} size={30} />
+        <div className="min-w-0 flex-1 leading-tight">
+          <div className="flex items-center gap-1">
+            <span className="truncate font-display text-sm">{p.name}</span>
+            <span className="shrink-0 rounded-full bg-amber-400/20 px-1.5 text-[10px] font-black tabular-nums text-amber-200 ring-1 ring-amber-300/30" title={t('profile.level', { n: p.level })}>
+              ★{p.level}
+            </span>
+          </div>
+          <div className="truncate text-[11px] text-white/55">{car.name}</div>
+        </div>
+      </div>
+      <div className={`px-2 py-1 text-center text-[11px] font-black uppercase tracking-wider ${state.tone}`}>{state.text}</div>
+    </div>
+  );
+}
+
+/** an empty place in the room, as tall as a player's card */
+function FreeCard({ text }: { text: string }) {
+  return (
+    <div className="flex flex-col overflow-hidden rounded-2xl border-2 border-dashed border-white/10 text-center text-xs text-white/30">
+      <div className="grid aspect-[16/10] place-items-center">
+        <span className="grid h-10 w-10 place-items-center rounded-2xl bg-white/5 text-xl">＋</span>
+      </div>
+      <div className="flex min-h-[4.25rem] flex-1 items-center justify-center px-2 pb-2">{text}</div>
+    </div>
   );
 }
 

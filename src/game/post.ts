@@ -160,6 +160,12 @@ vec3 look( vec2 p ) {
   vec3 s = tap( p - vec2( 0.0, px.y ) );
   vec3 e = tap( p + vec2( px.x, 0.0 ) );
   vec3 w = tap( p - vec2( px.x, 0.0 ) );
+  vec3 lo = min( m, min( min( n, s ), min( e, w ) ) );
+  vec3 top = max( m, max( max( n, s ), max( e, w ) ) );
+  vec3 room = ( top - lo ) * 0.2;
+  vec3 c = clamp( m + ( m - ( n + s + e + w ) * 0.25 ) * uSharp, lo - room, top + room );
+  // one way out at the end: an early return in here makes the D3D shader compiler (Windows) warn
+  // "use of potentially uninitialized variable", and three.js puts that into the console
   #ifdef EDGES
   float lm = lum( m ), ln = lum( n ), ls = lum( s ), le = lum( e ), lw = lum( w );
   float hi = max( lm, max( max( ln, ls ), max( le, lw ) ) );
@@ -196,13 +202,10 @@ vec3 look( vec2 p ) {
     // details thinner than a pixel
     float around = ( 2.0 * ( ln + ls + le + lw ) + lnw + lne + lsw + lse ) / 12.0;
     float thin = smoothstep( 0.0, 1.0, clamp( abs( around - lm ) / range, 0.0, 1.0 ) );
-    return tap( p + side * max( shift, thin * thin * 0.6 ) );
+    c = tap( p + side * max( shift, thin * thin * 0.6 ) );
   }
   #endif
-  vec3 lo = min( m, min( min( n, s ), min( e, w ) ) );
-  vec3 top = max( m, max( max( n, s ), max( e, w ) ) );
-  vec3 room = ( top - lo ) * 0.2;
-  return clamp( m + ( m - ( n + s + e + w ) * 0.25 ) * uSharp, lo - room, top + room );
+  return c;
 }
 
 void main() {

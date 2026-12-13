@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import MainMenu from './components/MainMenu';
+import Intro from './components/Intro';
+import { introDone, introWanted } from './components/films';
 import Garage from './components/Garage';
 import Setup, { type RaceSetup } from './components/Setup';
 import Story from './components/Story';
@@ -133,6 +135,8 @@ export default function App() {
   const [save, update] = useSave();
   // a player who opened an invite link or the organizer's LAN address sees multiplayer right away
   const [screen, setScreen] = useState<Screen>(() => (readInviteLink() || isGuestPage() ? 'mp' : 'menu'));
+  // the intro film when the game opens on its main menu (not when it comes back into a LAN room)
+  const [intro, setIntro] = useState<'on' | 'leaving' | 'off'>(() => (screen === 'menu' && !savedSession() && introWanted(save) ? 'on' : 'off'));
   const [config, setConfig] = useState<RaceConfig | null>(null);
   const [result, setResult] = useState<RaceResult | null>(null);
   const [passed, setPassed] = useState<boolean | null>(null);
@@ -179,6 +183,7 @@ export default function App() {
       // never yank a player out of a running race or a lobby
       if (screenRef.current === 'race' || screenRef.current === 'lobby') return;
       setJoinHost(route.host ?? null);
+      setIntro('off');
       setScreen('mp');
     };
     void api.takeLaunchRoute().then(go);
@@ -276,7 +281,7 @@ export default function App() {
 
   return (
     <div className="h-full w-full overflow-hidden">
-      {screen === 'menu' && (
+      {screen === 'menu' && intro !== 'on' && (
         <MainMenu
           save={save}
           update={update}
@@ -343,6 +348,16 @@ export default function App() {
           onStory={config.storyLevel ? () => setScreen('story') : null}
           onMenu={online ? leaveOnline : () => setScreen('menu')}
           onGarage={() => setScreen('garage')}
+        />
+      )}
+      {intro !== 'off' && (
+        <Intro
+          muted={save.muted}
+          onLeave={() => {
+            introDone();
+            setIntro('leaving');
+          }}
+          onDone={() => setIntro('off')}
         />
       )}
     </div>

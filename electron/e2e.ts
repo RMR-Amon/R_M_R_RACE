@@ -107,6 +107,20 @@ export async function runE2E(origin: string): Promise<number> {
       await p.click('English');
       await p.click('Close');
     }
+    // the races behind the main menu: the film plays from the app's own files, which answer byte ranges
+    const film = await A.eval<string>(`new Promise((res) => {
+      const t0 = performance.now();
+      const look = async () => {
+        const v = document.querySelector('video');
+        if (v && v.readyState >= 3 && v.currentTime > 0.3) {
+          const r = await fetch(v.currentSrc, { headers: { Range: 'bytes=0-99' } });
+          res(r.status + ' ' + (await r.arrayBuffer()).byteLength + ' ' + v.currentSrc.split('/').pop());
+        } else if (performance.now() - t0 > 20000) res('not playing: ' + (v ? v.readyState + ' ' + v.currentTime : 'no film'));
+        else setTimeout(look, 100);
+      };
+      look();
+    })`);
+    check('main menu film plays from the app files (byte ranges)', film.startsWith('206 100 '), film);
     check('desktop bridge is available in the page', await A.eval<boolean>('!!window.rmrDesktop && window.rmrDesktop.isDesktop'));
     const lan = await A.eval<{ running: boolean; port: number; primary: string | null }>('window.rmrDesktop.lanInfo()');
     check('LAN server runs in the main process', lan.running, `port ${lan.port}, LAN address ${lan.primary}`);
