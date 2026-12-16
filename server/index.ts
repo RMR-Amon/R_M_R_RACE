@@ -57,6 +57,8 @@ export interface ServerOptions {
   host?: string;
   /** read Windows Firewall and report whether other devices can get in (npm start, the desktop app) */
   firewall?: boolean;
+  /** pages opened on this very computer are the owner's: everything open (npm start with RMR_OWNER=1) */
+  owner?: boolean;
 }
 
 export interface RunningServer {
@@ -147,7 +149,7 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
       res.writeHead(405).end();
       return;
     }
-    serveStatic(distDir, req, res);
+    serveStatic(distDir, req, res, !!opts.owner && isOwnAddress(req.socket.remoteAddress));
   });
 
   // ------------------------------------------------------------------------------------------ WebSocket

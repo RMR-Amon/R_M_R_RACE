@@ -4,6 +4,8 @@
  */
 import * as THREE from 'three';
 import type { Lamp } from './lights';
+import { compiled } from '../shaders';
+import type { Steps } from './steps';
 
 const FULL = /* glsl */ `
 varying vec2 vUv;
@@ -50,15 +52,24 @@ varying vec2 vUv;
 uniform sampler2D tMap;
 void main() { gl_FragColor = texture(tMap, vUv); }`;
 
+const JOIN = /* glsl */ `
+varying vec2 vUv;
+uniform sampler2D tSun, tSky;
+void main() { vec4 s = texture(tSun, vUv); gl_FragColor = vec4(s.r, texture(tSky, vUv).g, s.b, 1.0); }`;
+
 const SKY_DIRS = 14;
+/** the sky is seen through shapes drawn this large: its light has no finer detail, so its own picture needs no more either */
+const SKY_RES = 1024;
 
 export class Bake {
   readonly light: THREE.WebGLRenderTarget;
   readonly neon: THREE.WebGLRenderTarget;
   /** x and z of the corner of the pictures, 1 / their size */
   readonly area: THREE.Vector3;
-  /** a small copy for the cars: 4 bytes per point */
-  readonly small = new Uint8Array(256 * 256 * 4);
+  /** a small copy for the cars: 4 bytes per point (open sky until it has arrived) */
+  readonly small = new Uint8Array(256 * 256 * 4).fill(255);
+  /** the small copy is there */
+  arrived: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly size: number,
@@ -70,8 +81,12 @@ export class Bake {
     this.neon = new THREE.WebGLRenderTarget(1024, 1024, { ...pars, type: THREE.HalfFloatType });
   }
 
-  /** `ground`: what the light falls on; `things`: what can be in its way (both with their baking materials) */
-  run(renderer: THREE.WebGLRenderer, ground: THREE.Scene, things: THREE.Scene, sun: THREE.Vector3, lamps: Lamp[]) {
+  /**
+   * `ground`: what the light falls on; `things`: what can be in its way (both with their baking materials).
+   * Everything is drawn by the graphics chip; only the small copy for the cars comes back. With `later` the
+   * page does not wait for that: see `arrived`.
+   */
+  *run(renderer: THREE.WebGLRenderer, ground: THREE.Scene, things: THREE.Scene, sun: THREE.Vector3, lamps: Lamp[], later: boolean): Steps {
     const { size, half, area } = this;
     const before = { tone: renderer.toneMapping, auto: renderer.autoClear, target: renderer.getRenderTarget(), color: renderer.getClearColor(new THREE.Color()), alpha: renderer.getClearAlpha() };
     renderer.toneMapping = THREE.NoToneMapping;
@@ -81,6 +96,9 @@ export class Bake {
       trash.push(x);
       return x;
     };
+    const full = (fragmentShader: string, uniforms: Record<string, THREE.IUniform>, more: THREE.ShaderMaterialParameters = {}) =>
+      keep(new THREE.ShaderMaterial({ vertexShader: FULL, fragmentShader, uniforms, depthTest: false, depthWrite: false, ...more }));
+    const added = { blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor } as const;
     // heights
     const hs = Math.min(2048, size);
     const height = keep(new THREE.WebGLRenderTarget(hs, hs, { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter }));
@@ -94,33 +112,52 @@ export class Bake {
     top.top = half;
     top.bottom = -half;
     top.updateProjectionMatrix();
-    renderer.setRenderTarget(height);
-    renderer.autoClear = true;
-    renderer.render(ground, top);
 
+    // sun and lamps in full size, the sky, which has no sharp edges, smaller: filling these is most of the work
     const raw = keep(new THREE.WebGLRenderTarget(size, size, { depthBuffer: false }));
+    const soft = keep(new THREE.WebGLRenderTarget(Math.min(size, SKY_RES * 2), Math.min(size, SKY_RES * 2), { depthBuffer: false }));
     const quadGeo = keep(new THREE.BufferGeometry());
     quadGeo.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
-    const seen = keep(
-      new THREE.ShaderMaterial({
-        vertexShader: FULL,
-        fragmentShader: SEEN,
-        uniforms: { tHeight: { value: height.texture }, tDepth: { value: null }, uMat: { value: new THREE.Matrix4() }, uArea: { value: area }, uGain: { value: new THREE.Vector3() }, uBias: { value: 0 }, uBlur: { value: 0 } },
-        blending: THREE.CustomBlending,
-        blendSrc: THREE.OneFactor,
-        blendDst: THREE.OneFactor,
-        depthTest: false,
-        depthWrite: false,
-      }),
+    const seen = full(
+      SEEN,
+      { tHeight: { value: height.texture }, tDepth: { value: null }, uMat: { value: new THREE.Matrix4() }, uArea: { value: area }, uGain: { value: new THREE.Vector3() }, uBias: { value: 0 }, uBlur: { value: 0 } },
+      added,
     );
+    const join = full(JOIN, { tSun: { value: raw.texture }, tSky: { value: soft.texture } });
+    const copy = full(COPY, { tMap: { value: this.light.texture } });
+    const spot = keep(new THREE.ShaderMaterial({ vertexShader: SPOT_VERT, fragmentShader: SPOT_FRAG, uniforms: { uArea: { value: area } }, depthTest: false, side: THREE.DoubleSide, ...added }));
     const quad = new THREE.Mesh(quadGeo, seen);
     quad.frustumCulled = false;
     const flat = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-    renderer.setRenderTarget(raw);
-    renderer.clear();
+
+    const tiny = keep(new THREE.WebGLRenderTarget(256, 256, { depthBuffer: false }));
+    if (later) {
+      // the chip gets its programs and shapes bit by bit before the long work: asked for in the middle of
+      // it, each of them would have to wait until everything before it is drawn
+      renderer.setRenderTarget(tiny);
+      const tools = new THREE.Scene().add(...[seen, join, copy, spot].map((m) => new THREE.Mesh(quadGeo, m)));
+      yield Promise.all([compiled(renderer, tools, flat), compiled(renderer, ground, top), compiled(renderer, things, top)]);
+      renderer.autoClear = true;
+      renderer.setRenderTarget(tiny);
+      renderer.render(tools, flat);
+      yield;
+      const one = new THREE.Scene();
+      for (const m of things.children) {
+        one.children = [m];
+        renderer.render(one, top);
+        yield;
+      }
+    }
+    renderer.setRenderTarget(height);
+    renderer.autoClear = true;
+    renderer.render(ground, top);
+    for (const rt of [raw, soft]) {
+      renderer.setRenderTarget(rt);
+      renderer.clear();
+    }
 
     const bias = new THREE.Matrix4().set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
-    const from = (dir: THREE.Vector3, res: number, gain: THREE.Vector3, blur: number) => {
+    const from = (dir: THREE.Vector3, res: number, gain: THREE.Vector3, blur: number, into: THREE.WebGLRenderTarget) => {
       const depth = new THREE.DepthTexture(res, res, THREE.UnsignedIntType);
       const rt = new THREE.WebGLRenderTarget(res, res, { depthTexture: depth });
       depth.minFilter = depth.magFilter = THREE.NearestFilter;
@@ -155,19 +192,22 @@ export class Bake {
       u.uBias.value = (0.25 + 0.5 * blur) / 3000;
       u.uBlur.value = blur / res;
       renderer.autoClear = false;
-      renderer.setRenderTarget(raw);
+      renderer.setRenderTarget(into);
       renderer.render(quad, flat);
       rt.dispose();
       depth.dispose();
     };
-    from(sun, size, new THREE.Vector3(1, 0, 0), 0.7);
+    yield;
+    from(sun, size, new THREE.Vector3(1, 0, 0), 0.7, raw);
     for (let i = 0; i < SKY_DIRS; i++) {
+      yield;
       // evenly over the sky, more from above
       const y = Math.sqrt(1 - (i + 0.5) / SKY_DIRS) * 0.93 + 0.07;
       const a = i * 2.39996;
       const r = Math.sqrt(Math.max(0, 1 - y * y));
-      from(new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r).normalize(), 1024, new THREE.Vector3(0, 1 / SKY_DIRS, 0), 1.2);
+      from(new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r).normalize(), SKY_RES, new THREE.Vector3(0, 1 / SKY_DIRS, 0), 1.2, soft);
     }
+    yield;
 
     // lamps into the third channel, coloured light into its own picture
     const spots = (list: Lamp[], tone: (l: Lamp) => [number, number, number]) => {
@@ -177,14 +217,13 @@ export class Bake {
       g.setAttribute('spot', new THREE.InstancedBufferAttribute(new Float32Array(list.flatMap((l) => [l.x, l.z, l.r])), 3));
       g.setAttribute('tone', new THREE.InstancedBufferAttribute(new Float32Array(list.flatMap(tone)), 3));
       g.instanceCount = list.length;
-      const m = new THREE.ShaderMaterial({ vertexShader: SPOT_VERT, fragmentShader: SPOT_FRAG, uniforms: { uArea: { value: area } }, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, depthTest: false, side: THREE.DoubleSide });
-      const mesh = new THREE.Mesh(g, m);
+      const mesh = new THREE.Mesh(g, spot);
       mesh.frustumCulled = false;
       if (list.length) renderer.render(mesh, flat);
       g.dispose();
-      m.dispose();
     };
     renderer.autoClear = false;
+    renderer.setRenderTarget(raw);
     spots(lamps.filter((l) => !l.color), (l) => [0, 0, l.power]);
     renderer.setRenderTarget(this.neon);
     renderer.clear();
@@ -194,22 +233,29 @@ export class Bake {
       return [c.r * l.power, c.g * l.power, c.b * l.power];
     });
 
-    const copy = keep(new THREE.ShaderMaterial({ vertexShader: FULL, fragmentShader: COPY, uniforms: { tMap: { value: raw.texture } }, depthTest: false }));
-    quad.material = copy;
-    raw.texture.minFilter = THREE.LinearFilter;
+    quad.material = join;
     renderer.setRenderTarget(this.light);
     renderer.render(quad, flat);
-    const tiny = keep(new THREE.WebGLRenderTarget(256, 256, { depthBuffer: false }));
-    copy.uniforms.tMap.value = this.light.texture;
+    quad.material = copy;
     renderer.setRenderTarget(tiny);
     renderer.render(quad, flat);
-    renderer.readRenderTargetPixels(tiny, 0, 0, 256, 256, this.small);
-
-    for (const t of trash) t.dispose();
     renderer.toneMapping = before.tone;
     renderer.autoClear = before.auto;
     renderer.setClearColor(before.color, before.alpha);
     renderer.setRenderTarget(before.target);
+    const free = () => {
+      for (const t of trash) t.dispose();
+    };
+    if (later) {
+      this.arrived = renderer
+        .readRenderTargetPixelsAsync(tiny, 0, 0, 256, 256, this.small)
+        // (the chip was lost meanwhile: the cars are lit as under the open sky until everything is painted again)
+        .catch(() => undefined)
+        .then(free);
+    } else {
+      renderer.readRenderTargetPixels(tiny, 0, 0, 256, 256, this.small);
+      free();
+    }
   }
 
   /** sun, sky and lamps (0 … 1) at a place */

@@ -12,37 +12,31 @@
  * For races every car also gets two simple shapes (a few thousand triangles, one draw call): they stand
  * in for it in the distance and in the mirrors, and a third one casts its shadow.
  *
+ * cars/shape.ts   works out all the geometry of a car (the slow part, 0.1 – 0.5 s)
+ * cars/works.ts   does that ahead of time in background threads, cars/stock.ts keeps the results
  * cars/core.ts    shared geometry (surfaces, wheels, interior parts, wings, livery painting)
+ * cars/cockpit.ts what is inside: the driver's place, seat, steering wheel, dashboard, roll cage, the cabin
  * cars/closed.ts  GT, rally and road-based hypercars, Group C and the GT40
  * cars/f1.ts      the Formula 1 cars of 1988–2023
  * cars/proto.ts   Le Mans prototypes (LMP1, LMH, LMDh) and the Valkyrie
+ *
+ * This file turns finished geometry into a model in the scene, which takes about a millisecond.
  */
 import * as THREE from 'three';
 import type { CarDef, Quality } from './types';
-import { type Bin, type CarModel, type Ctx, type Layout, type NumStyle, Kit, V, isDark, mergeGeometries, numberTexture, rb, setQuality, softPaint, T, wheelGeometry } from './cars/core';
-import { coarse, setSurf, surfMaterial, turnInside, weld, type CoarsePart, type Surf } from './meshOpt';
-import { SPECS, closedCar } from './cars/closed';
-import { F1_CARS } from './cars/f1';
-import { PROTO_SPECS } from './cars/proto';
+import { type CarModel, V, numberTexture } from './cars/core';
+import { surfMaterial } from './meshOpt';
+import { makeCanvas } from './textures';
+import { shapeCar, unpack, type CarShape, type Pack } from './cars/shape';
+import { readyShape } from './cars/stock';
 
 export type { CarModel } from './cars/core';
-
-const NUM_STYLE: Record<CarDef['body'], NumStyle> = { f1: 'plain', gt: 'panel', proto: 'panel', rally: 'panel', hyper: 'roundel' };
-
-function build(ctx: Ctx): Layout {
-  const id = ctx.def.id;
-  const spec = SPECS[id] ?? PROTO_SPECS[id];
-  if (spec) return closedCar(ctx, spec);
-  const f = F1_CARS[id];
-  if (f) return f(ctx);
-  return closedCar(ctx, SPECS.r8lms);
-}
+export { carParts } from './cars/shape';
 
 let shadowTex: THREE.Texture | null = null;
 function contactShadowTexture() {
   if (shadowTex) return shadowTex;
-  const c = document.createElement('canvas');
-  c.width = c.height = 128;
+  const c = makeCanvas(128, 128);
   const ctx = c.getContext('2d')!;
   const g = ctx.createRadialGradient(64, 64, 6, 64, 64, 64);
   g.addColorStop(0, 'rgba(0,0,0,0.85)');
@@ -54,28 +48,23 @@ function contactShadowTexture() {
   return shadowTex;
 }
 
-/** roughness, metalness, own light and kind of the parts that share one material; colours that do not come with the parts */
-const SURF: Record<Exclude<Bin, 'paint' | 'glass'>, { s: Surf; color?: string }> = {
-  matte: { s: [0.62, 0.15, 0, 0] },
-  carbon: { s: [0.3, 0.45, 0, 0] },
-  chrome: { s: [0.14, 1, 0, 0], color: '#e8eaee' },
-  head: { s: [0.1, 0, 2.1, 0], color: '#fff3d6' },
-  tail: { s: [0.2, 0, 1.5, 1], color: '#ff1a12' },
-  glow: { s: [0.6, 0, 3, 0] },
-  screen: { s: [0.9, 0, 1, 0] },
-  caliper: { s: [0.35, 0.3, 0, 0] },
-  interior: { s: [0.85, 0, 0, 0], color: '#17181c' },
-  tire: { s: [0.9, 0, 0, 0] },
-  rim: { s: [0.28, 0.85, 0, 0] },
+const FINISH = {
+  gloss: { metalness: 0.35, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.06 },
+  satin: { metalness: 0.3, roughness: 0.42, clearcoat: 0.35, clearcoatRoughness: 0.3 },
+  matte: { metalness: 0.15, roughness: 0.62, clearcoat: 0, clearcoatRoughness: 1 },
 };
-/** edges of the cubes in which the simple shapes are measured (car units): from ~28 m, from ~65 m, for the shadow */
-const NEAR_CELL = 0.055;
-const TINY_CELL = 0.12;
-const CAST_CELL = 0.1;
 
-/** `far`: also builds the simple shapes for the distance (races) */
+/**
+ * The model of a car. Its geometry is taken from the car works when it is ready there; otherwise it is
+ * worked out on the spot, which blocks the page (screens therefore wait for `prepareCar` first).
+ * `far`: also builds the simple shapes for the distance (races).
+ */
 export function buildCar(def: CarDef, quality: Quality = 'high', far = false): CarModel {
-  setQuality(quality);
+  return assembleCar(readyShape(def, quality, far) ?? shapeCar(def, quality, far), far);
+}
+
+/** hangs finished geometry into a model */
+export function assembleCar(shape: CarShape, far = !!shape.far): CarModel {
   const root = new THREE.Group();
   const body = new THREE.Group();
   root.add(body);
@@ -84,31 +73,7 @@ export function buildCar(def: CarDef, quality: Quality = 'high', far = false): C
     materials.push(m);
     return m;
   };
-  const paint = softPaint(def.color);
-  const accent = softPaint(def.accent);
-  // a dark accent on dark paint would vanish: use a lighter grey for trims then
-  const trim = isDark(accent) && isDark(paint) ? '#3a3d45' : accent;
-  const kit = new Kit();
-  const ctx: Ctx = {
-    def,
-    kit,
-    paint,
-    accent,
-    trim,
-    glow: def.glow ?? null,
-    exhausts: [],
-    decals: [],
-    finish: 'gloss',
-    num: { n: def.num, style: NUM_STYLE[def.body], fg: '#111216', bg: '#f4f4f2' },
-  };
-  const L = build(ctx);
-
-  const finish = {
-    gloss: { metalness: 0.35, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.06 },
-    satin: { metalness: 0.3, roughness: 0.42, clearcoat: 0.35, clearcoatRoughness: 0.3 },
-    matte: { metalness: 0.15, roughness: 0.62, clearcoat: 0, clearcoatRoughness: 1 },
-  }[ctx.finish];
-  const paintMat = track(new THREE.MeshPhysicalMaterial({ vertexColors: true, ...finish }));
+  const paintMat = track(new THREE.MeshPhysicalMaterial({ vertexColors: true, ...FINISH[shape.finish] }));
   const glassMat = track(
     new THREE.MeshPhysicalMaterial({
       color: '#1a2833',
@@ -123,120 +88,69 @@ export function buildCar(def: CarDef, quality: Quality = 'high', far = false): C
   );
   const surf = surfMaterial();
   const partsMat = track(surf.material);
-  const caliper = new THREE.Color(typeof L.calipers === 'string' ? L.calipers : (def.glow ?? (isDark(accent) ? '#dc2626' : accent)));
-  const colorOf = (bin: keyof typeof SURF) => (bin === 'caliper' ? caliper : bin === 'glow' ? new THREE.Color(def.glow ?? '#ffffff') : SURF[bin].color ? new THREE.Color(SURF[bin].color) : undefined);
-  const dress = (geo: THREE.BufferGeometry, bin: keyof typeof SURF) => setSurf(geo, SURF[bin].s, colorOf(bin));
   const detail: THREE.Object3D[] = [];
-  /** what the simple shapes are measured from, in the space of the body */
-  const shape: CoarsePart[] = [];
-  const width = L.width;
+  const { width, length } = shape;
 
   // ---- wheels: holder (position, mirror, steering) > spinner (rolls)
   const frontPivots: THREE.Object3D[] = [];
   const wheels: THREE.Object3D[] = [];
   const rearWheels: THREE.Vector3[] = [];
-  for (const [ws, isFront] of [
-    [L.front, true],
-    [L.rear, false],
-  ] as const) {
-    const g = wheelGeometry(ws.r, ws.w, isFront ? L.wheel : { ...L.wheel, ...L.rearWheel });
-    const parts = [dress(g.tire.clone(), 'tire'), dress(g.rim.clone(), 'rim')];
-    const wheelGeo = weld(mergeGeometries(parts, false)!);
-    wheelGeo.computeBoundingSphere();
-    parts.forEach((x) => x.dispose());
+  shape.wheels.forEach((w, axle) => {
+    const geo = unpack(w.geo);
+    const caliper = w.caliper ? unpack(w.caliper) : null;
     for (const side of [-1, 1]) {
       const holder = new THREE.Group();
-      holder.position.set(side * ws.track, ws.r, ws.z);
+      holder.position.set(side * w.track, w.r, w.z);
       if (side < 0) holder.scale.x = -1;
       const spin = new THREE.Group();
-      const wheel = new THREE.Mesh(wheelGeo, partsMat);
+      const wheel = new THREE.Mesh(geo, partsMat);
       wheel.name = 'wheel';
       wheel.castShadow = !far;
       spin.add(wheel);
       holder.add(spin);
+      if (caliper) holder.add(new THREE.Mesh(caliper, partsMat));
       wheels.push(spin);
       detail.push(holder);
-      holder.updateMatrix();
-      shape.push({ geo: wheelGeo, matrix: holder.matrix.clone() });
-      if (L.calipers !== false) {
-        const R = ws.r * (L.wheel.bead ?? 0.69);
-        const cal = rb(0.07, R * 0.55, R * 0.42, 0.02, 1);
-        const m = new THREE.Matrix4().makeRotationX(0.75).multiply(T(ws.w * 0.25 - 0.06, R * 0.55, 0));
-        if (isFront) {
-          const own = cal.index ? cal.toNonIndexed() : cal;
-          for (const name of Object.keys(own.attributes)) if (name !== 'position' && name !== 'normal') own.deleteAttribute(name);
-          const cm = new THREE.Mesh(weld(dress(own, 'caliper')), partsMat);
-          cm.applyMatrix4(m);
-          holder.add(cm);
-        } else {
-          kit.add('caliper', cal, null, T(side * ws.track, ws.r, ws.z, 0, 0, 0, side, 1, 1).multiply(m));
-        }
-      }
       body.add(holder);
-      if (isFront) frontPivots.push(holder);
-      else rearWheels.push(V(side * ws.track, 0, ws.z));
+      if (axle === 0) frontPivots.push(holder);
+      else rearWheels.push(V(side * w.track, 0, w.z));
     }
-  }
+  });
 
   // ---- static parts: lacquer, glass, and everything else in one
-  const rest: THREE.BufferGeometry[] = [];
-  const add = (name: string, geo: THREE.BufferGeometry, mat: THREE.Material, solid: boolean) => {
-    weld(geo).computeBoundingSphere();
-    const mesh = new THREE.Mesh(geo, mat);
+  const add = (name: string, pack: Pack | null, mat: THREE.Material, solid: boolean) => {
+    if (!pack) return;
+    const mesh = new THREE.Mesh(unpack(pack), mat);
     mesh.name = name;
     mesh.castShadow = solid && !far;
     mesh.receiveShadow = solid;
+    if (!solid) mesh.renderOrder = 2;
     body.add(mesh);
     detail.push(mesh);
-    return mesh;
   };
-  for (const bin of kit.bins()) {
-    const geo = kit.geometry(bin);
-    if (!geo) continue;
-    if (bin === 'glow' && !def.glow) geo.dispose();
-    else if (bin === 'paint') {
-      add('paint', geo, paintMat, true);
-      shape.push({ geo, surf: [0.24, 0.3, 0, -1] });
-    } else if (bin === 'glass') {
-      add('glass', geo, glassMat, false).renderOrder = 2;
-      // from afar the windows are dark and shiny, nobody sees the seats behind them
-      shape.push({ geo, surf: [0.08, 0.3, 0, 0], color: new THREE.Color('#0d141b') });
-    } else {
-      // the cabin floor is seen from inside: turned around it can share the mesh
-      if (bin === 'interior') turnInside(geo);
-      dress(geo, bin);
-      rest.push(geo);
-    }
+  add('paint', shape.paint, paintMat, true);
+  add('glass', shape.glass, glassMat, false);
+  add('parts', shape.parts, partsMat, true);
+  if (shape.decal) {
+    const { n, style, fg, bg } = shape.num;
+    const decal = track(
+      new THREE.MeshStandardMaterial({
+        map: numberTexture(n, style, fg, bg),
+        transparent: true,
+        roughness: 0.4,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+      }),
+    );
+    const mesh = new THREE.Mesh(unpack(shape.decal), decal);
+    mesh.name = 'number';
+    body.add(mesh);
+    detail.push(mesh);
   }
-  const all = mergeGeometries(rest, false);
-  if (all) {
-    add('parts', all, partsMat, true);
-    shape.push({ geo: all });
-  }
-  rest.forEach((x) => x.dispose());
-  if (ctx.decals.length && ctx.num.n > 0) {
-    const geo = mergeGeometries(ctx.decals, false);
-    if (geo) {
-      const decal = track(
-        new THREE.MeshStandardMaterial({
-          map: numberTexture(ctx.num.n, ctx.num.style, ctx.num.fg, ctx.num.bg),
-          transparent: true,
-          roughness: 0.4,
-          polygonOffset: true,
-          polygonOffsetFactor: -2,
-        }),
-      );
-      const mesh = new THREE.Mesh(geo, decal);
-      mesh.name = 'number';
-      body.add(mesh);
-      detail.push(mesh);
-    }
-  }
-  ctx.decals.forEach((d) => d.dispose());
 
   // soft contact shadow grounds the car even where the shadow map is coarse
   const contact = new THREE.Mesh(
-    new THREE.PlaneGeometry(width * 1.35, L.length * 1.12),
+    new THREE.PlaneGeometry(width * 1.35, length * 1.12),
     track(new THREE.MeshBasicMaterial({ map: contactShadowTexture(), transparent: true, depthWrite: false, color: '#000000', opacity: 0.6 })),
   );
   contact.rotation.x = -Math.PI / 2;
@@ -245,31 +159,27 @@ export function buildCar(def: CarDef, quality: Quality = 'high', far = false): C
   contact.name = 'contact';
   root.add(contact);
 
-  const [sx, sy, sz, ds] = L.seat;
-  const seat = V(sx, sy, sz);
+  const { at, wheel, feet } = shape.seat;
+  const seat = { ...shape.seat, at: V(...at), wheel: V(...wheel), feet: V(...feet) };
   // the driver gets in on their own side (the left one for a central seat)
-  const door = V((sx < 0 ? -1 : 1) * (width / 2 + 0.8), 0, sz + 0.2);
-  const exhausts = ctx.exhausts.length ? ctx.exhausts : [V(0, 0.4, -L.length / 2 - 0.1)];
+  const door = V((seat.at.x < 0 ? -1 : 1) * (width / 2 + 0.8), 0, seat.at.z);
 
   // ---- the simple shapes
   let simple: CarModel['far'] = null;
-  if (far) {
-    // an open cockpit: the helmet is what can be seen of the driver
-    if (def.body === 'f1') shape.push({ geo: new THREE.IcosahedronGeometry(0.15 * ds, 2), matrix: T(sx, sy + 0.66 * ds, sz - 0.08), surf: [0.3, 0.1, 0, 0], color: new THREE.Color(accent) });
-    const make = (cell: number, sink = 0) => {
-      const m = new THREE.Mesh(coarse(shape, cell, sink), partsMat);
+  if (far && shape.far) {
+    const make = (name: string, pack: Pack) => {
+      const m = new THREE.Mesh(unpack(pack), partsMat);
+      m.name = name;
       m.visible = false;
       body.add(m);
       return m;
     };
-    simple = { near: make(NEAR_CELL), tiny: make(TINY_CELL), caster: make(CAST_CELL, 0.05) };
-    simple.near.name = 'far';
-    simple.tiny.name = 'tiny';
-    simple.caster.name = 'caster';
+    simple = { near: make('far', shape.far.near), tiny: make('tiny', shape.far.tiny), caster: make('caster', shape.far.caster) };
     simple.near.receiveShadow = simple.tiny.receiveShadow = true;
     simple.caster.castShadow = true;
   }
-  return { root, body, frontPivots, wheels, wheelRadius: L.rear.r, length: L.length, width, exhausts, rearWheels, seat, door, driverScale: ds, materials, surf: surf.uniforms, detail, far: simple };
+  const exhausts = shape.exhausts.map((e) => ({ at: V(...e.at), dir: V(...e.dir), r: e.r }));
+  return { root, body, frontPivots, wheels, wheelRadius: shape.wheelRadius, length, width, exhausts, rearWheels, seat, door, materials, surf: surf.uniforms, detail, far: simple };
 }
 
 /** 0 the whole car, 1 the simple shape, 2 the simplest one */

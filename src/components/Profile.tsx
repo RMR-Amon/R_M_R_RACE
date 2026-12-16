@@ -1,8 +1,14 @@
-import { useEffect, useState } from 'react';
-import { ScreenShell, TopBar } from './ui';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Page, ScreenShell, TopBar } from './ui';
 import AbilityIcon from './AbilityIcon';
-import { t, useLang, type TKey } from '../i18n';
+import PhotoEditor from './PhotoEditor';
+import { PlayerCard } from './PlayerCard';
+import { GAME_PHOTOS, myPhotoSrc } from './profilePhotos';
+import { profileFromSave } from './multiplayer/common';
+import { fmtNum, t, useLang, type TKey } from '../i18n';
 import type { SaveData } from '../store/save';
+import { ownPhoto, setOwnPhoto } from '../store/photo';
+import { CARD_STYLES, NAME_STYLES, PHOTO_IDS, cleanCardStyle, cleanNameStyle, isOwnPhoto, photoIdOf } from '../data/profileLook';
 import { AVATARS } from '../net/protocol';
 import { levelOf, levelProgress, xpForLevel } from '../data/progress';
 import { ABILITY_IDS, PERKS, PERK_SLOTS, cleanPerks, type PerkId } from '../game/combat/config';
@@ -28,6 +34,8 @@ export default function Profile({ save, update, onBack }: Props) {
   useLang();
   const lv = levelOf(save.xp);
   const prog = levelProgress(save.xp);
+  const top = lv >= 999;
+  const me = profileFromSave(save);
   const [perkNote, setPerkNote] = useState(false);
 
   const togglePerk = (id: PerkId) => {
@@ -47,54 +55,81 @@ export default function Profile({ save, update, onBack }: Props) {
   };
 
   return (
-    <ScreenShell>
-      <TopBar title={t('profile.title')} onBack={onBack} />
-      <div className="mx-auto max-w-6xl space-y-6 px-4 pb-16 sm:px-8">
-        {/* ---- who: avatar, name, level */}
-        <section className="panel grid gap-5 p-4 sm:grid-cols-[auto_1fr] sm:p-6">
-          <div className="grid h-24 w-24 place-items-center rounded-3xl bg-gradient-to-br from-pink-500/40 to-violet-600/40 text-6xl ring-2 ring-white/20 sm:h-28 sm:w-28">
-            {save.avatar}
-          </div>
-          <div className="min-w-0 space-y-3">
-            <label className="block">
-              <span className="mb-1 block text-xs font-bold uppercase tracking-wider text-white/60">{t('profile.name')}</span>
+    <ScreenShell bar={<TopBar title={t('profile.title')} onBack={onBack} />}>
+      <Page width="max-w-6xl" className="space-y-6">
+        {/* ---- who: how others see the player, and everything that can be changed about it */}
+        <section className="grid gap-5 lg:grid-cols-[18.5rem_minmax(0,1fr)]">
+          <aside className="mx-auto w-full max-w-[18.5rem] space-y-3 lg:sticky lg:top-6 lg:self-start">
+            <PlayerCard player={me} src={myPhotoSrc(save.photo)} foot={<div className="bg-emerald-400 px-2 py-1 text-center text-[11px] font-black uppercase tracking-wider text-black">✓ {t('lobby.ready')}</div>} />
+            <p className="text-center text-xs text-white/50">{t('profile.card')}</p>
+            <div className="panel p-4">
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="font-display text-2xl">{t('profile.level', { n: lv })}</span>
+                <span className="text-right text-xs font-bold text-white/60">{top ? t('profile.maxLevel') : t('profile.xp', { xp: fmtNum(save.xp), next: fmtNum(xpForLevel(lv + 1)) })}</span>
+              </div>
+              <div className="mt-1.5 h-3 overflow-hidden rounded-full bg-white/10 ring-1 ring-white/10">
+                <div className="h-full rounded-full bg-gradient-to-r from-amber-300 to-pink-500" style={{ width: `${top ? 100 : Math.round(prog * 100)}%` }} />
+              </div>
+              <div className="mt-2 truncate text-[11px] text-white/40">
+                {t('profile.id')}: <span className="font-mono">{save.uid}</span>
+              </div>
+            </div>
+          </aside>
+
+          <div className="min-w-0 space-y-4">
+            <Block title={t('profile.name')}>
               <input
+                id="profile-name"
                 value={save.netName}
                 maxLength={NAME_MAX}
                 placeholder={t('mp.defaultName')}
+                aria-label={t('profile.name')}
                 onChange={(e) => {
                   const v = e.target.value.slice(0, NAME_MAX);
                   update((s) => ({ ...s, netName: v }));
                 }}
-                className="w-full max-w-sm rounded-2xl bg-white/10 px-4 py-2.5 font-bold outline-none ring-1 ring-white/15 placeholder:text-white/35 focus:ring-2 focus:ring-pink-400"
+                className="w-full rounded-2xl bg-white/10 px-4 py-2.5 text-lg font-bold outline-none ring-1 ring-white/15 placeholder:text-white/35 focus:ring-2 focus:ring-pink-400"
               />
-            </label>
-            <div>
-              <div className="flex items-baseline justify-between gap-3">
-                <span className="font-display text-2xl">{t('profile.level', { n: lv })}</span>
-                <span className="text-xs font-bold text-white/60">{t('profile.xp', { xp: save.xp, next: xpForLevel(lv + 1) })}</span>
+            </Block>
+
+            <Photos save={save} update={update} />
+
+            <Block title={t('profile.nameStyle')}>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {NAME_STYLES.map((s) => (
+                  <Look key={s.id} on={cleanNameStyle(save.nameStyle, lv) === s.id} from={s.level} level={lv} onPick={() => update((x) => ({ ...x, nameStyle: s.id }))} className="bg-white/5 px-3 py-2 hover:bg-white/10">
+                    <span className={`name-${s.id} block truncate font-display text-lg leading-tight`}>{me.name}</span>
+                    <span className="block text-[11px] font-bold text-white/55">{t(`look.${s.id}` as TKey)}</span>
+                  </Look>
+                ))}
               </div>
-              <div className="mt-1 h-3 overflow-hidden rounded-full bg-white/10 ring-1 ring-white/10">
-                <div className="h-full rounded-full bg-gradient-to-r from-amber-300 to-pink-500" style={{ width: `${Math.round(prog * 100)}%` }} />
+            </Block>
+
+            <Block title={t('profile.cardStyle')}>
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 xl:grid-cols-5">
+                {CARD_STYLES.map((s) => (
+                  <Look key={s.id} on={cleanCardStyle(save.cardStyle, lv) === s.id} from={s.level} level={lv} onPick={() => update((x) => ({ ...x, cardStyle: s.id }))} className={`pcard card-${s.id} h-20 overflow-hidden`}>
+                    <span className="pcard-wall absolute inset-0 mix-blend-screen" aria-hidden />
+                    <span className="absolute inset-x-0 bottom-0 bg-black/45 px-2 py-1 text-center font-display text-xs">{t(`look.${s.id}` as TKey)}</span>
+                  </Look>
+                ))}
               </div>
-            </div>
-            <div className="text-xs text-white/40">
-              {t('profile.id')}: <span className="font-mono">{save.uid}</span>
-            </div>
-          </div>
-          <div className="sm:col-span-2">
-            <span className="mb-2 block text-xs font-bold uppercase tracking-wider text-white/60">{t('profile.avatar')}</span>
-            <div className="flex flex-wrap gap-2">
-              {AVATARS.map((a) => (
-                <button
-                  key={a}
-                  onClick={() => update((s) => ({ ...s, avatar: a }))}
-                  className={`grid h-11 w-11 place-items-center rounded-2xl text-2xl ring-2 transition ${save.avatar === a ? 'scale-110 bg-white/20 ring-pink-400' : 'bg-white/5 ring-white/10 hover:bg-white/10'}`}
-                >
-                  {a}
-                </button>
-              ))}
-            </div>
+            </Block>
+
+            <Block title={t('profile.avatar')} hint={t('profile.avatarHint')}>
+              <div className="flex flex-wrap gap-2">
+                {AVATARS.map((a) => (
+                  <button
+                    key={a}
+                    onClick={() => update((s) => ({ ...s, avatar: a }))}
+                    aria-pressed={save.avatar === a}
+                    className={`grid h-11 w-11 place-items-center rounded-2xl text-2xl ring-2 transition ${save.avatar === a ? 'scale-110 bg-white/20 ring-pink-400' : 'bg-white/5 ring-white/10 hover:bg-white/10'}`}
+                  >
+                    {a}
+                  </button>
+                ))}
+              </div>
+            </Block>
           </div>
         </section>
 
@@ -177,8 +212,95 @@ export default function Profile({ save, update, onBack }: Props) {
             </div>
           )}
         </section>
-      </div>
+      </Page>
     </ScreenShell>
+  );
+}
+
+/** one thing about the player that can be changed */
+function Block({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
+  return (
+    <section className="panel p-4 sm:p-5">
+      <h2 className="text-xs font-bold uppercase tracking-wider text-white/60">{title}</h2>
+      {hint && <p className="mt-0.5 text-xs text-white/45">{hint}</p>}
+      <div className="mt-2.5">{children}</div>
+    </section>
+  );
+}
+
+/** a style to pick; one that is not open yet says from which level it is */
+function Look({ on, from, level, onPick, className, children }: { on: boolean; from: number; level: number; onPick: () => void; className: string; children: ReactNode }) {
+  const locked = from > level;
+  return (
+    <button
+      onClick={onPick}
+      disabled={locked}
+      aria-pressed={on}
+      className={`relative min-w-0 rounded-2xl text-left transition ${on ? 'ring-2 ring-pink-400 ring-offset-2 ring-offset-[#0b0820]' : 'ring-1 ring-white/10'} ${className}`}
+    >
+      {children}
+      {locked && (
+        <span className="absolute inset-0 grid place-items-center rounded-2xl bg-[#0b0820]/70 text-center text-[11px] font-black text-white/85">
+          <span>
+            🔒
+            <br />
+            {t('profile.fromLevel', { n: from })}
+          </span>
+        </span>
+      )}
+    </button>
+  );
+}
+
+/** the photo: one of the game's, one from the device (cut to a circle) or none */
+function Photos({ save, update }: { save: SaveData; update: Props['update'] }) {
+  const input = useRef<HTMLInputElement>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const own = ownPhoto();
+  const pick = (photo: string) => update((s) => ({ ...s, photo }));
+  const ring = (on: boolean) => `relative h-16 w-16 shrink-0 overflow-hidden rounded-full transition ${on ? 'scale-105 ring-4 ring-pink-400' : 'ring-2 ring-white/15 hover:ring-white/50'}`;
+  return (
+    <Block title={t('profile.photo')} hint={t('profile.photoHint')}>
+      <div className="flex flex-wrap items-center gap-3">
+        <button onClick={() => input.current?.click()} className="btn-primary !px-4 !py-2.5 !text-sm">
+          📷 {t('profile.upload')}
+        </button>
+        <input
+          ref={input}
+          type="file"
+          accept="image/*"
+          hidden
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = '';
+            if (f) setFile(f);
+          }}
+        />
+        <button onClick={() => pick('')} title={t('profile.noPhoto')} aria-label={t('profile.noPhoto')} aria-pressed={!save.photo} className={`${ring(!save.photo)} grid place-items-center bg-gradient-to-br from-pink-500/40 to-violet-600/40 text-3xl`}>
+          {save.avatar}
+        </button>
+        {own && (
+          <button onClick={() => pick(photoIdOf(own))} title={t('profile.ownPhoto')} aria-label={t('profile.ownPhoto')} aria-pressed={isOwnPhoto(save.photo)} className={ring(isOwnPhoto(save.photo))}>
+            <img src={own} alt="" draggable={false} className="h-full w-full object-cover" />
+          </button>
+        )}
+        {PHOTO_IDS.map((id, i) => (
+          <button key={id} onClick={() => pick(id)} aria-label={`${t('profile.photo')} ${i + 1}`} aria-pressed={save.photo === id} className={ring(save.photo === id)}>
+            <img src={GAME_PHOTOS[id]} alt="" draggable={false} loading="lazy" className="h-full w-full object-cover" />
+          </button>
+        ))}
+      </div>
+      {file && (
+        <PhotoEditor
+          file={file}
+          onClose={() => setFile(null)}
+          onSave={(data) => {
+            if (setOwnPhoto(data)) pick(photoIdOf(data));
+            setFile(null);
+          }}
+        />
+      )}
+    </Block>
   );
 }
 

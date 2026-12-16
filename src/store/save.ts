@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CARS, carId } from '../data/cars';
 import { DEFAULT_LOOK } from '../data/cosmetics';
 import { detectLang, setLang, type Lang } from '../i18n';
@@ -6,6 +6,9 @@ import type { Accessory, Difficulty, DriverLook, Paint, Quality } from '../game/
 import { cleanPerks, type PerkId } from '../game/combat/config';
 import { DEFAULT_BINDINGS, cleanBindings, type Bindings } from '../game/bindings';
 import { HISTORY_MAX, type MatchRecord } from '../data/progress';
+import { isOwnPhoto, isPhotoData, isPhotoId, photoIdOf } from '../data/profileLook';
+import { OWNER, ownerChange, ownerView } from './owner';
+import { ownPhoto, setOwnPhoto } from './photo';
 import { migratePlain, secureGet, secureSet, sealTransfer, unsealTransfer } from './secure';
 
 export interface SaveData {
@@ -39,6 +42,11 @@ export interface SaveData {
   /** the player's own id: random, made once on this device, never derived from the name */
   uid: string;
   avatar: string;
+  /** photo: one of the game's (PHOTO_IDS), the player's own ("c…", see photo.ts) or '' for the avatar */
+  photo: string;
+  /** style of the name and of the lobby card (data/profileLook.ts); '' until one is chosen */
+  nameStyle: string;
+  cardStyle: string;
   xp: number;
   /** metres driven and hits landed in all races */
   distance: number;
@@ -95,6 +103,9 @@ const DEFAULT: SaveData = {
   touchControls: 'arrows',
   uid: '',
   avatar: '🏎️',
+  photo: '',
+  nameStyle: '',
+  cardStyle: '',
   xp: 0,
   distance: 0,
   hits: 0,
@@ -120,10 +131,21 @@ interface GarageTransfer {
   driver: DriverLook;
   ownedAccessories: Accessory[];
   netName: string;
+  /** how the player looks to others (not in garages of games before 2.2) */
+  avatar?: string;
+  nameStyle?: string;
+  cardStyle?: string;
+  photo?: string;
+  /** the player's own photo itself */
+  photoData?: string;
 }
 
-/** the sealed garage of this save, for an address hash */
-export function exportGarage(s: SaveData): string {
+/** the stored save behind the owner's view (owner.ts) */
+let real: SaveData | null = null;
+
+/** the sealed garage of this save, for an address hash (the owner's gifts stay on this page) */
+export function exportGarage(view: SaveData): string {
+  const s = real ?? view;
   const g: GarageTransfer = {
     owned: s.owned,
     paints: s.paints,
@@ -131,6 +153,11 @@ export function exportGarage(s: SaveData): string {
     driver: s.driver,
     ownedAccessories: s.ownedAccessories,
     netName: s.netName,
+    avatar: s.avatar,
+    nameStyle: s.nameStyle,
+    cardStyle: s.cardStyle,
+    photo: s.photo,
+    photoData: isOwnPhoto(s.photo) ? (ownPhoto() ?? undefined) : undefined,
   };
   return encodeURIComponent(sealTransfer(TRANSFER, g));
 }
@@ -190,8 +217,14 @@ function mergeGarage(data: SaveData, g: GarageTransfer): SaveData {
   const accessories = [...data.ownedAccessories];
   if (Array.isArray(g.ownedAccessories)) for (const a of g.ownedAccessories) if (typeof a === 'string' && !accessories.includes(a)) accessories.push(a);
   garageImport = { added, total: owned.length };
+  // the photo arrives with its picture; one that does not match is left out
+  const photo = isOwnPhoto(g.photo) ? (isPhotoData(g.photoData) && photoIdOf(g.photoData) === g.photo && setOwnPhoto(g.photoData) ? g.photo : '') : isPhotoId(g.photo) ? g.photo : '';
   return {
     ...data,
+    avatar: typeof g.avatar === 'string' && g.avatar ? g.avatar.slice(0, 8) : data.avatar,
+    nameStyle: typeof g.nameStyle === 'string' && g.nameStyle ? g.nameStyle.slice(0, 16) : data.nameStyle,
+    cardStyle: typeof g.cardStyle === 'string' && g.cardStyle ? g.cardStyle.slice(0, 16) : data.cardStyle,
+    photo: photo || data.photo,
     owned,
     paints,
     ownedAccessories: accessories,
@@ -247,6 +280,10 @@ function cleanProfileData(d: SaveData): SaveData {
     ...d,
     uid: typeof d.uid === 'string' && /^[0-9a-f]{16}$/.test(d.uid) ? d.uid : newUid(),
     avatar: typeof d.avatar === 'string' && d.avatar ? d.avatar : DEFAULT.avatar,
+    // an own photo only counts while its picture is on this device
+    photo: isPhotoId(d.photo) && (!isOwnPhoto(d.photo) || (ownPhoto() !== null && photoIdOf(ownPhoto()!) === d.photo)) ? d.photo : '',
+    nameStyle: typeof d.nameStyle === 'string' ? d.nameStyle : '',
+    cardStyle: typeof d.cardStyle === 'string' ? d.cardStyle : '',
     xp: count(d.xp),
     distance: count(d.distance),
     hits: count(d.hits),
@@ -257,7 +294,7 @@ function cleanProfileData(d: SaveData): SaveData {
 }
 
 export function useSave() {
-  const [save, setSave] = useState<SaveData>(() => {
+  const [stored, setStored] = useState<SaveData>(() => {
     let s = load();
     const g = takeGarageFromUrl();
     if (g) s = mergeGarage(s, g);
@@ -266,10 +303,13 @@ export function useSave() {
   });
 
   useEffect(() => {
-    setLang(save.lang);
-    secureSet(SAVE_NAME, save);
-  }, [save]);
+    if (OWNER) real = stored;
+    setLang(stored.lang);
+    secureSet(SAVE_NAME, stored);
+  }, [stored]);
 
-  const update = useCallback((fn: (s: SaveData) => SaveData) => setSave((s) => fn(s)), []);
+  // the owner's localhost sees the same save with everything open (owner.ts)
+  const save = useMemo(() => (OWNER ? ownerView(stored) : stored), [stored]);
+  const update = useCallback((fn: (s: SaveData) => SaveData) => setStored((s) => (OWNER ? ownerChange(s, fn(ownerView(s))) : fn(s))), []);
   return [save, update] as const;
 }

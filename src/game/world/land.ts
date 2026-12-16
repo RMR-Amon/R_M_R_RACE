@@ -8,6 +8,7 @@ import { CURB_W, type Track } from '../track';
 import type { ThemeId } from '../types';
 import { Noise, mix, smooth } from './noise';
 import { riverOf, type RiverPoint } from './river';
+import type { Steps } from './steps';
 
 export const CELL = 4;
 /** the lattice reaches this far from the middle of the map */
@@ -96,6 +97,7 @@ export class Land {
   private readonly pave = new Float32Array(N * N);
   private readonly seaLine = new Float32Array(64);
   private readonly base: Float32Array;
+  private readonly seed: number;
   readonly meshes: THREE.Mesh[] = [];
   readonly covers: THREE.Mesh[] = [];
 
@@ -104,6 +106,7 @@ export class Land {
     map: MapDef,
     place: ThemeId,
   ) {
+    this.seed = map.seed;
     const form = (this.form = FORMS[place]);
     this.noise = new Noise(map.seed);
     this.waterY = -WATER;
@@ -114,7 +117,11 @@ export class Land {
       this.findShore();
     } else this.sea = null;
     this.base = this.roadLevels();
+  }
 
+  /** works out the ground, piece by piece */
+  *build(): Steps {
+    const { track, form } = this;
     // ---- how far every point is from the road, and how high that road is
     const roadY = new Float32Array(N * N);
     const open = new Float32Array(N * N).fill(FAR_AWAY);
@@ -129,7 +136,7 @@ export class Land {
       const R = 84;
       const splat = (x: number, z: number, y: number, edge: number, inside: boolean, near: boolean) => {
         this.around(x, z, R, (i, dx, dz) => {
-          const d = Math.hypot(dx, dz) - edge;
+          const d = Math.sqrt(dx * dx + dz * dz) - edge;
           if (d < this.dist[i]) this.dist[i] = d;
           if (inside) return;
           if (d < open[i]) {
@@ -143,12 +150,15 @@ export class Land {
         const s = track.samples[k];
         const edge = track.halfWidth + CURB_W + Math.max(track.extraAt(k, -1), track.extraAt(k, 1));
         splat(s.x, s.z, s.y, edge, rock && track.tunnelAt(s.d, -MOUTH) >= 0, rock && track.tunnelAt(s.d, 70) >= 0);
+        if (k % 60 === 59) yield;
       }
       for (const sc of track.shortcuts) for (const p of sc.pts) splat(p.x, p.z, p.y, sc.halfWidth + 1.4, false, false);
     }
 
+    yield;
     // ---- natural ground, levelled towards the road
     for (let i = 0; i < N * N; i++) {
+      if (i % (N * 30) === 0) yield;
       const x = this.x(i);
       const z = this.z(i);
       const d = open[i];
@@ -158,8 +168,11 @@ export class Land {
       this.pave[i] = form.pave ? smooth(form.pave + 3, form.pave - 3, d) : 0;
     }
     if (rock) for (const t of track.tunnels) this.raise(t.d0, t.d1, away);
-    this.carve(open, map.seed);
-    this.mesh();
+    yield;
+    this.carve(open, this.seed);
+    yield;
+    yield* this.mesh();
+    yield* this.farLand();
   }
 
   x = (i: number) => (i % N) * CELL - HALF;
@@ -351,8 +364,10 @@ export class Land {
     if (Math.max(Math.abs(x), Math.abs(z)) < HALF) return this.at(x, z);
     let y = this.natural(x, z, FAR_AWAY);
     for (const p of this.river) {
-      const d = Math.hypot(p.x - x, p.z - z) - p.w;
-      if (d < 120) y = Math.min(y, d < 0 ? this.waterY - 2 : this.waterY + d * 0.5);
+      const q = (p.x - x) ** 2 + (p.z - z) ** 2;
+      if (q >= (p.w + 120) ** 2) continue;
+      const d = Math.sqrt(q) - p.w;
+      y = Math.min(y, d < 0 ? this.waterY - 2 : this.waterY + d * 0.5);
     }
     const sea = this.seaward(x, z);
     if (sea > -120) y = Math.min(y, sea > 0 ? this.waterY - 4 : this.waterY - sea * 0.35);
@@ -381,7 +396,7 @@ export class Land {
 
   // ---------------------------------------------------------------- shapes
 
-  private mesh() {
+  private *mesh(): Steps {
     const { h } = this;
     const B = 25;
     const at = (i: number, k: number) => h[Math.max(0, Math.min(N - 1, k)) * N + Math.max(0, Math.min(N - 1, i))];
@@ -394,6 +409,7 @@ export class Land {
     };
     for (let ck = 0; ck + 1 < N; ck += B)
       for (let ci = 0; ci + 1 < N; ci += B) {
+        yield;
         // the closer to the road, the finer (the camera never leaves it)
         let near = FAR_AWAY;
         for (let k = ck; k <= ck + B; k += 5) for (let i = ci; i <= ci + B; i += 5) near = Math.min(near, this.dist[k * N + i]);
@@ -425,11 +441,10 @@ export class Land {
         }
         if (g.idx.length) this.meshes.push(new THREE.Mesh(g.geometry()));
       }
-    this.farLand();
   }
 
   /** square rings around the lattice, each wider than the one before */
-  private farLand() {
+  private *farLand(): Steps {
     const side = 56;
     const sizes = [HALF - 8];
     while (sizes[sizes.length - 1] < 3300) sizes.push(sizes[sizes.length - 1] * 1.085);
@@ -445,8 +460,11 @@ export class Land {
     // four pieces: those behind the camera are not drawn
     const ys = sizes.map((s, r) => ring(s).map(([x, z]) => this.height(x, z) - (r ? 0 : 1.5)));
     for (let q = 0; q < 4; q++) {
+      yield;
       const g = new Patch();
-      sizes.forEach((s, r) => {
+      for (let r = 0; r < sizes.length; r++) {
+        if (r % 8 === 7) yield;
+        const s = sizes[r];
         const pts = ring(s);
         const n = pts.length;
         for (let i = 0; i <= side; i++) {
@@ -458,7 +476,7 @@ export class Land {
           const y = ys[r][j];
           g.vert(x, y, z, gx, 1, gz, (this.form.rock ?? 0) + smooth(200, 480, y) * 0.5, y < this.waterY + 4 ? 1 : 0, 0, 0.5 + this.noise.at(x / 130, z / 130) * 0.5);
         }
-      });
+      }
       const w = side + 1;
       for (let r = 0; r + 1 < sizes.length; r++) for (let i = 0; i < side; i++) g.quad(r * w + i, r * w + i + 1, (r + 1) * w + i, (r + 1) * w + i + 1);
       this.meshes.push(new THREE.Mesh(g.geometry()));

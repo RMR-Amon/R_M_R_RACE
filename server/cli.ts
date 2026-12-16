@@ -15,6 +15,17 @@ import { rankedInterfaces } from './netInfo';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const distDir = path.join(here, '..', 'dist');
 
+/** RMR_OWNER=1 in the environment or in .env.local (which git ignores, so only the owner's copy has it) */
+function ownerCopy(): boolean {
+  if (process.env.RMR_OWNER !== undefined) return process.env.RMR_OWNER === '1';
+  try {
+    return /^\s*RMR_OWNER\s*=\s*1\s*$/m.test(fs.readFileSync(path.join(here, '..', '.env.local'), 'utf8'));
+  } catch {
+    return false;
+  }
+}
+const owner = ownerCopy();
+
 const portArg = process.env.RMR_PORT;
 const port = portArg ? Number(portArg) : NET.HTTP_PORT;
 const udpPort = process.env.RMR_UDP ? Number(process.env.RMR_UDP) : NET.DISCOVERY_PORT;
@@ -58,7 +69,7 @@ function firewallLines(fw: FirewallInfo | null, tcp: number, udp: number): strin
 }
 
 async function main() {
-  const { srv, check, fellBack } = await launchServer({ port, udpPort, distDir, fixedPort: !!portArg, firewall: true });
+  const { srv, check, fellBack } = await launchServer({ port, udpPort, distDir, fixedPort: !!portArg, firewall: true, owner });
   const ifaces = rankedInterfaces();
   const main = ifaces.find((i) => !i.virtual) ?? ifaces[0];
 
@@ -88,6 +99,7 @@ async function main() {
   );
   line('  WebSocket:  ACTIVE');
   for (const l of firewallLines(check.firewall, srv.port, udpPort)) line(l);
+  if (owner) line('  Owner:      everything is open in the game pages of this computer (other devices play as usual)');
   line('  Players:    0');
   line();
   line('  Waiting for players…   (Ctrl+C stops the server)');

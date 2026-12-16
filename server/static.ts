@@ -42,8 +42,11 @@ export function byteRange(header: string | undefined | null, size: number): { st
   return start > end || start >= size ? 'bad' : { start, end };
 }
 
-/** serves the production build (dist/) so phones and other PCs can open the game from the host */
-export function serveStatic(root: string, req: IncomingMessage, res: ServerResponse) {
+/**
+ * Serves the production build (dist/) so phones and other PCs can open the game from the host.
+ * `owner`: the page is for the owner of the game at this computer (see src/store/owner.ts).
+ */
+export function serveStatic(root: string, req: IncomingMessage, res: ServerResponse, owner = false) {
   const index = path.join(root, 'index.html');
   if (!fs.existsSync(index)) {
     res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' });
@@ -82,7 +85,8 @@ export function serveStatic(root: string, req: IncomingMessage, res: ServerRespo
     // tells the game that it runs on a LAN host server (whatever port that server got)
     let html: string;
     try {
-      html = fs.readFileSync(index, 'utf8').replace('<head>', '<head>\n    <meta name="rmr-lan-host" content="1" />');
+      const marks = `<meta name="rmr-lan-host" content="1" />${owner ? '\n    <meta name="rmr-owner" content="1" />' : ''}`;
+      html = fs.readFileSync(index, 'utf8').replace('<head>', `<head>\n    ${marks}`);
     } catch {
       res.writeHead(503).end();
       return;

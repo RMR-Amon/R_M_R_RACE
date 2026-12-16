@@ -123,10 +123,11 @@ void main() {
         }
       }
       // the ramp of the jump: arrows that point to the lip, and a hard edge on both banks
+      // (an arrow is a line of equal d + |lat|: its tip, in the middle of the road, is ahead of its ends)
       if (d > uJump.x - 1.0 && d < uJump.w + 4.0) {
         if (d < uJump.y + 1.0) {
           float on = clamp((d - uJump.x) / pd, 0.0, 1.0);
-          float arrow = stripes(d - al * 0.45, 5.0, pd + pl * 0.45);
+          float arrow = stripes(d + al * 0.45, 5.0, pd + pl * 0.45);
           alb = mix(alb, mix(vec3(0.03), uWarn, arrow) * (0.75 + 0.35 * fine.r), on * step(al, hw));
           paint = max(paint, on);
         }
@@ -149,12 +150,13 @@ void main() {
     }
   } else if (vMode < 2.5) {
     // a launch ramp: arrows up to its lip
-    alb = mix(vec3(0.035), uWarn, stripes(d - al * 0.6, 3.0, pd + pl * 0.6)) * (0.75 + 0.35 * fine.r);
+    alb = mix(vec3(0.035), uWarn, stripes(d + al * 0.6, 3.0, pd + pl * 0.6)) * (0.75 + 0.35 * fine.r);
     paint = 1.0;
   } else if (vMode < 3.5) {
-    // a boost strip: light that runs ahead (hw: half its width, vRoad.w: its length)
+    // a boost strip: arrows of light that point and run ahead, sharp at the tip and fading behind
+    // (hw: half its width, vRoad.w: its length)
     float rim = min(hw - al, min(d, vRoad.w - d));
-    float run = fract((d - al * 0.75) / 3.5 - uTime * 2.1);
+    float run = fract(uTime * 2.1 - (d + al * 0.75) / 3.5);
     float arrow = smoothstep(0.0, 0.16, run) * smoothstep(0.62, 0.3, run);
     arrow = mix(arrow, 0.4, smoothstep(0.8, 2.4, pd));
     alb = vec3(0.025, 0.03, 0.04);

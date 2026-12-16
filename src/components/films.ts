@@ -1,7 +1,8 @@
 /**
  * The films made with the game itself (scripts/art/film.ts): the intro at the start of the site and the
- * loop of races behind the main menu. Each comes in 1080p and 720p (VP9 in WebM) and as an MP4 for the
- * browsers without VP9; a still of each is shown where a film cannot play.
+ * loop of races behind the main menu. Each comes in 1080p with 60 pictures a second and in 720p with 30
+ * (VP9 in WebM), and as an MP4 for the browsers without VP9; a still of each is shown where a film
+ * cannot play.
  */
 import type { SaveData } from '../store/save';
 
@@ -29,27 +30,39 @@ export function reducedMotion() {
 /** a phone or a tablet: often on mobile data, and a small screen needs no 1080p film behind a menu */
 const handheld = () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches;
 
-/** the files in the order they are tried: the picture size this screen can show, then the MP4 */
+/** what the browser says about the big films: can this device show them without dropping pictures? */
+let strong = true;
+void navigator.mediaCapabilities
+  ?.decodingInfo({ type: 'file', video: { contentType: 'video/webm; codecs="vp09.00.41.08"', width: 1920, height: 1080, bitrate: 8_000_000, framerate: 60 } })
+  .then((r) => (strong = r.supported && r.smooth))
+  .catch(() => undefined);
+
+/** the files in the order they are tried: 1080p where the screen shows it and the device keeps up, 720p, the MP4 */
 export function filmSources(film: 'intro' | 'menu') {
   const px = Math.max(window.screen.width, window.screen.height) * (window.devicePixelRatio || 1);
-  const big = px >= 1700 && !handheld() && !savingData();
-  const sound = film === 'intro';
-  const webm = film === 'intro' ? (big ? INTRO_1080 : INTRO_720) : big ? MENU_1080 : MENU_720;
+  const big = px >= 1700 && strong && !handheld() && !savingData();
+  const intro = film === 'intro';
+  const webm = `video/webm; codecs="vp9${intro ? ', opus' : ''}"`;
   return [
-    { src: webm, type: `video/webm; codecs="vp9${sound ? ', opus' : ''}"` },
-    { src: film === 'intro' ? INTRO_MP4 : MENU_MP4, type: `video/mp4; codecs="avc1.640028${sound ? ', mp4a.40.2' : ''}"` },
+    ...(big ? [{ src: intro ? INTRO_1080 : MENU_1080, type: webm }] : []),
+    { src: intro ? INTRO_720 : MENU_720, type: webm },
+    { src: intro ? INTRO_MP4 : MENU_MP4, type: `video/mp4; codecs="avc1.640028${intro ? ', mp4a.40.2' : ''}"` },
   ];
 }
 
 /**
- * The file this browser plays (the MP4 when it says it can play neither). Given to the video as its
- * `src`, so that a film can be stopped and its download dropped by taking the address away again.
+ * The files this browser plays, the best first (the MP4 when it says it can play neither). They are
+ * given to the video as its `src`, so that a film can be stopped and its download dropped by taking the
+ * address away again.
  */
-export function filmSource(film: 'intro' | 'menu') {
+export function playableFilms(film: 'intro' | 'menu') {
   const list = filmSources(film);
   const probe = document.createElement('video');
-  return (list.find((s) => probe.canPlayType(s.type) !== '') ?? list[list.length - 1]).src;
+  const ok = list.filter((s) => probe.canPlayType(s.type) !== '');
+  return (ok.length ? ok : list.slice(-1)).map((s) => s.src);
 }
+
+export const filmSource = (film: 'intro' | 'menu') => playableFilms(film)[0];
 
 /** stops a film and lets the browser drop what it loaded */
 export function unloadFilm(v: HTMLVideoElement) {

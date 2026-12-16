@@ -5,7 +5,9 @@
 import crypto from 'node:crypto';
 import { NET } from '../src/net/config';
 import type { BuildInfo } from '../src/net/compat';
+import { isPhotoData, photoIdOf } from '../src/data/profileLook';
 import {
+  cleanPhotoPiece,
   cleanProfile,
   cleanSettings,
   isInt,
@@ -13,6 +15,7 @@ import {
   type ClientMsg,
   type ErrorCode,
   type NoticeKey,
+  type PhotoInfo,
   type PlayerInfo,
   type PlayerStatus,
   type Profile,
@@ -42,6 +45,9 @@ export interface Player {
   dropAt: number;
   /** last processed command number (replayed / duplicated commands are ignored) */
   lastN: number;
+  /** the player's own photo, and the pieces of one that is arriving */
+  photo: PhotoInfo | null;
+  photoParts: { id: string; parts: string[] } | null;
 }
 
 export interface RoomOwner {
@@ -131,11 +137,14 @@ export class Room implements MatchHost {
       joinedAt: now,
       dropAt: 0,
       lastN: 0,
+      photo: null,
+      photoParts: null,
     };
     this.players.set(id, p);
     if (this.hostId < 0) this.hostId = id;
     peer.role = 'player';
-    peer.send({ t: 'welcome', you: id, token: p.token, room: this.state(id), time: now });
+    peer.send({ t: 'welcome', you: id, token: p.token, room: this.state(id), time: now, photos: true });
+    this.sendPhotos(p);
     this.broadcast({ t: 'notice', key: 'joined', name: profile.name }, id);
     this.dirty = true;
     log.info(`room ${this.id}: ${profile.name} joined (${this.players.size}/${this.settings.maxPlayers}) from ${peer.ip}`);
@@ -152,7 +161,8 @@ export class Room implements MatchHost {
     p.status = 'online';
     p.lastN = 0;
     peer.role = 'player';
-    peer.send({ t: 'welcome', you: p.id, token: p.token, room: this.state(p.id), time: now });
+    peer.send({ t: 'welcome', you: p.id, token: p.token, room: this.state(p.id), time: now, photos: true });
+    this.sendPhotos(p);
     if (this.match?.has(p.id)) {
       this.match.setStatus(p.id, 'online');
       peer.send({ t: 'load', match: this.match.resumeInfo(p.id) });
@@ -165,6 +175,33 @@ export class Room implements MatchHost {
     this.dirty = true;
     log.info(`room ${this.id}: ${p.profile.name} reconnected`);
     return p;
+  }
+
+  /** the photos of the others, for a player who just came in */
+  private sendPhotos(to: Player) {
+    for (const p of this.players.values()) if (p !== to && p.photo) to.peer?.send({ t: 'photo', player: p.id, photo: p.photo });
+  }
+
+  /**
+   * A piece of a player's own photo. The pieces come in order; the whole picture is checked (kind,
+   * size, its id) before anybody gets it, and only the last one of a player is kept.
+   */
+  private onPhoto(p: Player, msg: { id?: unknown; i?: unknown; of?: unknown; d?: unknown }) {
+    const m = cleanPhotoPiece(msg);
+    if (!m) return;
+    if (m.i === 0) p.photoParts = { id: m.id, parts: [] };
+    const got = p.photoParts;
+    if (!got || got.id !== m.id || got.parts.length !== m.i) {
+      p.photoParts = null;
+      return;
+    }
+    got.parts.push(m.d);
+    if (got.parts.length < m.of) return;
+    p.photoParts = null;
+    const data = got.parts.join('');
+    if (!isPhotoData(data) || photoIdOf(data) !== m.id || p.photo?.id === m.id) return;
+    p.photo = { id: m.id, data };
+    this.broadcast({ t: 'photo', player: p.id, photo: p.photo }, p.id);
   }
 
   /** the socket of a player closed: keep the slot for RECONNECT_GRACE_MS */
@@ -237,6 +274,9 @@ export class Room implements MatchHost {
         this.dirty = true;
         return;
       }
+      case 'photo':
+        this.onPhoto(p, msg);
+        return;
       case 'ready':
         if (this.status !== 'lobby') return;
         p.ready = msg.v === true;

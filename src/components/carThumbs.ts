@@ -1,130 +1,138 @@
 /**
- * Pictures of the cars for the garage cards: every car's own 3D model (in the player's paint, a
- * driver in the seat) rendered once into an image. One small hidden renderer draws them one per
- * frame, so opening the garage never stalls, and the pictures are kept for the whole session.
+ * Pictures of the cars for cards and lists. In their standard paint they are shipped with the game
+ * (src/assets/cars, made by scripts/art/cars.ts) and are there at once. A car the player has repainted
+ * is drawn by a background thread; `preparePictures` does that while the player is still in the menu,
+ * so nothing is drawn when the garage or a lobby opens. The pictures are kept for the whole visit.
  */
 import { useEffect, useState } from 'react';
-import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { DEFAULT_LOOK } from '../data/cosmetics';
-import { buildCar, disposeObject } from '../game/carModel';
-import { HIP_H, buildDriver } from '../game/driver';
+import { CARS, paintedCar } from '../data/cars';
+import { prepareCar } from '../game/cars/works';
+import type { PictureDelivery, PictureOrder } from '../game/cars/pictureWorker';
 import type { CarDef } from '../game/types';
+import type { SaveData } from '../store/save';
 
-const W = 400;
-const H = 224;
-const cache = new Map<string, string>();
-const queue = new Map<string, { def: CarDef; subs: Set<(url: string) => void> }>();
-let stage: { renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; env: THREE.Texture } | null = null;
-let busy = false;
-let idle = 0;
+/** every car has its picture there (npm run test:rules checks it) */
+const shipped = (id: string) => new URL(`../assets/cars/${id}.webp`, import.meta.url).href;
+const standard = new Map(CARS.map((c) => [c.id, { color: c.color, accent: c.accent, url: shipped(c.id) }]));
 
 const keyOf = (d: CarDef) => `${d.id}|${d.color}|${d.accent}`;
+const cache = new Map<string, string>();
+const waiting = new Map<string, { def: CarDef; subs: Set<(url: string) => void> }>();
 
-function makeStage() {
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
-  renderer.setPixelRatio(1);
-  renderer.setSize(W, H, false);
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-  const scene = new THREE.Scene();
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const env = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-  pmrem.dispose();
-  scene.environment = env;
-  const key = new THREE.DirectionalLight('#ffffff', 2.6);
-  key.position.set(4, 8, 5);
-  const rim = new THREE.DirectionalLight('#a5b4fc', 1.4);
-  rim.position.set(-5, 3, -6);
-  scene.add(key, rim, new THREE.HemisphereLight('#c7d2fe', '#1e1b4b', 0.8));
-  return { renderer, scene, camera: new THREE.PerspectiveCamera(26, W / H, 0.1, 200), env };
+/** the picture when it is there already: shipped or drawn before */
+function known(def: CarDef): string | undefined {
+  const base = standard.get(def.id);
+  return base && base.color === def.color && base.accent === def.accent ? base.url : cache.get(keyOf(def));
 }
 
-function draw(def: CarDef): string {
-  stage ??= makeStage();
-  const { renderer, scene, camera } = stage;
-  const m = buildCar(def);
-  const d = buildDriver(DEFAULT_LOOK);
-  d.setHelmet(true);
-  d.sit();
-  d.root.scale.setScalar(m.driverScale);
-  d.root.position.set(m.seat.x, m.seat.y - HIP_H * m.driverScale, m.seat.z);
-  m.body.add(d.root);
-  // front three-quarter view, framed on the car's size
-  m.root.rotation.y = -0.62;
-  scene.add(m.root);
-  const box = new THREE.Box3().setFromObject(m.body);
-  const centre = box.getCenter(new THREE.Vector3());
-  const r = box.getSize(new THREE.Vector3()).length() / 2;
-  const dist = r / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 0.62;
-  camera.position.set(centre.x + dist * 0.35, centre.y + dist * 0.3, centre.z + dist * 0.89);
-  camera.lookAt(centre.x, centre.y - r * 0.05, centre.z);
-  renderer.render(scene, camera);
-  let url = '';
-  try {
-    url = renderer.domElement.toDataURL('image/webp', 0.85);
-  } catch {
-    /* no picture: the card keeps its colour plate */
-  }
-  scene.remove(m.root);
-  disposeObject(m.root);
-  return url;
-}
+// ------------------------------------------------------------------------------------------------ the painter
+let painter: Worker | null | undefined;
+let rest = 0;
 
-function pump() {
-  if (busy) return;
-  const next = queue.entries().next();
-  if (next.done) {
+function deliver(key: string, url: string) {
+  const job = waiting.get(key);
+  waiting.delete(key);
+  cache.set(key, url);
+  job?.subs.forEach((f) => f(url));
+  if (!waiting.size) {
     // nothing left to draw: give the graphics context back after a while
-    clearTimeout(idle);
-    idle = window.setTimeout(() => {
-      if (!stage || queue.size) return;
-      stage.env.dispose();
-      stage.renderer.dispose();
-      stage.renderer.forceContextLoss();
-      stage = null;
-    }, 4000);
-    return;
+    clearTimeout(rest);
+    rest = window.setTimeout(() => {
+      if (waiting.size || !painter) return;
+      painter.terminate();
+      painter = undefined;
+    }, 15000);
   }
-  busy = true;
-  requestAnimationFrame(() => {
-    const [key, job] = next.value;
-    queue.delete(key);
+}
+
+const post = (key: string, def: CarDef) => painter?.postMessage({ key, def } satisfies PictureOrder);
+
+/** this browser cannot draw in the background: the page does it, one picture at a time, the geometry still from the car works */
+let alone = Promise.resolve();
+function paintHere(key: string, def: CarDef) {
+  alone = alone.then(async () => {
     let url = '';
     try {
-      url = draw(job.def);
+      await prepareCar(def);
+      const { pictureOf } = await import('../game/cars/picture');
+      const blob = await pictureOf(def);
+      if (blob) url = URL.createObjectURL(blob);
     } catch {
-      /* a failed picture must not break the garage */
+      /* no picture: the card keeps its colour plate */
     }
-    cache.set(key, url);
-    job.subs.forEach((f) => f(url));
-    busy = false;
-    pump();
+    deliver(key, url);
   });
+}
+
+function giveUp() {
+  painter?.terminate();
+  painter = null;
+  for (const [key, job] of waiting) paintHere(key, job.def);
+}
+
+function paint(key: string, def: CarDef) {
+  if (painter === undefined) {
+    try {
+      if (typeof OffscreenCanvas === 'undefined') throw new Error('no drawing in the background');
+      painter = new Worker(new URL('../game/cars/pictureWorker.ts', import.meta.url), { type: 'module' });
+      painter.onmessage = (e: MessageEvent<PictureDelivery>) => {
+        if (e.data.blob) deliver(e.data.key, URL.createObjectURL(e.data.blob));
+        else giveUp();
+      };
+      painter.onerror = giveUp;
+    } catch {
+      painter = null;
+    }
+  }
+  if (painter) post(key, def);
+  else paintHere(key, def);
+}
+
+function order(def: CarDef, sub?: (url: string) => void) {
+  const key = keyOf(def);
+  let job = waiting.get(key);
+  if (!job) {
+    waiting.set(key, (job = { def, subs: new Set() }));
+    paint(key, def);
+  }
+  if (sub) job.subs.add(sub);
+  return job;
+}
+
+// ------------------------------------------------------------------------------------------------ for the screens
+/** kept so that the browser does not throw the decoded pictures away again */
+const held: HTMLImageElement[] = [];
+
+/** loads and draws every picture the player can meet in the garage, before the garage is opened */
+export function preparePictures(save: Pick<SaveData, 'paints'>) {
+  for (const base of CARS) {
+    const def = paintedCar(base, save.paints[base.id]);
+    const url = known(def);
+    if (url === undefined) order(def);
+    if (url && !held.some((i) => i.src.endsWith(url))) {
+      const img = new Image();
+      img.src = url;
+      img.decode?.().catch(() => undefined);
+      held.push(img);
+    }
+  }
 }
 
 /** the picture of this car (with its paint job), or null while it is still being drawn */
 export function useCarThumb(def: CarDef): string | null {
   const key = keyOf(def);
-  const [url, setUrl] = useState<string | null>(() => cache.get(key) ?? null);
+  const [drawn, setDrawn] = useState<{ key: string; url: string } | null>(null);
+  const now = known(def);
   useEffect(() => {
-    const done = cache.get(key);
-    if (done !== undefined) {
-      setUrl(done);
-      return;
+    if (known(def) !== undefined) return;
+    const job = order(def, sub);
+    function sub(url: string) {
+      setDrawn({ key, url });
     }
-    setUrl(null);
-    let job = queue.get(key);
-    if (!job) {
-      job = { def, subs: new Set() };
-      queue.set(key, job);
-    }
-    const sub = (u: string) => setUrl(u);
-    job.subs.add(sub);
-    pump();
     return () => {
-      job!.subs.delete(sub);
+      job.subs.delete(sub);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
-  return url;
+  return now ?? (drawn?.key === key ? drawn.url : null);
 }

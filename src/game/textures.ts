@@ -4,12 +4,19 @@ type Draw = (ctx: CanvasRenderingContext2D, w: number, h: number) => void;
 
 const cache = new Map<string, THREE.Texture>();
 
-export function canvasTexture(key: string, w: number, h: number, draw: Draw, opts: { pixel?: boolean; repeat?: boolean } = {}) {
-  const hit = cache.get(key);
-  if (hit) return hit;
+/** something to draw on, in the page or in a background thread (which has no page, but its own kind of canvas) */
+export function makeCanvas(w: number, h: number): HTMLCanvasElement {
+  if (typeof document === 'undefined') return new OffscreenCanvas(w, h) as unknown as HTMLCanvasElement;
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
+  return c;
+}
+
+export function canvasTexture(key: string, w: number, h: number, draw: Draw, opts: { pixel?: boolean; repeat?: boolean } = {}) {
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const c = makeCanvas(w, h);
   const ctx = c.getContext('2d')!;
   draw(ctx, w, h);
   const tex = new THREE.CanvasTexture(c);

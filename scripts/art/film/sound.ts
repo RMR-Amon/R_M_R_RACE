@@ -1,24 +1,40 @@
 /**
- * The sound of the intro, made to the picture with the browser's own synthesizer (an OfflineAudioContext):
+ * The sound of the intro, made to the picture on an OfflineAudioContext:
  *
- *  - the engines of the two cars from where they are in every frame: loud when near the camera, higher
- *    while they come closer and lower once they pass (Doppler), left or right as in the picture, an
- *    octave down and muffled in slow motion;
+ *  - the engines of the cars as the game plays them (src/game/sound): each car with its own voice, gear
+ *    changes and shots in the exhaust where the picture shows them; loud when near the camera, higher
+ *    while they come closer and lower once they pass (Doppler), left or right as in the picture, lower
+ *    and muffled in slow motion;
  *  - the wind of the moving cameras;
  *  - a score on the times of INTRO_FILM: a driving pulse with hits on the cuts, a riser into the jump,
  *    a slow-motion drop over the river, a moment of silence, and the big chord under the title.
  */
+import { EngineSound } from '../../../src/game/sound/player';
 import { INTRO_FILM } from '../../../src/data/introFilm';
 import type { ShotKind } from './edit';
 
 export interface CarSample {
+  car: string;
   /** metres from the camera */
   dist: number;
   /** left (-1) to right (1) in the picture */
-  x: number;
+  pan: number;
   /** of the top speed */
   speed: number;
   air: boolean;
+  rpm: number;
+  throttle: number;
+  shifting: boolean;
+  nitro: boolean;
+}
+
+/** a shot in the exhaust of a car */
+export interface PopSample {
+  /** film seconds */
+  t: number;
+  /** its place in the list of cars */
+  car: number;
+  strength: number;
 }
 
 export interface FrameSample {
@@ -31,12 +47,13 @@ export interface FrameSample {
   cut: boolean;
   /** 0 black .. 1 */
   fade: number;
-  cars: [CarSample, CarSample] | null;
-  engines: [string, string] | null;
+  cars: CarSample[] | null;
+  /** the cars change when the moment changes */
+  moment: number;
+  pops: PopSample[];
 }
 
 const RATE = 48000;
-const FRAME = 1 / 30;
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
@@ -100,7 +117,7 @@ class Desk {
     this.engineTone.frequency.value = 16000;
     this.engineTone.Q.value = 0.5;
     this.engines = ctx.createGain();
-    this.engines.gain.value = 0.4;
+    this.engines.gain.value = 0.64;
     this.engines.connect(this.engineTone).connect(this.master);
     const engSend = ctx.createGain();
     engSend.gain.value = 0.12;
@@ -112,7 +129,9 @@ class Desk {
     fxSend.gain.value = 0.35;
     this.fx.connect(fxSend).connect(this.verb);
 
+    // the cars lead, the score carries them
     this.music = ctx.createGain();
+    this.music.gain.value = 0.8;
     this.music.connect(this.master);
     const muSend = ctx.createGain();
     muSend.gain.value = 0.3;
@@ -202,142 +221,97 @@ function env(p: AudioParam, points: [number, number][], exp = false) {
 
 // ------------------------------------------------------------------------------------------- engines
 
-/** cylinders, red line, gears */
-const ENGINES: Record<string, [number, number, number]> = {
-  v12: [12, 9200, 7],
-  v10: [10, 8700, 7],
-  v8: [8, 8400, 6],
-  v6: [6, 8000, 6],
-  f1h: [6, 11000, 8],
-  boxer: [6, 8200, 5],
-  i5: [5, 7800, 5],
-  i4: [4, 7600, 5],
-  diesel: [6, 5200, 6],
-};
+/** how loud a car is from this distance (m) */
+const near = (dist: number) => 1 / (1 + (dist / 9) ** 1.25);
 
-function engineVoices(desk: Desk, frames: FrameSample[]) {
+/** every car of every moment with the engine of the game, driven by what the picture shows */
+async function engineVoices(desk: Desk, frames: FrameSample[], frame: number) {
   let i = 0;
   while (i < frames.length) {
     const f = frames[i];
-    if (!f.cars || !f.engines) {
+    if (!f.cars) {
       i++;
       continue;
     }
-    const key = f.engines.join();
     let j = i;
-    while (j < frames.length && frames[j].cars && frames[j].engines?.join() === key) j++;
-    if (j - i >= 3) for (const c of [0, 1] as const) voice(desk, frames.slice(i, j), c, f.engines[c]);
+    while (j < frames.length && frames[j].cars && frames[j].moment === f.moment) j++;
+    const seg = frames.slice(i, j);
+    if (seg.length >= 3) for (let c = 0; c < f.cars.length; c++) await engine(desk, seg, c, frame);
     i = j;
   }
 }
 
-function voice(desk: Desk, seg: FrameSample[], c: 0 | 1, engine: string) {
-  const ctx = desk.ctx;
-  const [cyl, red, gears] = ENGINES[engine] ?? ENGINES.v8;
-  const n = seg.length;
+async function engine(desk: Desk, seg: FrameSample[], c: number, frame: number) {
   const t0 = seg[0].t;
-  const len = n * FRAME;
-  const fCurve = new Float32Array(n);
-  const gCurve = new Float32Array(n);
-  const pCurve = new Float32Array(n);
-  const cutCurve = new Float32Array(n);
-  let gear = 0;
-  let prev = seg[0].cars![c].dist;
-  for (let k = 0; k < n; k++) {
-    const fr = seg[k];
-    const s = fr.cars![c];
-    // the gearbox: up near the red line, down again with some room (no flutter between two gears)
-    const x = clamp(s.speed, 0.05, 1.02) * gears;
-    if (gear === 0) gear = Math.max(1, Math.floor(x));
-    if (x > gear + 1.03) gear++;
-    else if (x < gear - 0.05) gear--;
-    gear = clamp(gear, 1, gears);
-    const inGear = clamp(x - gear, 0, 1);
-    const rpm = red * (0.6 + 0.38 * inGear);
-    // Doppler from how fast the distance changes in race time (a cut is no movement)
-    const d = fr.cut ? s.dist : prev;
-    const vr = clamp((s.dist - d) / FRAME / Math.max(0.08, fr.pace), -160, 160);
-    prev = s.dist;
-    const doppler = 343 / (343 + vr);
-    const slow = fr.pace ** 0.55;
-    fCurve[k] = (rpm / 60) * (cyl / 2) * doppler * slow;
-    gCurve[k] = fr.fade * (1 / (1 + (s.dist / 7) ** 1.3)) * (c === 0 ? 1 : 0.85);
-    pCurve[k] = clamp(s.x * 0.8, -0.95, 0.95);
-    cutCurve[k] = clamp(fCurve[k] * 5, 900, 9000);
-  }
-  // the voice: firing note, half and crank orders, a rasp on top, all a little overdriven
-  const sum = desk.gain(1);
-  const parts: [OscillatorType, number, number, number][] = [
-    ['sawtooth', 1, 0.5, 0],
-    ['square', 0.5, 0.3, 4],
-    ['sawtooth', 1.5, 0.12, -6],
-    ['triangle', 2 / cyl, 0.35, 0],
-    ['sawtooth', 2, 0.08, 9],
-  ];
-  for (const [type, mult, level, det] of parts) {
-    const o = desk.osc(type, 100, t0, t0 + len + 0.05, det);
-    const scaled = new Float32Array(n);
-    for (let k = 0; k < n; k++) scaled[k] = Math.max(10, fCurve[k] * mult);
-    o.frequency.setValueCurveAtTime(scaled, t0, len);
-    o.connect(desk.gain(level)).connect(sum);
-  }
-  const shaper = ctx.createWaveShaper();
-  const curve = new Float32Array(1024);
-  for (let i = 0; i < curve.length; i++) {
-    const x = (i / (curve.length - 1)) * 2 - 1;
-    curve[i] = Math.tanh(x * 2.2) / Math.tanh(2.2);
-  }
-  shaper.curve = curve;
-  const lp = desk.filter('lowpass', 3000, 0.9);
-  lp.frequency.setValueCurveAtTime(cutCurve, t0, len);
-  // intake and exhaust hiss
-  const hiss = desk.noiseSource(t0, t0 + len + 0.05, c * 1.3);
-  const bp = desk.filter('bandpass', 2000, 1.2);
-  const hissCurve = new Float32Array(n);
-  for (let k = 0; k < n; k++) hissCurve[k] = clamp(fCurve[k] * 3, 400, 8000);
-  bp.frequency.setValueCurveAtTime(hissCurve, t0, len);
-  hiss.connect(bp).connect(desk.gain(0.06)).connect(sum);
-
-  const level = desk.gain(0);
-  level.gain.setValueCurveAtTime(gCurve, t0, len);
+  const t1 = seg[seg.length - 1].t + frame;
+  // the edges of the moment: a hard cut in the picture is one in the sound
   const edge = desk.gain(0);
   env(edge.gain, [
-    [t0, 0],
+    [Math.max(0, t0 - 0.001), 0],
     [t0 + 0.006, 1],
-    [t0 + len - 0.01, 1],
-    [t0 + len, 0],
+    [t1 - 0.012, 1],
+    [t1, 0],
   ]);
-  const pan = desk.pan(0);
-  pan.pan.setValueCurveAtTime(pCurve, t0, len);
-  sum.connect(shaper).connect(lp).connect(level).connect(edge).connect(pan).connect(desk.engines);
+  edge.connect(desk.engines);
+  const s = new EngineSound(desk.ctx, edge, seg[0].cars![c].car, 'full', undefined, seeded(17 + c * 101 + Math.round(t0 * 10)));
+  await s.ready;
+  let prev = seg[0].cars![c].dist;
+  for (const fr of seg) {
+    const x = fr.cars![c];
+    // Doppler from how fast the distance changes in race time (a cut is no movement)
+    const vr = fr.cut ? 0 : clamp((x.dist - prev) / frame / Math.max(0.08, fr.pace), -120, 120);
+    prev = x.dist;
+    const slow = fr.pace ** 0.5;
+    s.set(
+      {
+        rpm: x.rpm,
+        throttle: x.throttle,
+        shifting: x.shifting,
+        speed: x.speed,
+        nitro: x.nitro,
+        volume: fr.fade * near(x.dist) * (c === 0 ? 1 : 0.8),
+        pan: x.pan * 0.85,
+        pitch: (343 / (343 + vr)) * slow,
+        far: Math.max(0, x.dist - 5),
+      },
+      fr.t,
+    );
+  }
+  for (const fr of seg) for (const p of fr.pops) if (p.car === c) s.pop(Math.min(1, p.strength), p.t);
+}
+
+/** repeatable numbers 0..1 */
+function seeded(seed: number) {
+  const r = rng(seed);
+  return () => (r() + 1) / 2;
 }
 
 /** slow motion closes the engines' filter (they sound far away and under water) */
-function slowTone(desk: Desk, frames: FrameSample[]) {
+function slowTone(desk: Desk, frames: FrameSample[], frame: number) {
   const n = frames.length;
   const curve = new Float32Array(n);
-  for (let k = 0; k < n; k++) curve[k] = 700 + 15000 * clamp((frames[k].pace - 0.3) / 0.7, 0, 1) ** 2;
-  desk.engineTone.frequency.setValueCurveAtTime(curve, frames[0].t, n * FRAME);
+  for (let k = 0; k < n; k++) curve[k] = 900 + 17000 * clamp((frames[k].pace - 0.25) / 0.75, 0, 1) ** 2;
+  desk.engineTone.frequency.setValueCurveAtTime(curve, frames[0].t, n * frame);
 }
 
-/** the wind of the moving cameras */
-function wind(desk: Desk, frames: FrameSample[]) {
-  const LEVEL: Partial<Record<ShotKind, number>> = { wheel: 0.5, bumper: 0.5, chase: 0.32, front: 0.26, side: 0.16, heli: 0.24, orbit: 0.22, roadside: 0.08, jump: 0.12 };
+/** a little wind of the moving cameras: more of it would cover the engines with its hiss */
+function wind(desk: Desk, frames: FrameSample[], frame: number) {
+  const LEVEL: Record<ShotKind, number> = { mount: 0.16, crane: 0.06, heli: 0.1, tripod: 0.04, jump: 0.05 };
   const n = frames.length;
   const g = new Float32Array(n);
   const f = new Float32Array(n);
   for (let k = 0; k < n; k++) {
     const fr = frames[k];
     const sp = fr.cars ? fr.cars[0].speed : 0;
-    g[k] = fr.shot ? (LEVEL[fr.shot] ?? 0.1) * fr.fade * sp * fr.pace ** 0.8 : 0;
+    g[k] = fr.shot ? LEVEL[fr.shot] * fr.fade * sp * fr.pace ** 0.8 : 0;
     f[k] = 500 + 1800 * sp * fr.pace;
   }
-  const src = desk.noiseSource(0, n * FRAME + 0.1, 2.1);
+  const src = desk.noiseSource(0, n * frame + 0.1, 2.1);
   const lp = desk.filter('lowpass', 1000, 0.4);
-  lp.frequency.setValueCurveAtTime(f, 0, n * FRAME);
+  lp.frequency.setValueCurveAtTime(f, 0, n * frame);
   const hp = desk.filter('highpass', 120, 0.5);
   const lv = desk.gain(0);
-  lv.gain.setValueCurveAtTime(g, 0, n * FRAME);
+  lv.gain.setValueCurveAtTime(g, 0, n * frame);
   src.connect(hp).connect(lp).connect(lv).connect(desk.fx);
 }
 
@@ -674,14 +648,17 @@ function normalize(buf: AudioBuffer, db: number) {
   }
 }
 
-export async function renderSound(frames: FrameSample[], seconds: number): Promise<AudioBuffer> {
+/** `frame`: seconds of one frame of the film; `only`: the cars or the score alone, as loud as in the mix */
+export async function renderSound(frames: FrameSample[], seconds: number, frame: number, only?: 'cars' | 'score'): Promise<AudioBuffer> {
   const ctx = new OfflineAudioContext({ numberOfChannels: 2, length: Math.ceil(seconds * RATE), sampleRate: RATE });
   const desk = new Desk(ctx);
-  engineVoices(desk, frames);
-  slowTone(desk, frames);
-  wind(desk, frames);
-  score(desk);
+  if (only !== 'score') {
+    await engineVoices(desk, frames, frame);
+    slowTone(desk, frames, frame);
+    wind(desk, frames, frame);
+  }
+  if (only !== 'cars') score(desk);
   const buf = await ctx.startRendering();
-  normalize(buf, -1);
+  if (!only) normalize(buf, -1);
   return buf;
 }

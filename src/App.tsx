@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import MainMenu from './components/MainMenu';
+import MenuFilm from './components/MenuFilm';
 import Intro from './components/Intro';
 import { introDone, introWanted } from './components/films';
 import Garage from './components/Garage';
@@ -8,9 +9,12 @@ import Story from './components/Story';
 import RaceScreen from './components/RaceScreen';
 import Results from './components/Results';
 import Profile from './components/Profile';
+import Info from './components/Info';
 import MultiplayerMenu from './components/multiplayer/MultiplayerMenu';
 import Lobby from './components/multiplayer/Lobby';
 import { exportGarage, useSave, type SaveData } from './store/save';
+import { ownPhoto } from './store/photo';
+import { isOwnPhoto } from './data/profileLook';
 import { audio } from './game/audio';
 import { BOSSES, STORY, bossName, type StoryLevel } from './data/story';
 import { getMap, mapName } from './data/maps';
@@ -25,11 +29,12 @@ import type { MatchInfo, MatchMode } from './net/protocol';
 import type { GameMode, RaceConfig, RaceResult } from './game/types';
 import { HISTORY_MAX, levelOf, xpForRace } from './data/progress';
 import { preloadAbilityIcons } from './game/combat/icons';
+import { makeRoomForRace, preloadGame } from './components/preload';
 
 // the pictures of the abilities are there when the first race is built
 preloadAbilityIcons();
 
-type Screen = 'menu' | 'garage' | 'setup' | 'story' | 'race' | 'results' | 'mp' | 'lobby' | 'profile';
+type Screen = 'menu' | 'garage' | 'setup' | 'story' | 'race' | 'results' | 'mp' | 'lobby' | 'profile' | 'info';
 
 /** what the last race gave the profile (shown on the results screen) */
 export interface ProgressGain {
@@ -151,6 +156,11 @@ export default function App() {
     audio.setMuted(save.muted);
   }, [save.muted]);
 
+  // the player's own photo goes to the LAN rooms they join (and again when it changes)
+  useEffect(() => {
+    net.setPhoto(isOwnPhoto(save.photo) ? ownPhoto() : null);
+  }, [save.photo]);
+
   // a LAN page asked this site for the player's garage (…#rmr-export=<its address>): send the cars
   // bought here back to that page. Only private network addresses are accepted.
   useEffect(() => {
@@ -190,7 +200,17 @@ export default function App() {
     return api.onRoute(go);
   }, []);
 
+  // everything the garage and the next race need is made ready while the player is in the menus: after the
+  // page has appeared, again when a race is over (it pauses the work), and when a car was chosen or painted
+  const idleScreen = screen !== 'race';
+  useEffect(() => {
+    if (!idleScreen) return;
+    const timer = window.setTimeout(() => preloadGame(saveRef.current), 700);
+    return () => clearTimeout(timer);
+  }, [idleScreen, save.selectedCar, save.paints, save.quality]);
+
   const startRace = (cfg: RaceConfig) => {
+    makeRoomForRace();
     audio.init();
     // phones: the race runs without the browser's bars (only works from a tap; an online start just keeps the current view)
     if (fullscreenUseful() && fullscreenSupported()) void enterFullscreen();
@@ -281,6 +301,8 @@ export default function App() {
 
   return (
     <div className="h-full w-full overflow-hidden">
+      {/* the film behind the menu lives as long as the visit; a race gets the whole computer for itself */}
+      {screen !== 'race' && intro !== 'on' && <MenuFilm on={screen === 'menu'} />}
       {screen === 'menu' && intro !== 'on' && (
         <MainMenu
           save={save}
@@ -293,6 +315,7 @@ export default function App() {
             setProfileBack('menu');
             setScreen('profile');
           }}
+          onInfo={() => setScreen('info')}
           onToggleSound={() => update((s) => ({ ...s, muted: !s.muted }))}
         />
       )}
@@ -311,6 +334,7 @@ export default function App() {
           onStart={(setup) => startRace(buildConfig(save, setup))}
         />
       )}
+      {screen === 'info' && <Info save={save} onBack={() => setScreen('menu')} />}
       {screen === 'profile' && <Profile save={save} update={update} onBack={() => setScreen(profileBack)} />}
       {screen === 'mp' && <MultiplayerMenu save={save} update={update} onBack={() => setScreen('menu')} onLobby={() => setScreen('lobby')} />}
       {screen === 'lobby' && <Lobby save={save} update={update} onExit={() => setScreen('mp')} />}

@@ -44,7 +44,14 @@ export function t(key: TKey, params?: Record<string, string | number>): string {
   return s;
 }
 
-export const fmtNum = (n: number) => n.toLocaleString(LOCALES[current]);
+/** Number formats by language: making one takes a millisecond or so, and the garage shows dozens of numbers */
+const formats = new Map<Lang, Intl.NumberFormat>();
+
+export function fmtNum(n: number): string {
+  let f = formats.get(current);
+  if (!f) formats.set(current, (f = new Intl.NumberFormat(LOCALES[current])));
+  return f.format(n);
+}
 
 const subscribe = (f: () => void) => {
   listeners.add(f);

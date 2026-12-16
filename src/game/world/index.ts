@@ -20,6 +20,7 @@ import { RoadBuilder, type RoadParts } from './road';
 import { worldUniforms, type WorldUniforms } from './shared';
 import { Site } from './site';
 import { Sky } from './sky';
+import { atOnce, type Steps } from './steps';
 import { styleOf, type WorldStyle } from './style';
 import { WallTextures } from './walls';
 import { WeatherFx } from './weather';
@@ -39,21 +40,21 @@ export interface WorldCar {
 export class World {
   readonly group = new THREE.Group();
   readonly style: WorldStyle;
-  readonly sun: THREE.DirectionalLight;
-  readonly barriers: THREE.Object3D[];
-  readonly gates: THREE.Object3D[];
+  sun!: THREE.DirectionalLight;
+  barriers: THREE.Object3D[] = [];
+  gates: THREE.Object3D[] = [];
   /** 0 … 1: how much of the sky is open above the player (0 in a tunnel) */
   open = 1;
-  private readonly u: WorldUniforms;
-  private readonly sky: Sky;
-  private readonly land: Land;
-  private readonly mats: Materials;
-  private readonly walls: WallTextures;
-  private readonly flora: Flora;
-  private readonly lights: Lights;
-  private readonly bake: Bake;
-  private readonly weather: WeatherFx;
-  private readonly road: RoadParts;
+  private u!: WorldUniforms;
+  private sky!: Sky;
+  private land!: Land;
+  private mats!: Materials;
+  private walls!: WallTextures;
+  private flora!: Flora;
+  private lights!: Lights;
+  private bake!: Bake;
+  private weather!: WeatherFx;
+  private road!: RoadParts;
   private readonly textures: THREE.Texture[] = [];
   private readonly near: { mesh: THREE.Mesh; x: number; z: number; r: number }[] = [];
   private readonly solid: THREE.BufferGeometry[] = [];
@@ -63,22 +64,32 @@ export class World {
 
   constructor(
     private readonly scene: THREE.Scene,
-    track: Track,
+    private readonly track: Track,
     private readonly map: MapDef,
-    place: ThemeId,
-    season: SeasonId,
-    quality: Quality,
-    mobile: boolean,
-    cars: number,
+    private readonly place: ThemeId,
+    private readonly season: SeasonId,
+    private readonly quality: Quality,
+    private readonly mobile: boolean,
+    /** cars on the starting grid */
+    private readonly cars: number,
   ) {
-    const style = (this.style = styleOf(place, season));
+    this.style = styleOf(place, season);
+  }
+
+  /** builds everything that stands still; afterwards `paint` draws the sky and the light */
+  *build(): Steps {
+    const { scene, track, map, place, season, quality, mobile, cars, style } = this;
     const amount = quality === 'high' ? 1 : quality === 'medium' ? 0.75 : 0.5;
     this.land = new Land(track, map, place);
+    yield;
+    yield* this.land.build();
     const bakeSize = quality === 'high' && !mobile ? 4096 : 2048;
     this.bake = new Bake(bakeSize, HALF);
     this.u = worldUniforms(style, this.land.waterY, this.bake.area);
-    const detail = detailTexture(quality === 'low' ? 2 : 8);
+    const detail = yield* detailTexture(quality === 'low' ? 2 : 8);
+    yield;
     const waves = wavesTexture();
+    yield;
     const depth = this.land.depthTexture();
     this.textures.push(detail, waves, depth);
     this.u.tDetail.value = detail;
@@ -86,10 +97,12 @@ export class World {
     this.u.tNeon.value = this.bake.neon.texture;
     const defs = signsOf(place);
     this.walls = new WallTextures(defs, map.seed);
+    yield* this.walls.paint();
     this.lights = new Lights(track, style.wet > 0 || style.snow > 0);
     const kit = new Sectors();
     const builder = new RoadBuilder(track, this.land, kit, style, this.lights);
     this.road = builder.build();
+    yield;
     this.barriers = this.road.barriers;
     this.gates = this.road.gates;
     // (what stands along the road is painted into this picture below, before anything is drawn)
@@ -110,7 +123,9 @@ export class World {
     this.flora = new Flora(this.mats, quality === 'high' ? 1 : 0.75);
     const site = new Site(track, this.land, kit, this.flora, this.lights, style, this.walls.signs, defs, map.seed, amount);
     furnish(site, place, season);
+    yield;
     this.flora.ready();
+    yield;
 
     // ---- into the scene
     const add = (m: THREE.Mesh, mat: THREE.Material, order: number, layer = 0) => {
@@ -127,6 +142,7 @@ export class World {
       const s = mesh.geometry.boundingSphere!;
       if (reach === 'near') this.near.push({ mesh, x: s.center.x, z: s.center.z, r: s.radius });
     }
+    yield;
     add(this.road.surface, this.mats.road, 1);
     this.level.push(this.road.surface.geometry);
     for (const m of this.land.meshes) {
@@ -141,6 +157,7 @@ export class World {
     add(new THREE.Mesh(water), this.mats.water, 3).frustumCulled = false;
     for (const m of this.flora.group.children as THREE.Mesh[]) m.layers.set(1);
     this.group.add(this.flora.group, ...this.barriers, ...this.gates, ...builder.extra);
+    yield;
     this.sky = new Sky(style, quality === 'high' ? 1024 : 512, map.seed);
     this.u.tSky.value = this.sky.texture;
     this.group.add(this.sky.group);
@@ -164,16 +181,27 @@ export class World {
     scene.add(this.group);
   }
 
-  /** draws the sky and the baked light: at the start, and again when the graphics chip was lost */
+  /** draws the sky and the baked light again: the graphics chip was lost and came back */
   paint(renderer: THREE.WebGLRenderer, pmrem: THREE.PMREMGenerator) {
+    atOnce(this.painting(renderer, pmrem, false));
+  }
+
+  /** draws the sky and the light that does not move. `later`: the copy of the light for the cars comes when it is ready (`litUp`) */
+  *painting(renderer: THREE.WebGLRenderer, pmrem: THREE.PMREMGenerator, later: boolean): Steps {
     renderer.toneMappingExposure = this.style.exposure;
-    this.scene.environment = this.sky.paint(renderer, pmrem);
+    this.scene.environment = yield* this.sky.paint(renderer, pmrem, later);
+    yield;
     const ground = new THREE.Scene();
     for (const g of this.level) ground.add(new THREE.Mesh(g, this.mats.height));
     const things = new THREE.Scene();
     for (const g of [...this.level, ...this.solid]) things.add(new THREE.Mesh(g, this.mats.depth));
     things.add(...this.flora.casters());
-    this.bake.run(renderer, ground, things, this.u.uSunDir.value, this.lights.lamps);
+    yield* this.bake.run(renderer, ground, things, this.u.uSunDir.value, this.lights.lamps, later);
+  }
+
+  /** the light that does not move has arrived where the cars can use it */
+  get litUp(): Promise<void> {
+    return this.bake.arrived;
   }
 
   update(t: number, dt: number, camera: THREE.PerspectiveCamera, player: WorldCar, raceTime: number, speed: THREE.Vector3, height: number) {
@@ -218,6 +246,7 @@ export class World {
 
   dispose() {
     for (const t of this.textures) t.dispose();
-    for (const d of [this.sky, this.mats, this.walls, this.flora, this.bake, this.weather, this.road]) d.dispose();
+    // (a race that was left while it was loading has only some of these)
+    for (const d of [this.sky, this.mats, this.walls, this.flora, this.bake, this.weather, this.road] as ({ dispose(): void } | undefined)[]) d?.dispose();
   }
 }

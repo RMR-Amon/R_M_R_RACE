@@ -15,6 +15,7 @@ import type { CombatEvent } from '../game/combat/world';
 import type { CombatSnap } from '../game/combat/view';
 import { THEMES, seasonFor } from '../data/maps';
 import type { SeasonId } from '../data/seasons';
+import { PHOTO_PIECE, PHOTO_PIECES, cleanCardStyle, cleanNameStyle, cleanStats, isOwnPhoto, isPhotoId, type PlayerStats } from '../data/profileLook';
 
 // ============================================================================ shared types
 
@@ -35,6 +36,18 @@ export interface Profile {
   level: number;
   /** perks taken into the race (see combat/config.ts) */
   perks: PerkId[];
+  // ---- the looks of the profile (data/profileLook.ts); missing from games before 2.2
+  nameStyle?: string;
+  cardStyle?: string;
+  /** one of the game's photos, or the id of the player's own ("c…": its picture comes in 'photo' messages) */
+  photo?: string;
+  stats?: PlayerStats;
+}
+
+/** a player's own photo as the host sends it */
+export interface PhotoInfo {
+  id: string;
+  data: string;
 }
 
 /** avatars a player can pick (emoji: no images to load, readable at any size) */
@@ -239,6 +252,8 @@ export type ClientMsg =
   | { t: 'ping'; c: number; rtt?: number }
   | { t: 'settings'; n: number; s: RoomSettings }
   | { t: 'profile'; n: number; p: Profile }
+  /** the player's own photo, piece `i` of `of` (only to hosts whose welcome says `photos`) */
+  | { t: 'photo'; n: number; id: string; i: number; of: number; d: string }
   | { t: 'ready'; n: number; v: boolean }
   | { t: 'kick'; n: number; id: number }
   | { t: 'start'; n: number }
@@ -255,7 +270,9 @@ export type ClientMsg =
   | { t: 'bump'; n: number; other: number; rel: number };
 
 export type ServerMsg =
-  | { t: 'welcome'; you: number; token: string; room: RoomState; time: number }
+  /** `photos`: this host passes the players' own photos on */
+  | { t: 'welcome'; you: number; token: string; room: RoomState; time: number; photos?: boolean }
+  | { t: 'photo'; player: number; photo: PhotoInfo }
   /** a "version" error carries the server's build, so the player learns which side must update */
   | { t: 'error'; code: ErrorCode; detail?: string; build?: BuildInfo }
   | { t: 'pong'; c: number; s: number }
@@ -566,6 +583,7 @@ export function cleanLook(v: unknown, fallback: DriverLook): DriverLook {
 /** checks a profile; unknown cars fall back to the first car */
 export function cleanProfile(v: unknown, carIds: readonly string[], fallbackLook: DriverLook): Profile | null {
   if (!isObj(v)) return null;
+  const level = isInt(v.level, 1, 999) ? v.level : 1;
   const paint = isObj(v.paint) && HEX.test(String(v.paint.color)) && HEX.test(String(v.paint.accent))
     ? { color: String(v.paint.color), accent: String(v.paint.accent) }
     : null;
@@ -577,9 +595,20 @@ export function cleanProfile(v: unknown, carIds: readonly string[], fallbackLook
     // an old client without a player id gets one that is new for every join (no seat is shared)
     uid: isUid(v.uid) ? v.uid : `x${Math.random().toString(16).slice(2, 14).padEnd(12, '0')}`,
     avatar: AVATARS.includes(v.avatar as (typeof AVATARS)[number]) ? (v.avatar as string) : AVATARS[0],
-    level: isInt(v.level, 1, 999) ? v.level : 1,
+    level,
     perks: cleanPerks(v.perks),
+    nameStyle: cleanNameStyle(v.nameStyle, level),
+    cardStyle: cleanCardStyle(v.cardStyle, level),
+    photo: isPhotoId(v.photo) ? v.photo : undefined,
+    stats: cleanStats(v.stats),
   };
+}
+
+/** a piece of a photo as it arrives; null when it is not one */
+export function cleanPhotoPiece(m: { id?: unknown; i?: unknown; of?: unknown; d?: unknown }): { id: string; i: number; of: number; d: string } | null {
+  if (!isOwnPhoto(m.id) || !isInt(m.of, 1, PHOTO_PIECES) || !isInt(m.i, 0, m.of - 1)) return null;
+  if (typeof m.d !== 'string' || !m.d || m.d.length > PHOTO_PIECE) return null;
+  return { id: m.id, i: m.i, of: m.of, d: m.d };
 }
 
 /** a player id: 8–32 hex characters (made with crypto.getRandomValues on the player's device) */

@@ -162,17 +162,20 @@ export class Page {
   }
 }
 
-/** starts a headless browser that can only reach the given hosts; returns a function that stops it */
-/** `gpu`: draw on the graphics chip instead of the software renderer (scripts/art/film.ts) */
+/**
+ * Starts a headless browser that can only reach the given hosts; returns a function that stops it.
+ * `gpu`: draw on the graphics chip (of two, the stronger; with RMR_GPU=small the other one) instead of the
+ * software renderer (scripts/art/). More switches for the browser come from RMR_BROWSER_FLAGS.
+ */
 export async function launchBrowser(allow: string[], opts: { gpu?: boolean } = {}): Promise<{ exe: string; stop: () => Promise<void> }> {
   const exe = findBrowser();
   if (!exe) throw new Error('Chrome / Edge not found (set CHROME_PATH)');
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rmr-browser-'));
-  const graphics = opts.gpu ? ['--enable-gpu', '--ignore-gpu-blocklist', ...(process.platform === 'win32' ? ['--use-angle=d3d11'] : [])] : ['--enable-unsafe-swiftshader'];
+  const graphics = opts.gpu ? ['--enable-gpu', '--ignore-gpu-blocklist', process.env.RMR_GPU === 'small' ? '--force_low_power_gpu' : '--force_high_performance_gpu', ...(process.platform === 'win32' ? ['--use-angle=d3d11'] : [])] : ['--enable-unsafe-swiftshader'];
   const chrome: ChildProcess = spawn(exe, [
     '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profileDir}`, '--no-first-run', '--lang=en-US',
     '--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
-    '--disable-backgrounding-occluded-windows', '--mute-audio', ...graphics,
+    '--disable-backgrounding-occluded-windows', '--mute-audio', ...graphics, ...(process.env.RMR_BROWSER_FLAGS?.split(' ') ?? []),
     // no internet: nothing but this computer can be reached
     `--host-resolver-rules=MAP * ~NOTFOUND , ${allow.map((h) => `EXCLUDE ${h}`).join(' , ')}`, 'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });

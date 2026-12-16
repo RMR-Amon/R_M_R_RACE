@@ -1,11 +1,11 @@
 /**
  * The camera operator of the films: one rig per kind of shot (see edit.ts). A rig places the camera from
- * the race as it is (the two cars, the road) and the time into the shot; the first picture of a shot
- * snaps, later ones may follow with a lag, like a real operator panning after a car.
+ * the race as it is (the cars, the road) and the time into the shot; the first picture of a shot snaps,
+ * later ones may follow with a lag, like a real operator panning after a car.
  */
 import * as THREE from 'three';
-import type { Track } from '../../../src/game/track';
-import type { Shot } from './edit';
+import { CAR_SCALE, type Track } from '../../../src/game/track';
+import type { Pair, Shot } from './edit';
 
 /** the parts of a racer the camera needs */
 export interface Car {
@@ -26,20 +26,25 @@ export interface Ground {
   waterY: number;
 }
 
+const DEG = Math.PI / 180;
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const ease = (u: number) => {
   const k = clamp(u, 0, 1);
   return k * k * (3 - 2 * k);
 };
+/** a value that may move during the shot: never quite at rest, softly starting and ending */
+const move = (p: Pair | undefined, u: number, def: number) => (p === undefined ? def : typeof p === 'number' ? p : lerp(p[0], p[1], 0.35 * u + 0.65 * ease(u)));
 
 export class Director {
+  /** metres from the camera to what has to be sharp */
+  focus = 10;
   private shot: Shot | null = null;
+  private cars: Car[] = [];
   private a!: Car;
-  private b!: Car;
   private last = 0;
   private side: 1 | -1 = 1;
-  /** where a fixed camera stands (roadside, jump) */
+  /** where a fixed camera stands (tripod) */
   private anchor = new THREE.Vector3();
   /** what a panning camera looks at, with its lag */
   private look = new THREE.Vector3();
@@ -53,29 +58,28 @@ export class Director {
     private readonly ground: Ground | null,
   ) {}
 
-  /** a new shot: `a` is the car the shot is about, `b` the other one */
-  start(shot: Shot, first: Car, second: Car) {
+  /** a new shot about the car `shot.on` */
+  start(shot: Shot, cars: Car[]) {
     this.shot = shot;
-    this.a = shot.on === 'b' ? second : first;
-    this.b = shot.on === 'b' ? first : second;
+    this.cars = cars;
+    this.a = cars[shot.on ?? 0];
     this.side = shot.side ?? 1;
     this.last = 0;
     this.snap = true;
     const tr = this.track;
     const a = this.a;
-    if (shot.kind === 'roadside') {
-      // the car passes the camera at about 60% of the shot
+    if (shot.kind === 'tripod') {
+      // the car passes the camera at `pass` of the shot
       const pace = shot.pace ?? 1;
-      const d = a.lastD + Math.max(20, a.speed) * pace * shot.len * 0.6;
-      const p = tr.pointAt(d, this.side * (tr.halfWidth - 0.4));
-      this.anchor.set(p.x, this.roadY(d) + 1.05, p.z);
+      const d = a.lastD + Math.max(20, a.speed) * pace * shot.len * (shot.pass ?? 0.6);
+      const p = tr.pointAt(d, this.side * (shot.wide ?? tr.halfWidth - 0.4));
+      this.anchor.set(p.x, this.roadY(d) + move(shot.up, 0, 1.05), p.z);
     } else if (shot.kind === 'jump') {
       // over the river beside the gap, about as high as the road: the cars cross the picture in the air
       const g = tr.gap;
       const mid = g ? (g.gapStart + g.gapEnd) / 2 : a.lastD + 60;
-      // above the lip of the ramp: its side wall would hide the cars coming up to it
-      const p = tr.pointAt(mid + 4, this.side * 26);
-      const y = (g ? this.roadY(g.rampEnd) : this.roadY(mid)) + 2.2;
+      const p = tr.pointAt(mid + (shot.aim?.[0] ?? 4), this.side * (shot.wide ?? 26));
+      const y = (g ? this.roadY(g.rampEnd) : this.roadY(mid)) + move(shot.up, 0, 2.2);
       const floor = this.ground ? Math.max(this.ground.height(p.x, p.z), this.ground.waterY) + 1 : -Infinity;
       this.anchor.set(p.x, Math.max(y, floor), p.z);
     }
@@ -90,122 +94,87 @@ export class Director {
     const u = clamp(ts / shot.len, 0, 1);
     const tr = this.track;
     const a = this.a;
-    const b = this.b;
     const side = this.side;
     const pos = this.v;
     const look = this.w;
-    let fov = shot.fov ?? 40;
-    let shake = 0;
+    const fov = move(shot.fov, u, 34);
+    let shake = shot.shake ?? 0.4;
     let roll = 0;
+    let focus = -1;
 
     switch (shot.kind) {
-      case 'front': {
-        // a camera car in front, low over the road: the car closes in on it
-        const lead = lerp(17, 6.8, ease(u));
-        const d = a.lastD + lead;
-        const lat = clamp(a.lat + side * 1.2, -tr.halfWidth + 1.2, tr.halfWidth - 1.2);
-        const p = tr.pointAt(d, lat);
-        pos.set(p.x, this.roadY(d) + 0.62, p.z);
-        this.carAt(a, look, 0.55).lerp(this.carAt(b, this.u3, 0.55), 0.2);
-        fov = shot.fov ?? 30;
-        shake = 0.6;
+      case 'crane': {
+        // a camera on the arm of a car that drives along: at an angle around the car, so far from it, so
+        // high over the road. The road gives the direction, so the twitches of the steering stay out of it.
+        const h = this.roadHeading(a.lastD);
+        const fx = Math.sin(h);
+        const fz = Math.cos(h);
+        const ang = move(shot.ang, u, 30) * DEG;
+        const far = shot.fill !== undefined ? this.distance(a, ang, fov, move(shot.fill, u, 0.5)) : move(shot.far, u, 10);
+        const along = Math.cos(ang) * far;
+        const across = Math.sin(ang) * far * side;
+        // (the driver's right is -cos, sin)
+        pos.set(a.x + fx * along - fz * across, 0, a.z + fz * along + fx * across);
+        const pr = tr.projectMain(pos.x, pos.z);
+        const edge = tr.halfWidth - 0.8;
+        if (!shot.off && Math.abs(pr.lat) > edge) {
+          const p = tr.pointAt(pr.d, Math.sign(pr.lat) * edge);
+          pos.x = p.x;
+          pos.z = p.z;
+        }
+        // in the air the arm follows the car, on the road it keeps its height over the road
+        const base = shot.fly ? a.y : this.roadY(pr.d);
+        pos.y = base + move(shot.up, u, 1.1);
+        const [ahead, high] = shot.aim ?? [0, 0.75];
+        this.ahead(a, h, look, ahead, high);
+        if (shot.pack) look.lerp(this.middle(this.u3, high), shot.pack);
+        focus = Math.max(1.5, this.ahead(a, h, this.u3, 0, high).distanceTo(pos) - (shot.near ?? 1));
         break;
       }
-      case 'side': {
-        // alongside at the edge of the road with a long lens: the car slowly draws past the camera (never
-        // nearer than 7 m: a car on that side of the road pushes the camera off it)
-        const d = a.lastD + lerp(4.5, -4.5, ease(u));
-        const lat = side * Math.max(tr.halfWidth - 0.7, side * a.lat + 7);
-        const p = tr.pointAt(d, lat);
-        pos.set(p.x, this.roadY(d) + 0.95, p.z);
-        this.carAt(a, look, 0.45);
-        fov = shot.fov ?? 24;
-        shake = 0.35;
-        break;
-      }
-      case 'chase': {
-        // low behind the second car, the first one ahead of it
-        const c = b;
-        const fx = Math.sin(c.heading);
-        const fz = Math.cos(c.heading);
-        const back = lerp(9, 7.2, ease(u));
-        const y = lerp(this.roadY(c.lastD), c.y, 0.6);
-        pos.set(c.x - fx * back - fz * side * 1.8, y + 1.9, c.z - fz * back + fx * side * 1.8);
-        this.carAt(c, look, 0.6).lerp(this.carAt(a, this.u3, 0.6), 0.62);
-        fov = shot.fov ?? 42;
-        shake = 0.5;
+      case 'mount': {
+        // fixed to the car: a point of the camera and a point it looks at, in metres of the car
+        const m = a.model.root;
+        m.updateMatrixWorld();
+        const [p0, p1] = [shot.at![0], shot.at![1] ?? shot.at![0]];
+        const k = 0.35 * u + 0.65 * ease(u);
+        pos.set(lerp(p0[0], p1[0], k) * side, lerp(p0[1], p1[1], k), lerp(p0[2], p1[2], k));
+        m.localToWorld(pos);
+        const t = shot.to!;
+        look.set(t[0] * side, t[1], t[2]);
+        m.localToWorld(look);
+        shake = shot.shake ?? 0.15;
+        focus = shot.sharp ?? -1;
         break;
       }
       case 'heli': {
         // from behind and above, coming down towards the cars
-        const dA = a.lastD;
-        const dMid = dA - this.behind(b, a) / 2;
-        const back = lerp(30, 19, ease(u));
-        const h = lerp(21, 13.5, ease(u));
+        const dMid = a.lastD - this.spread() / 2;
+        const back = move(shot.far, u, 24);
         const d = dMid - back;
         const p = tr.pointAt(d, side * (shot.wide ?? 8));
-        pos.set(p.x, this.roadY(d) + h, p.z);
-        const q = tr.pointAt(dMid + 12, 0);
-        look.set(q.x, this.roadY(dMid + 12) + 0.5, q.z).lerp(this.mid(this.u3), 0.75);
-        fov = shot.fov ?? 38;
-        shake = 0.25;
+        pos.set(p.x, this.roadY(d) + move(shot.up, u, 16), p.z);
+        const q = tr.pointAt(dMid + 8, 0);
+        look.set(q.x, this.roadY(dMid + 8) + 0.5, q.z).lerp(this.middle(this.u3, 0.5), 0.8);
+        shake = shot.shake ?? 0.25;
         roll = side * 0.035 * (1 - ease(u));
         break;
       }
-      case 'roadside': {
-        // a camera on a tripod at the edge of the road: it pans after the car (aiming a little ahead of it)
+      case 'tripod': {
+        // a camera at the edge of the road: it pans after the car (aiming a little ahead of it)
         pos.copy(this.anchor);
-        this.follow(this.lead(a, this.u3, 0.12).lerp(this.lead(b, look, 0.12), 0.2), dt, 11);
+        this.follow(this.lead(a, look, 0.1), dt, 12);
         look.copy(this.look);
-        fov = shot.fov ?? 32;
-        shake = 0.3;
-        break;
-      }
-      case 'wheel': {
-        // fixed to the car next to the front wheel, looking back along its side
-        const m = a.model;
-        const hw = m.width / 2;
-        const hl = m.length / 2;
-        m.root.updateMatrixWorld();
-        pos.set(-side * (hw + 0.5), 0.36, hl * 0.6);
-        m.root.localToWorld(pos);
-        look.set(-side * hw * 0.55, 0.42, -hl * 1.1);
-        m.root.localToWorld(look);
-        fov = shot.fov ?? 58;
-        shake = 0.18;
-        break;
-      }
-      case 'bumper': {
-        // under the front bumper, looking ahead
-        const m = a.model;
-        const hl = m.length / 2;
-        m.root.updateMatrixWorld();
-        pos.set(0, 0.3, hl + 0.12);
-        m.root.localToWorld(pos);
-        look.set(0, 0.25, hl + 30);
-        m.root.localToWorld(look);
-        fov = shot.fov ?? 72;
-        shake = 0.2;
+        shake = shot.shake ?? 0.3;
+        focus = this.carAt(a, this.u3, 0.5).distanceTo(pos);
         break;
       }
       case 'jump': {
-        // low beside the gap: the cars come over the lip and fly above the camera
+        // low beside the gap: the cars come over the lip and fly past the camera
         pos.copy(this.anchor);
-        this.follow(this.lead(a, this.u3, 0.1).lerp(this.lead(b, look, 0.1), 0.3), dt, 8);
+        this.follow(this.lead(a, look, 0.1), dt, 8);
         look.copy(this.look);
-        fov = shot.fov ?? 38;
-        shake = 0.25;
-        break;
-      }
-      case 'orbit': {
-        // around the car as it drives
-        const c = a;
-        const r = 6.8;
-        const ang = c.heading + side * (0.75 + 1.3 * ease(u));
-        pos.set(c.x + Math.sin(ang) * r, lerp(this.roadY(c.lastD), c.y, 0.7) + 1.25, c.z + Math.cos(ang) * r);
-        this.carAt(c, look, 0.5);
-        fov = shot.fov ?? 44;
-        shake = 0.3;
+        shake = shot.shake ?? 0.25;
+        focus = this.carAt(a, this.u3, 0.5).distanceTo(pos);
         break;
       }
     }
@@ -219,21 +188,48 @@ export class Director {
       look.y += Math.sin(t * 1.7 + 1.9) * 0.04 * shake;
     }
     this.keepAbove(pos);
+    this.focus = focus > 0 ? focus : pos.distanceTo(look);
     cam.position.copy(pos);
     cam.up.set(0, 1, 0);
     cam.lookAt(look);
-    if (roll) cam.rotateZ(roll);
+    const tilt = roll + (shot.roll ? move(shot.roll, u, 0) * DEG : 0);
+    if (tilt) cam.rotateZ(tilt);
     if (shake > 0) cam.rotateZ(Math.sin(ts * 1.1 + this.shotSeed()) * 0.004 * shake);
-    if (Math.abs(cam.fov - fov) > 1e-3) cam.fov = fov;
+    if (Math.abs(cam.fov - fov) > 1e-4) cam.fov = fov;
     cam.updateProjectionMatrix();
     this.snap = false;
   }
 
-  /** how far `b` is behind `a` along the road (negative: ahead of it) */
-  private behind(b: Car, a: Car) {
+  /** how far away a car is as wide as this part of the picture, seen from `ang` around it */
+  private distance(c: Car, ang: number, fov: number, part: number) {
+    const L = c.model.length * CAR_SCALE;
+    const W = c.model.width * CAR_SCALE;
+    const [s, k] = [Math.abs(Math.sin(ang)), Math.abs(Math.cos(ang))];
+    // its near end is nearer than its middle
+    return (L * s + W * k) / (part * 2 * Math.tan((fov * DEG) / 2) * (16 / 9)) + 0.3 * (L * k + W * s);
+  }
+
+  /** the direction of the road, without the small steps between its samples */
+  private roadHeading(d: number) {
+    let x = 0;
+    let z = 0;
+    for (let k = -12; k <= 12; k += 4) {
+      const h = this.track.pointAt(d + k, 0).heading;
+      x += Math.sin(h);
+      z += Math.cos(h);
+    }
+    return Math.atan2(x, z);
+  }
+
+  /** from the first car to the last one along the road (m) */
+  private spread() {
     const L = this.track.length;
-    const d = this.track.wrapD(a.lastD - b.lastD);
-    return d > L / 2 ? d - L : d;
+    let most = 0;
+    for (const c of this.cars) {
+      const d = this.track.wrapD(this.a.lastD - c.lastD);
+      if (d < L / 2) most = Math.max(most, d);
+    }
+    return most;
   }
 
   /** the height of the road (with the ramp of the jump) */
@@ -246,15 +242,23 @@ export class Director {
     return out.set(c.x, c.y + up, c.z);
   }
 
+  private ahead(c: Car, h: number, out: THREE.Vector3, ahead: number, up: number) {
+    return out.set(c.x + Math.sin(h) * ahead, c.y + up, c.z + Math.cos(h) * ahead);
+  }
+
   /** where a car will be in `s` seconds (a panning operator aims ahead of it) */
   private lead(c: Car, out: THREE.Vector3, s: number) {
     const v = c.speed * s * (this.shot?.pace ?? 1);
-    return out.set(c.x + Math.sin(c.heading) * v, c.y + 0.5, c.z + Math.cos(c.heading) * v);
+    return out.set(c.x + Math.sin(c.heading) * v, c.y + 0.6, c.z + Math.cos(c.heading) * v);
   }
 
-  private mid(out: THREE.Vector3) {
-    return out.set((this.a.x + this.b.x) / 2, (this.a.y + this.b.y) / 2 + 0.5, (this.a.z + this.b.z) / 2);
+  /** the middle of all cars */
+  private middle(out: THREE.Vector3, up: number) {
+    out.set(0, 0, 0);
+    for (const c of this.cars) out.add(this.look0.set(c.x, c.y + up, c.z));
+    return out.divideScalar(this.cars.length);
   }
+  private readonly look0 = new THREE.Vector3();
 
   /** a panning camera turns towards `target` with a lag (`rate` per second); the first picture snaps */
   private follow(target: THREE.Vector3, dt: number, rate: number) {
@@ -266,7 +270,7 @@ export class Director {
   private keepAbove(p: THREE.Vector3) {
     if (!this.ground) return;
     const shot = this.shot!;
-    if (shot.kind === 'wheel' || shot.kind === 'bumper' || shot.kind === 'jump') return;
+    if (shot.kind === 'mount' || shot.kind === 'jump' || shot.fly) return;
     const pr = this.track.projectMain(p.x, p.z);
     // on the road the road holds it; beside it the land does
     if (Math.abs(pr.lat) < this.track.halfWidth + 1) return;

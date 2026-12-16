@@ -6,6 +6,7 @@
  */
 import * as THREE from 'three';
 import { makeRng } from '../rng';
+import type { Making, Steps } from './steps';
 
 const N = 512;
 
@@ -61,13 +62,30 @@ const texture = (data: Uint8Array, size: number, anisotropy: number) => {
   return t;
 };
 
-export function detailTexture(anisotropy: number) {
+/** they are the same in every race: worked out once */
+let detail: Uint8Array | null = null;
+let waves: Uint8Array | null = null;
+
+/** both are worked out ahead of the race, while the player is in the menu */
+export function* prepareDetail(): Steps {
+  detail ??= yield* detailBytes();
+  yield;
+  waves ??= wavesBytes();
+}
+
+export function* detailTexture(anisotropy: number): Making<THREE.DataTexture> {
+  detail ??= yield* detailBytes();
+  return texture(detail, N, anisotropy);
+}
+
+function* detailBytes(): Making<Uint8Array> {
   const data = new Uint8Array(N * N * 4);
   // grain: single stones in front of a slightly uneven surface
   const a = new Float32Array(N * N);
-  addNoise(a, N, 256, 0.9, 11);
-  addNoise(a, N, 128, 0.55, 12);
-  addNoise(a, N, 64, 0.3, 13);
+  for (const [p, k, seed] of [[256, 0.9, 11], [128, 0.55, 12], [64, 0.3, 13]]) {
+    addNoise(a, N, p, k, seed);
+    yield;
+  }
   const rng = makeRng(99);
   for (let i = 0; i < a.length; i++) a[i] += (rng.next() - 0.5) * 0.9;
   for (let i = 0; i < 5200; i++) {
@@ -77,40 +95,53 @@ export function detailTexture(anisotropy: number) {
     for (const [dx, dy, k] of [[0, 0, 1], [1, 0, 0.6], [0, 1, 0.6], [1, 1, 0.4]]) a[((y + dy) % N) * N + ((x + dx) % N)] += v * k;
   }
   toBytes(a, data, 0, 42);
+  yield;
   const g = new Float32Array(N * N);
-  for (const [p, k] of [[8, 1], [16, 0.75], [32, 0.5], [64, 0.36], [128, 0.2]]) addNoise(g, N, p, k, 20 + p);
+  for (const [p, k] of [[8, 1], [16, 0.75], [32, 0.5], [64, 0.36], [128, 0.2]]) {
+    addNoise(g, N, p, k, 20 + p);
+    yield;
+  }
   toBytes(g, data, 1, 52);
+  yield;
   const w = new Float32Array(N * N);
-  for (const [p, k] of [[4, 1], [8, 0.5], [16, 0.22]]) addNoise(w, N, p, k, 40 + p);
+  for (const [p, k] of [[4, 1], [8, 0.5], [16, 0.22]]) {
+    addNoise(w, N, p, k, 40 + p);
+    yield;
+  }
   toBytes(w, data, 3, 54);
-  // leaves and petals, drawn so that they continue on the other side
-  const el = document.createElement('canvas');
-  el.width = el.height = N;
-  const c = el.getContext('2d', { willReadFrequently: true })!;
-  c.fillStyle = '#000';
-  c.fillRect(0, 0, N, N);
+  yield;
+  // leaves and petals: what hangs over an edge goes on at the opposite one
   for (let i = 0; i < 1150; i++) {
     const x = rng.range(0, N);
     const y = rng.range(0, N);
     const r = rng.range(2.2, 5.2);
     const t = rng.range(0, Math.PI);
     const v = Math.round(rng.range(90, 255));
-    c.fillStyle = `rgb(${v},${v},${v})`;
-    for (const ox of [-N, 0, N])
-      for (const oy of [-N, 0, N]) {
-        if (x + ox < -8 || x + ox > N + 8 || y + oy < -8 || y + oy > N + 8) continue;
-        c.beginPath();
-        c.ellipse(x + ox, y + oy, r, r * 0.52, t, 0, Math.PI * 2);
-        c.fill();
+    const c = Math.cos(t);
+    const s = Math.sin(t);
+    for (let py = Math.floor(y - r) - 1; py <= y + r + 1; py++)
+      for (let px = Math.floor(x - r) - 1; px <= x + r + 1; px++) {
+        const ax = px + 0.5 - x;
+        const ay = py + 0.5 - y;
+        const along = (ax * c + ay * s) / r;
+        const across = (ay * c - ax * s) / (r * 0.52);
+        const q = Math.hypot(along, across);
+        // how far inside the edge, in pixels: soft over one of them
+        const inside = q < 0.2 ? 1 : ((1 - q) * q) / Math.hypot(along / r, across / (r * 0.52));
+        const cover = Math.max(0, Math.min(1, inside + 0.5));
+        const at = (((py + N) % N) * N + ((px + N) % N)) * 4 + 2;
+        data[at] += (v - data[at]) * cover;
       }
   }
-  const px = c.getImageData(0, 0, N, N).data;
-  for (let i = 0; i < N * N; i++) data[i * 4 + 2] = px[i * 4];
-  return texture(data, N, anisotropy);
+  return data;
 }
 
-export function wavesTexture() {
-  const size = 256;
+const WAVES = 256;
+
+export const wavesTexture = () => texture((waves ??= wavesBytes()), WAVES, 4);
+
+function wavesBytes() {
+  const size = WAVES;
   const h = new Float32Array(size * size);
   for (const [p, k] of [[6, 1], [12, 0.8], [24, 0.55], [48, 0.3]]) addNoise(h, size, p, k, 70 + p);
   // sharper crests
@@ -126,5 +157,5 @@ export function wavesTexture() {
       data[i * 4 + 2] = Math.max(0, Math.min(255, h[i] * 200));
       data[i * 4 + 3] = 255;
     }
-  return texture(data, size, 4);
+  return data;
 }

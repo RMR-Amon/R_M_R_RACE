@@ -8,9 +8,10 @@ import { GAME_ID, GAME_VERSION, NET, ONLINE, ONLINE_PROTOCOL, PROTOCOL_VERSION }
 import { CONTENT_HASH } from './compat';
 import { lanVersionFatal, onlineVersionFatal, type LanVersionFatal, type OnlineVersionFatal } from './versionCheck';
 import { Connection, type ConnState } from './connection';
-import type { ClientMsg, ErrorCode, MatchInfo, NoticeKey, Profile, ResultInfo, RoomSettings, RoomState, ServerMsg } from './protocol';
+import type { ClientMsg, ErrorCode, MatchInfo, NoticeKey, PhotoInfo, Profile, ResultInfo, RoomSettings, RoomState, ServerMsg } from './protocol';
 import { RaceLink } from './raceLink';
 import { onlineHttpBase } from './online';
+import { PHOTO_PIECE, isPhotoData, photoIdOf } from '../data/profileLook';
 
 export type NetFatal = ErrorCode | 'unreachable' | 'lost' | 'kicked' | 'hostClosed' | 'shutdown' | 'idle' | 'onlineLost' | 'onlineUnreachable' | LanVersionFatal | OnlineVersionFatal;
 
@@ -43,6 +44,8 @@ export interface NetView {
   raceKey: number;
   /** a room of the online service (false: LAN) */
   online: boolean;
+  /** the other players' own photos, by player id (LAN rooms) */
+  photos: Readonly<Record<number, PhotoInfo>>;
 }
 
 const IDLE: NetView = {
@@ -58,6 +61,7 @@ const IDLE: NetView = {
   results: null,
   raceKey: 0,
   online: false,
+  photos: {},
 };
 
 /** errors that end the session (the rest are lobby warnings) */
@@ -99,6 +103,10 @@ class NetSession {
   private n = 0;
   private noticeId = 0;
   private saveTimer = 0;
+  /** my own photo, and the one this room already has */
+  private myPhoto: string | null = null;
+  private sentPhoto = '';
+  private photos = false;
   /** link of the running match (the engine reads it) */
   link: RaceLink | null = null;
 
@@ -178,6 +186,8 @@ class NetSession {
     this.token = token;
     this.roomId = roomId;
     this.n = 0;
+    this.sentPhoto = '';
+    this.photos = false;
     this.v = { ...IDLE, phase: 'connecting', conn: 'connecting', raceKey: this.v.raceKey, online };
     this.set({});
     // callbacks of an old connection that is still closing must not touch the new session
@@ -237,6 +247,13 @@ class NetSession {
           phase: this.v.phase === 'race' || this.v.phase === 'results' ? this.v.phase : 'lobby',
         });
         this.save();
+        // a host that passes photos on gets mine (again after a new connection: it may have restarted)
+        this.photos = m.photos === true;
+        this.sentPhoto = '';
+        this.sendPhoto();
+        return;
+      case 'photo':
+        if (isPhotoData(m.photo?.data) && photoIdOf(m.photo.data) === m.photo.id) this.set({ photos: { ...this.v.photos, [m.player]: m.photo } });
         return;
       case 'error':
         // the room object is restarting: the connection tries again by itself
@@ -333,6 +350,22 @@ class NetSession {
   setProfile(p: Profile) {
     this.cmd((n) => ({ t: 'profile', n, p }));
   }
+  /** my own photo (null: none); it goes to the room when there is one and whenever it changes */
+  setPhoto(data: string | null) {
+    this.myPhoto = data;
+    this.sendPhoto();
+  }
+
+  private sendPhoto() {
+    const data = this.myPhoto;
+    if (!data || !this.photos || !this.conn) return;
+    const id = photoIdOf(data);
+    if (id === this.sentPhoto) return;
+    this.sentPhoto = id;
+    const of = Math.ceil(data.length / PHOTO_PIECE);
+    for (let i = 0; i < of; i++) this.cmd((n) => ({ t: 'photo', n, id, i, of, d: data.slice(i * PHOTO_PIECE, (i + 1) * PHOTO_PIECE) }));
+  }
+
   kick(id: number) {
     this.cmd((n) => ({ t: 'kick', n, id }));
   }

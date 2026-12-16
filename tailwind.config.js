@@ -6,6 +6,8 @@ export default {
       screens: {
         // phones held sideways: wide but very little height
         short: { raw: '(orientation: landscape) and (max-height: 540px)' },
+        // enough height for the long version of a page that does not scroll (the garage)
+        tall: { raw: '(min-height: 820px)' },
       },
       fontFamily: {
         display: ['"Russo One"', 'system-ui', 'sans-serif'],

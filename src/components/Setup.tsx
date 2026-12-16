@@ -1,9 +1,11 @@
 import { useState } from 'react';
-import { Choice, CoinBadge, ScreenShell, TopBar, TrackThumb } from './ui';
-import { ARENA_MAP, RACE_MAPS, THEMES, mapDesc, mapName, seasonFor, seasonsOf, themeName } from '../data/maps';
-import { SEASON_INFO, type SeasonId } from '../data/seasons';
+import { Choice, CoinBadge, Page, ScreenShell, TopBar, TrackThumb } from './ui';
+import { ARENA_MAP, RACE_MAPS, mapDesc, mapName, seasonFor } from '../data/maps';
+import type { SeasonId } from '../data/seasons';
+import { MapCard, PlacePhoto, PlacePicker } from './MapCard';
 import SeasonPicker from './SeasonPicker';
-import { getCar } from '../data/cars';
+import { getCar, paintedCar } from '../data/cars';
+import { CarPicture } from './CarPicture';
 import { t, useLang, type TKey } from '../i18n';
 import type { SaveData } from '../store/save';
 import type { Difficulty, RaceConfig, ThemeId } from '../game/types';
@@ -48,8 +50,7 @@ export default function Setup({ save, onBack, onGarage, onProfile, onDifficulty,
   const [opponents, setOpponents] = useState(5);
   const [items, setItems] = useState(true);
   const difficulty = save.difficulty;
-  const car = getCar(save.selectedCar);
-  const paint = save.paints[car.id];
+  const car = paintedCar(getCar(save.selectedCar), save.paints[save.selectedCar]);
 
   // the season stays chosen from map to map; a place without it shows itself as it is known
   const here = mode === 'battle' ? ({ mapId: 'arena', theme: arenaTheme } as const) : { mapId, theme: RACE_MAPS.find((x) => x.id === mapId)!.theme };
@@ -66,9 +67,24 @@ export default function Setup({ save, onBack, onGarage, onProfile, onDifficulty,
   };
 
   return (
-    <ScreenShell>
-      <TopBar title={t('setup.title')} onBack={onBack} right={<CoinBadge coins={save.coins} />} />
-      <div className="mx-auto max-w-7xl space-y-6 px-4 pb-32 sm:px-8">
+    <ScreenShell
+      bar={<TopBar title={t('setup.title')} onBack={onBack} right={<CoinBadge coins={save.coins} />} />}
+      foot={
+        <div className="flex items-center justify-between gap-3">
+          <button onClick={onGarage} className="flex min-w-0 items-center gap-3 rounded-2xl bg-white/5 px-3 py-2 ring-1 ring-white/10 hover:bg-white/10">
+            <CarPicture car={car} className="-my-1 h-11 w-20 shrink-0 rounded-lg" />
+            <span className="min-w-0 text-left">
+              <span className="block text-[10px] uppercase tracking-widest text-white/50">{t('setup.car')}</span>
+              <span className="block truncate font-display text-sm">{car.name}</span>
+            </span>
+          </button>
+          <button onClick={start} className="btn-primary shrink-0 text-base sm:!px-8 sm:text-xl">
+            {t('setup.start')}
+          </button>
+        </div>
+      }
+    >
+      <Page className="space-y-6">
         {/* mode */}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           {(
@@ -141,33 +157,9 @@ export default function Setup({ save, onBack, onGarage, onProfile, onDifficulty,
             <section>
               <h2 className="mb-3 font-display text-lg uppercase tracking-wider text-white/80">{t('setup.track')}</h2>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                {RACE_MAPS.map((m, i) => {
-                  const th = THEMES[m.theme];
-                  const active = m.id === mapId;
-                  return (
-                    <button
-                      key={m.id}
-                      onClick={() => setMapId(m.id)}
-                      style={{ animationDelay: `${i * 50}ms` }}
-                      className={`group animate-slideUp overflow-hidden rounded-3xl text-left ring-4 transition ${
-                        active ? 'scale-[1.02] ring-white' : 'ring-transparent hover:ring-white/30'
-                      }`}
-                    >
-                      <div className={`relative h-28 sm:h-36 bg-gradient-to-br ${th.gradient}`}>
-                        <TrackThumb map={m} className="absolute inset-2 h-[calc(100%-16px)] w-[calc(100%-16px)] opacity-90" />
-                        <span className="absolute left-3 top-2 text-3xl drop-shadow">{th.emoji}</span>
-                        {active && (
-                          <span className="absolute right-3 top-3 rounded-full bg-white px-2 py-0.5 text-xs font-black text-black">✓</span>
-                        )}
-                      </div>
-                      <div className="bg-black/40 p-3">
-                        <div className="font-display text-base">{mapName(m)}</div>
-                        <div className="text-sm">{seasonsOf(m.id, m.theme).map((s) => SEASON_INFO[s].emoji).join(' ')}</div>
-                        <div className="mt-1 line-clamp-2 text-xs text-white/60">{mapDesc(m)}</div>
-                      </div>
-                    </button>
-                  );
-                })}
+                {RACE_MAPS.map((m, i) => (
+                  <MapCard key={m.id} map={m} active={m.id === mapId} onPick={() => setMapId(m.id)} delay={i * 50} />
+                ))}
               </div>
             </section>
             <section>
@@ -203,8 +195,10 @@ export default function Setup({ save, onBack, onGarage, onProfile, onDifficulty,
         ) : (
           <>
             <section className="panel grid gap-4 p-4 sm:grid-cols-[260px_1fr] sm:p-6">
-              <div className={`relative h-40 rounded-2xl bg-gradient-to-br ${THEMES[arenaTheme].gradient}`}>
-                <TrackThumb map={ARENA_MAP} className="absolute inset-3 h-[calc(100%-24px)] w-[calc(100%-24px)]" />
+              <div className="relative h-44 overflow-hidden rounded-2xl ring-1 ring-white/15">
+                <PlacePhoto id="arena" />
+                <span className="absolute inset-0 bg-black/25" aria-hidden />
+                <TrackThumb map={ARENA_MAP} className="absolute inset-x-8 inset-y-6 h-[calc(100%-48px)] w-[calc(100%-64px)] opacity-85" />
               </div>
               <div>
                 <h3 className="font-display text-2xl">{mapName(ARENA_MAP)}</h3>
@@ -218,20 +212,7 @@ export default function Setup({ save, onBack, onGarage, onProfile, onDifficulty,
             </section>
             <section>
               <h2 className="mb-3 font-display text-lg uppercase tracking-wider text-white/80">{t('setup.arenaTheme')}</h2>
-              <div className="flex flex-wrap gap-3">
-                {Object.values(THEMES).map((th) => (
-                  <button
-                    key={th.id}
-                    onClick={() => setArenaTheme(th.id)}
-                    className={`flex items-center gap-2 rounded-2xl bg-gradient-to-br px-4 py-3 font-bold ring-4 transition ${th.gradient} ${
-                      arenaTheme === th.id ? 'ring-white' : 'ring-transparent opacity-70 hover:opacity-100'
-                    }`}
-                  >
-                    <span className="text-2xl">{th.emoji}</span>
-                    <span className="text-outline">{themeName(th.id)}</span>
-                  </button>
-                ))}
-              </div>
+              <PlacePicker value={arenaTheme} onPick={setArenaTheme} />
             </section>
             <section>
               <h2 className="mb-3 font-display text-lg uppercase tracking-wider text-white/80">{t('setup.season')}</h2>
@@ -263,23 +244,7 @@ export default function Setup({ save, onBack, onGarage, onProfile, onDifficulty,
             </div>
           </>
         )}
-      </div>
-
-      {/* sticky start bar */}
-      <div className="fixed inset-x-0 bottom-0 z-30 border-t border-white/10 bg-[#0b0820]/85 px-4 py-3 backdrop-blur-md sm:px-8 [padding-bottom:max(0.75rem,env(safe-area-inset-bottom))]">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3">
-          <button onClick={onGarage} className="flex min-w-0 items-center gap-3 rounded-2xl bg-white/5 px-3 py-2 ring-1 ring-white/10 hover:bg-white/10">
-            <span className="h-8 w-8 shrink-0 rounded-lg" style={{ background: `linear-gradient(135deg, ${paint?.color ?? car.color}, ${paint?.accent ?? car.accent})` }} />
-            <span className="min-w-0 text-left">
-              <span className="block text-[10px] uppercase tracking-widest text-white/50">{t('setup.car')}</span>
-              <span className="block truncate font-display text-sm">{car.name}</span>
-            </span>
-          </button>
-          <button onClick={start} className="btn-primary text-base sm:!px-8 sm:text-xl">
-            {t('setup.start')}
-          </button>
-        </div>
-      </div>
+      </Page>
     </ScreenShell>
   );
 }

@@ -4,10 +4,12 @@
  *   npm run test:lan
  *
  * Covers discovery (two hosts, heartbeat timeout), lobby rules (8 players, full room, private code,
- * ready / start checks, kick, leave, host migration), a full 8-player race with authoritative
- * finish order, cheat rejection, server-side combat over the network, disconnection + reconnection, room close,
- * server shutdown, malformed traffic, the browser session code itself, and traffic / CPU numbers.
+ * ready / start checks, kick, leave, host migration), profile looks and the players' own photos, a full
+ * 8-player race with authoritative finish order, cheat rejection, server-side combat over the network,
+ * disconnection + reconnection, room close, server shutdown, malformed traffic, the browser session code
+ * itself, and traffic / CPU numbers.
  */
+import crypto from 'node:crypto';
 import WebSocket from 'ws';
 import { setLogLevel } from '../log';
 import http from 'node:http';
@@ -25,6 +27,7 @@ import { CONTENT_HASH } from '../../src/net/compat';
 import { lanVersionFatal } from '../../src/net/versionCheck';
 import { gridSpot } from '../../src/game/grid';
 import { newCarState } from '../../src/net/protocol';
+import { PHOTO_MAX, PHOTO_PIECE, photoIdOf } from '../../src/data/profileLook';
 import { pickupSpots } from '../../src/game/combat/view';
 import { ABILITY_IDS, type AbilityId } from '../../src/game/combat/config';
 import type { CombatEvent } from '../../src/game/combat/world';
@@ -194,6 +197,10 @@ async function testBrowserFirst() {
     // ---- served page
     const page = await httpGet(srv.port, '/');
     check('served page is marked as coming from a LAN host', page.status === 200 && page.body.includes('name="rmr-lan-host"') && page.headers['cache-control'] === 'no-cache');
+    const own = await startServer({ port: 47962, udpPort: 47963, distDir: dist, owner: true });
+    const mine = await httpGet(own.port, '/');
+    await own.close();
+    check('the owner\'s mark: only from a server told so, only for its own computer', !page.body.includes('rmr-owner') && mine.body.includes('name="rmr-owner"') && mine.body.includes('name="rmr-lan-host"') && !isOwnAddress('192.168.77.77'));
     check('assets are served, missing assets are 404 (not the page)', (await httpGet(srv.port, '/assets/app-1.js')).status === 200 && (await httpGet(srv.port, '/assets/gone.js')).status === 404);
     check('path traversal is refused', [403, 404].includes((await httpGet(srv.port, '/..%2f..%2fpackage.json')).status));
 
@@ -345,6 +352,84 @@ async function testLobby(srv: RunningServer) {
   const st = ph.last('room')!.room.settings;
   check('settings are sanitised by the host (bad values replaced)', st.maxPlayers === 4 && st.laps === 3 && st.mapId === 'tashkent' && !st.name.includes('‮'), JSON.stringify(st));
   for (const b of [ph, ...others.slice(0, 5)]) b.close();
+}
+
+/** a picture file of `bytes` bytes as the game keeps it (only its first bytes matter to the host) */
+const picture = (bytes: number) =>
+  `data:image/webp;base64,${Buffer.concat([Buffer.from('RIFF\x00\x00\x00\x00WEBP', 'latin1'), crypto.randomBytes(bytes - 12)]).toString('base64')}`;
+
+async function testLooks(srv: RunningServer) {
+  console.log('\n[2b] Profile looks and own photos: what the host passes on, and to whom');
+  const stats = { races: 120, wins: 45, hits: 900, km: 640, story: 12 };
+  const host = new Bot(srv.port, 'Looks');
+  host.looks = { level: 40, nameStyle: 'rainbow', cardStyle: 'galaxy', photo: 'driver3', stats };
+  await host.create({ name: 'Looks', maxPlayers: 6 });
+  check('the host says that it passes photos on', host.last('welcome')?.photos === true);
+  const guest = new Bot(srv.port, 'Guest');
+  guest.looks = { level: 2, nameStyle: 'vip', cardStyle: 'gold', photo: '<img>', stats: { races: 3, wins: 90, hits: -4, km: 'far', story: 1e9 } };
+  await guest.join(host.roomId);
+  const seen = (by: Bot, of: Bot) => by.last('room')?.room.players.find((p) => p.id === of.id);
+  await until(() => !!seen(host, guest) && !!seen(guest, host), 2000);
+  const h = seen(guest, host);
+  check('styles, photo and numbers of a player reach the others', h?.nameStyle === 'rainbow' && h.cardStyle === 'galaxy' && h.photo === 'driver3' && JSON.stringify(h.stats) === JSON.stringify(stats), JSON.stringify(h?.stats));
+  const g = seen(host, guest);
+  check('styles above the player\'s level and broken values are not passed on', !!g && g.nameStyle === 'plain' && g.cardStyle === 'classic' && g.photo === undefined && JSON.stringify(g.stats) === JSON.stringify({ races: 3, wins: 3, hits: 0, km: 0, story: 100 }), JSON.stringify(g && [g.nameStyle, g.cardStyle, g.photo, g.stats]));
+
+  // the player's own photo
+  const photos = (b: Bot, from = 0) => b.msgs.slice(from).flatMap((m) => (m.t === 'photo' ? [m] : []));
+  const first = picture(6000);
+  guest.photo(first);
+  await until(() => photos(host).length > 0, 2000);
+  await sleep(150);
+  const got = photos(host);
+  check('a photo sent in pieces arrives whole and unchanged', got.length === 1 && got[0].player === guest.id && got[0].photo.data === first && got[0].photo.id === photoIdOf(first), `${Math.ceil(first.length / PHOTO_PIECE)} pieces, ${first.length} characters`);
+  check('the sender does not get it back', photos(guest).length === 0);
+  guest.photo(first);
+  await sleep(250);
+  check('the same photo is not passed on twice', photos(host).length === 1);
+  const late = new Bot(srv.port, 'Late');
+  await late.join(host.roomId);
+  await until(() => photos(late).length > 0, 2000);
+  check('a player who comes later gets the photos of the others', photos(late).length === 1 && photos(late)[0].photo.data === first && photos(late)[0].player === guest.id);
+  const from = late.msgs.length;
+  late.kill();
+  await until(() => host.last('room')?.room.players.find((p) => p.id === late.id)?.status === 'reconnecting', 3000);
+  const again = await late.resume();
+  await until(() => photos(late, from).length > 0, 2000);
+  check('after a lost connection the photos come again', again?.t === 'welcome' && photos(late, from).length === 1 && photos(late, from)[0].photo.data === first);
+
+  // the largest photo, in place of the first one
+  const second = picture(Math.floor((PHOTO_MAX - 24) / 4) * 3);
+  guest.photo(second);
+  check('a new photo of the largest size replaces the old one', (await until(() => photos(host).length > 1, 2000)) && photos(host)[1].photo.data === second, `${second.length} of ${PHOTO_MAX} characters`);
+
+  // nothing else gets through
+  const before = photos(host).length;
+  const third = picture(6000);
+  const id = photoIdOf(third);
+  const piece = (i: number, of = 3) => guest.cmd('photo', { id, i, of, d: third.slice(i * PHOTO_PIECE, (i + 1) * PHOTO_PIECE) });
+  guest.photo(third, photoIdOf(first)); // the id of another picture
+  piece(0);
+  piece(2); // one is missing
+  piece(1);
+  piece(1);
+  piece(2); // without the first one
+  for (const bad of [`data:text/html;base64,${'PHNjcmlwdD4'.repeat(8)}`, `data:image/svg+xml;base64,${'PHN2Zz48'.repeat(8)}`, `data:image/webp;base64,${'PHNjcmlw'.repeat(8)}`, 'https://example.com/photo.webp']) guest.photo(bad);
+  guest.cmd('photo', { id, i: 0, of: 999, d: 'x' });
+  guest.cmd('photo', { id, i: 0, of: 1, d: 'x'.repeat(PHOTO_PIECE + 1) });
+  guest.cmd('photo', { id: null, i: 'a', of: {}, d: 7 });
+  await sleep(300);
+  check('a wrong id, missing pieces and files that are not pictures reach nobody', photos(host).length === before && !guest.closed, `${photos(host).length - before} passed on`);
+  guest.photo(third);
+  check('the next proper photo still arrives', (await until(() => photos(host).length > before, 2000)) && photos(host)[before].photo.data === third);
+
+  guest.send({ t: 'leave' });
+  await until(() => host.last('room')?.room.players.length === 2, 2000);
+  const after = new Bot(srv.port, 'After');
+  await after.join(host.roomId);
+  await sleep(250);
+  check('the photo of a player who left is gone', photos(after).length === 0);
+  for (const b of [after, late, host]) b.close();
 }
 
 async function testRace(srv: RunningServer) {
@@ -695,8 +780,14 @@ async function testBrowserSession(srv: RunningServer) {
   });
   const { net } = await import('../../src/net/session');
   const host = await new Bot(srv.port, 'Web host').create({ name: 'Browser test', laps: 1 });
+  const mine = picture(7000);
+  const theirs = picture(9000);
+  host.photo(theirs);
+  net.setPhoto(mine); // set before there is a room, as the game does
   net.join(`ws://127.0.0.1:${srv.port}/play`, host.roomId, profile('Browser'));
   check('session reaches the lobby', await until(() => net.view.phase === 'lobby' && !!net.view.room, 4000));
+  check('my photo goes to the room by itself', (await until(() => !!host.last('photo'), 3000)) && host.last('photo')!.photo.data === mine && host.last('photo')!.player === net.view.you);
+  check('the photos of the others are there to be shown', (await until(() => !!net.view.photos[host.id], 3000)) && net.view.photos[host.id].data === theirs);
   check('clock sync: round trip measured', await until(() => net.view.rtt >= 0, 4000), `rtt ${net.view.rtt} ms`);
   net.setReady(true);
   await sleep(2300);
@@ -740,7 +831,7 @@ async function testBrowserSession(srv: RunningServer) {
   check('a standing car sends only keyframes (no flooding)', link.packetsSent <= 4, `${link.packetsSent} packets in 2 s`);
   net.leave();
   await sleep(200);
-  check('leaving resets the session', net.view.phase === 'idle');
+  check('leaving resets the session', net.view.phase === 'idle' && Object.keys(net.view.photos).length === 0);
   host.close();
 }
 
@@ -752,6 +843,7 @@ const main = async () => {
   const srv = await startServer({ port: 47930, udpPort: 47931 });
   try {
     await testLobby(srv);
+    await testLooks(srv);
     await testRace(srv);
     await testCombat(srv);
     await testReconnect(srv);

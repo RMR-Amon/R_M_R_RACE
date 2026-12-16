@@ -1,25 +1,27 @@
 /**
  * The intro film (src/assets/video/intro-*, made by scripts/art/film): when its parts happen, in
  * seconds from its start. The film tool cuts to these times and the intro screen shows its titles at
- * them, so both stay together.
+ * them, so both stay together. A bar of the music is 1.6 s long and starts with the first picture: the
+ * cuts sit on its beats.
  */
 export const INTRO_FILM = {
   /** black until the first picture fades in */
   firstShot: 0.5,
-  /** the hard cuts: front → wheel, wheel → side, side → the Alps (white flash), helicopter → roadside, roadside → the jump, the jump ends (fade out) */
-  cuts: [2.1, 3.0, 4.1, 5.5, 6.6, 9.0],
+  /** the hard cuts: front → cockpit, cockpit → behind, Tokyo → the Alps (white flash), the Alps → the desert, the desert → the jump, the jump ends (fade out) */
+  cuts: [2.1, 2.9, 3.7, 5.3, 6.9, 9.3],
   /** black between the jump and the last shot */
   blackBeforeLogo: 0.3,
   /** the last shot fades in */
-  logoShot: 9.3,
+  logoShot: 9.6,
   /** the title hits */
-  logo: 9.6,
+  logo: 9.9,
   /** the film is over */
-  end: 14.6,
-  /** the three words that flash in: [start, how long]. The jump (from the 5th cut) stays free of titles. */
-  words: [
-    [2.1, 0.9],
-    [4.1, 1.15],
-    [5.5, 1.0],
+  end: 14.9,
+  /** the titles of the parts: when, how long, whose cars they are (Formula 1 is translated) and which */
+  parts: [
+    { at: 2.1, len: 1.5, name: '', cars: ['rb19', 'f2004', 'w11'] },
+    { at: 3.75, len: 1.45, name: 'Ferrari', cars: ['fxxk', 'f499p'] },
+    { at: 5.35, len: 1.45, name: 'Porsche', cars: ['p963', 'gt1'] },
+    { at: 7.2, len: 1.7, name: 'Aston Martin', cars: ['valkyrie', 'vantage'] },
   ],
 } as const;

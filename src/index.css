@@ -59,6 +59,8 @@ html, body, #root {
   color: #fff;
   overscroll-behavior: none;
 }
+/* phones: as tall as what the browser's own bars leave free */
+#root { height: 100dvh; }
 body {
   font-family: Nunito, system-ui, sans-serif;
   -webkit-tap-highlight-color: transparent;
@@ -80,6 +82,20 @@ body {
   }
   .panel {
     @apply rounded-3xl bg-white/[0.06] ring-1 ring-white/10 backdrop-blur-md shadow-2xl;
+  }
+  /* a window over the page: readable on anything behind it */
+  .modal-box {
+    @apply rounded-3xl bg-[#150f2d] ring-1 ring-white/15 shadow-[0_30px_80px_rgba(0,0,0,.65)];
+  }
+  /* the notch and the rounded corners of phones held sideways */
+  .safe-x { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
+  .safe-all {
+    padding-top: max(0.75rem, env(safe-area-inset-top)); padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+    padding-left: max(0.75rem, env(safe-area-inset-left)); padding-right: max(0.75rem, env(safe-area-inset-right));
+  }
+  /* words on a photo */
+  .text-shadow {
+    text-shadow: 0 1px 2px rgba(0,0,0,.85), 0 2px 12px rgba(0,0,0,.55);
   }
   .text-outline {
     text-shadow: 0 2px 0 rgba(0,0,0,.6), 0 0 18px rgba(0,0,0,.35);
@@ -113,5 +129,61 @@ body {
   .speedo-touch { bottom: max(0.75rem, env(safe-area-inset-bottom)); }
 }
 
+.scrollbar-none { scrollbar-width: none; }
+.scrollbar-none::-webkit-scrollbar { display: none; }
 .scrollbar-thin::-webkit-scrollbar { width: 6px; height: 6px; }
 .scrollbar-thin::-webkit-scrollbar-thumb { background: rgba(255,255,255,.2); border-radius: 9px; }
+
+/* ---------- looks of the profile (data/profileLook.ts) */
+/* names: a gradient inside the letters; the classes sit on an inline element with the name */
+.name-ice, .name-fire, .name-toxic, .name-chrome, .name-gold, .name-rainbow, .name-vip {
+  background-clip: text; -webkit-background-clip: text; color: transparent;
+}
+.name-ice { background-image: linear-gradient(180deg, #fff, #7dd3fc 58%, #38bdf8); }
+.name-fire { background-image: linear-gradient(180deg, #fde047, #fb923c 48%, #f43f5e); }
+.name-toxic { background-image: linear-gradient(180deg, #ecfccb, #4ade80 60%, #16a34a); }
+/* (the glow needs room: where a long name is cut, its box would cut the glow too) */
+.name-neon { color: #fae8ff; text-shadow: 0 0 3px #e879f9, 0 0 9px #d946ef, 0 0 15px #a21caf; padding: 14px; margin: -14px; }
+.name-chrome { background-image: linear-gradient(180deg, #fff 8%, #cbd5e1 42%, #64748b 54%, #e2e8f0 66%, #fff); }
+.name-gold { background-image: linear-gradient(180deg, #fffbe0 8%, #facc15 46%, #b45309 57%, #fde68a 78%); }
+.name-rainbow { background-image: linear-gradient(90deg, #f87171, #fbbf24, #4ade80, #38bdf8, #a78bfa, #f472b6, #f87171); background-size: 200% 100%; animation: name-run 5s linear infinite; }
+.name-vip { background-image: linear-gradient(105deg, #f59e0b, #fde68a 34%, #fff 48%, #fde68a 60%, #f59e0b); background-size: 220% 100%; animation: name-run 4s linear infinite; filter: drop-shadow(0 0 5px rgba(250, 204, 21, .5)); }
+@keyframes name-run { from { background-position: 200% 0; } to { background-position: 0 0; } }
+
+/* lobby cards: a lit frame, the wall and the floor behind the car, sometimes a glow */
+@property --spin { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+.pcard {
+  --edge: linear-gradient(160deg, rgba(255, 255, 255, .3), rgba(255, 255, 255, .07));
+  --wall1: #1d1638; --wall2: #130e29; --floor1: #0b0919; --floor2: #06050d; --glow: transparent; --base: #0f0b22;
+  border: 2px solid transparent;
+  background: linear-gradient(180deg, var(--wall1), var(--base) 70%) padding-box, var(--edge) border-box;
+  box-shadow: 0 0 24px -7px var(--glow);
+}
+.card-carbon {
+  --edge: linear-gradient(160deg, #d1d5db, #374151 42%, #9ca3af 70%, #1f2937); --wall1: #2a2d34; --wall2: #15171c; --floor1: #0c0d10; --base: #121318;
+}
+.card-carbon .pcard-wall { background-image: repeating-linear-gradient(45deg, rgba(255, 255, 255, .05) 0 3px, transparent 3px 6px), repeating-linear-gradient(-45deg, rgba(0, 0, 0, .28) 0 3px, transparent 3px 6px); }
+.card-ocean { --edge: linear-gradient(160deg, #67e8f9, #0369a1 58%, #22d3ee); --wall1: #0c4468; --wall2: #082640; --floor1: #04131f; --base: #071a2b; --glow: rgba(34, 211, 238, .3); }
+.card-sunset { --edge: linear-gradient(160deg, #fde047, #fb7185 48%, #7c3aed); --wall1: #74284f; --wall2: #2f1444; --floor1: #160a22; --base: #1e0f2e; --glow: rgba(251, 113, 133, .35); }
+.card-forest { --edge: linear-gradient(160deg, #bef264, #15803d 58%, #4ade80); --wall1: #1d4a2e; --wall2: #0d2417; --floor1: #06130b; --base: #0b1a11; --glow: rgba(74, 222, 128, .25); }
+.card-neon { --edge: linear-gradient(160deg, #f0abfc, #a21caf 48%, #22d3ee); --wall1: #4a1266; --wall2: #1a0a33; --floor1: #0c0420; --base: #150829; --glow: rgba(217, 70, 239, .8); }
+.card-lava { --edge: linear-gradient(160deg, #fde047, #ef4444 45%, #7f1d1d 80%, #fb923c); --wall1: #6b1a09; --wall2: #260a07; --floor1: #140402; --base: #1d0805; --glow: rgba(239, 68, 68, .75); }
+.card-gold { --edge: linear-gradient(160deg, #fff7cc, #f59e0b 38%, #92400e 60%, #fde68a); --wall1: #5a4014; --wall2: #231806; --floor1: #120c03; --base: #1c1406; --glow: rgba(251, 191, 36, .55); }
+.card-galaxy { --edge: linear-gradient(160deg, #c4b5fd, #4f46e5 40%, #db2777 74%, #93c5fd); --wall1: #2a2378; --wall2: #120b36; --floor1: #07041a; --base: #0d0828; --glow: rgba(129, 140, 248, .6); }
+.card-galaxy .pcard-wall { background-image: radial-gradient(1px 1px at 12% 22%, #fff, transparent), radial-gradient(1.4px 1.4px at 31% 11%, #fff, transparent), radial-gradient(1px 1px at 47% 30%, #c7d2fe, transparent), radial-gradient(1.5px 1.5px at 64% 14%, #fff, transparent), radial-gradient(1px 1px at 78% 33%, #fbcfe8, transparent), radial-gradient(1.2px 1.2px at 90% 17%, #fff, transparent), radial-gradient(1px 1px at 22% 44%, #fff, transparent), radial-gradient(ellipse 50% 30% at 70% 20%, rgba(219, 39, 119, .35), transparent); }
+.card-vip {
+  --edge: conic-gradient(from var(--spin), #fde68a, #b45309 18%, #fff7cc 34%, #f59e0b 52%, #7c2d12 68%, #fff 84%, #fde68a);
+  --wall1: #4b3a12; --wall2: #171104; --floor1: #0a0702; --base: #14100a; --glow: rgba(250, 204, 21, .8);
+  animation: card-spin 5s linear infinite;
+}
+.card-vip .pcard-wall { background-image: linear-gradient(115deg, transparent 38%, rgba(255, 236, 170, .28) 50%, transparent 62%), repeating-linear-gradient(90deg, rgba(250, 204, 21, .07) 0 1px, transparent 1px 22px); background-size: 260% 100%, auto; animation: card-shine 4.5s ease-in-out infinite; }
+@keyframes card-spin { to { --spin: 360deg; } }
+@keyframes card-shine { 0%, 35% { background-position: 130% 0, 0 0; } 75%, 100% { background-position: -60% 0, 0 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .name-rainbow, .name-vip, .card-vip, .card-vip .pcard-wall { animation: none; }
+}
+
+/* the light that runs over the logo every few seconds */
+.logo-sweep { animation: logo-sweep 7s ease-in-out 0.8s infinite; }
+@keyframes logo-sweep { 0% { transform: translateX(0); } 24%, 100% { transform: translateX(640px); } }
+@media (prefers-reduced-motion: reduce) { .logo-sweep { animation: none; } }

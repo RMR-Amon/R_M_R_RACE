@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Choice, TrackThumb } from '../ui';
-import { ARENA_MAP, RACE_MAPS, THEMES, getMap, mapName, seasonFor, themeName } from '../../data/maps';
+import { Choice, Modal } from '../ui';
+import { MapTile, PlacePicker } from '../MapCard';
+import { ARENA_MAP, RACE_MAPS, getMap, mapName, seasonFor, themeName } from '../../data/maps';
 import { SEASON_INFO, type SeasonId } from '../../data/seasons';
 import SeasonPicker from '../SeasonPicker';
-import { getCar } from '../../data/cars';
 import { GAME_VERSION, NET, PROTOCOL_VERSION, SITE_URL } from '../../net/config';
 import { buildInfo, compatWith } from '../../net/compat';
 import { openLink, useDesktopRelease } from '../../net/releases';
@@ -118,7 +118,7 @@ export function GarageImport({ save, compact = false }: { save: SaveData; compac
   );
 }
 
-/** what other players see of us: name, car, paint and driver */
+/** what other players see of us: name, car, paint, driver and the looks of the profile */
 export function profileFromSave(save: SaveData): Profile {
   return {
     name: playerName(save),
@@ -129,6 +129,10 @@ export function profileFromSave(save: SaveData): Profile {
     avatar: save.avatar,
     level: levelOf(save.xp),
     perks: save.perks,
+    nameStyle: save.nameStyle || undefined,
+    cardStyle: save.cardStyle || undefined,
+    photo: save.photo || undefined,
+    stats: { races: save.races, wins: save.wins, hits: save.hits, km: Math.round(save.distance / 1000), story: save.storyDone },
   };
 }
 
@@ -169,27 +173,6 @@ export function PingBadge({ ms }: { ms: number }) {
   );
 }
 
-/** round avatar in the car's colours: the player's chosen avatar (the initial when there is none) and the helmet colour */
-export function Avatar({ profile, size = 44 }: { profile: Profile; size?: number }) {
-  const car = getCar(profile.carId);
-  const color = profile.paint?.color ?? car.color;
-  const accent = profile.paint?.accent ?? car.accent;
-  const initial = Array.from(profile.name.trim())[0]?.toUpperCase() ?? '?';
-  return (
-    <span
-      className="relative grid shrink-0 place-items-center rounded-2xl font-display text-white ring-2 ring-white/20 shadow-lg"
-      style={{ width: size, height: size, background: `linear-gradient(135deg, ${color}, ${accent})`, fontSize: size * 0.42 }}
-    >
-      {profile.avatar ? <span style={{ fontSize: size * 0.52, lineHeight: 1 }}>{profile.avatar}</span> : <span className="text-outline">{initial}</span>}
-      <span
-        className="absolute -bottom-1 -right-1 rounded-full ring-2 ring-[#0b0820]"
-        style={{ width: size * 0.36, height: size * 0.36, background: profile.look.helmet }}
-        aria-hidden
-      />
-    </span>
-  );
-}
-
 /** short-lived toasts for lobby / room notices */
 export function NoticeToasts({ notices }: { notices: Notice[] }) {
   const [visible, setVisible] = useState<Notice[]>([]);
@@ -213,7 +196,7 @@ export function NoticeToasts({ notices }: { notices: Notice[] }) {
   }, []);
   if (!visible.length) return null;
   return (
-    <div className="pointer-events-none fixed inset-x-0 top-16 z-50 flex flex-col items-center gap-2 px-4">
+    <div className="pointer-events-none fixed inset-x-0 top-20 z-50 flex flex-col items-center gap-2 px-4">
       {visible.map((n) => (
         <div key={n.id} className="animate-pop rounded-2xl bg-black/70 px-4 py-2 text-sm font-bold ring-1 ring-white/20 backdrop-blur">
           {t(`notice.${n.key}` as TKey, { name: n.name ?? '' })}
@@ -225,17 +208,15 @@ export function NoticeToasts({ notices }: { notices: Notice[] }) {
 
 export function ErrorModal({ code, detail, onClose }: { code: NetFatal; detail?: string; onClose: () => void }) {
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4 backdrop-blur-sm" onClick={onClose}>
-      <div className="panel w-full max-w-sm animate-pop space-y-4 p-6 text-center" onClick={(e) => e.stopPropagation()}>
-        <div className="text-5xl">📡</div>
-        <h2 className="font-display text-2xl">{t('err.title')}</h2>
-        <p className="text-white/80">{errorText(code, detail)}</p>
-        {code === 'versionUpdateSelf' && <UpdateLink />}
-        <button onClick={onClose} className="btn-primary w-full">
-          {t('common.close')}
-        </button>
-      </div>
-    </div>
+    <Modal onClose={onClose} label={t('err.title')} className="max-w-sm space-y-4 p-6 text-center">
+      <div className="text-5xl">📡</div>
+      <h2 className="font-display text-2xl">{t('err.title')}</h2>
+      <p className="text-white/80">{errorText(code, detail)}</p>
+      {code === 'versionUpdateSelf' && <UpdateLink />}
+      <button onClick={onClose} className="btn-primary w-full">
+        {t('common.close')}
+      </button>
+    </Modal>
   );
 }
 
@@ -319,44 +300,15 @@ export function RoomSettingsForm({
         <section>
           <Label>{t('mp.map')}</Label>
           <div className={`grid gap-3 ${compact ? 'grid-cols-3 sm:grid-cols-4' : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4'}`}>
-            {RACE_MAPS.map((m) => {
-              const th = THEMES[m.theme];
-              const active = m.id === value.mapId;
-              return (
-                <button
-                  type="button"
-                  key={m.id}
-                  onClick={() => set({ mapId: m.id, theme: m.theme })}
-                  className={`overflow-hidden rounded-2xl text-left ring-4 transition ${active ? 'ring-white' : 'ring-transparent hover:ring-white/30'}`}
-                >
-                  <div className={`relative ${compact ? 'h-14' : 'h-20'} bg-gradient-to-br ${th.gradient}`}>
-                    <TrackThumb map={m} className="absolute inset-1.5 h-[calc(100%-12px)] w-[calc(100%-12px)] opacity-90" />
-                    <span className="absolute left-1.5 top-1 text-lg drop-shadow">{th.emoji}</span>
-                  </div>
-                  <div className="truncate bg-black/40 px-2 py-1 font-display text-xs">{mapName(m)}</div>
-                </button>
-              );
-            })}
+            {RACE_MAPS.map((m) => (
+              <MapTile key={m.id} map={m} active={m.id === value.mapId} onPick={() => set({ mapId: m.id, theme: m.theme })} compact={compact} />
+            ))}
           </div>
         </section>
       ) : (
         <section>
           <Label>{t('setup.arenaTheme')}</Label>
-          <div className="flex flex-wrap gap-2">
-            {Object.values(THEMES).map((th) => (
-              <button
-                type="button"
-                key={th.id}
-                onClick={() => set({ theme: th.id })}
-                className={`flex items-center gap-2 rounded-2xl bg-gradient-to-br px-3 py-2 font-bold ring-4 transition ${th.gradient} ${
-                  value.theme === th.id ? 'ring-white' : 'ring-transparent opacity-70 hover:opacity-100'
-                }`}
-              >
-                <span className="text-xl">{th.emoji}</span>
-                <span className="text-outline text-sm">{themeName(th.id)}</span>
-              </button>
-            ))}
-          </div>
+          <PlacePicker value={value.theme} onPick={(theme) => set({ theme })} compact={compact} />
         </section>
       )}
 

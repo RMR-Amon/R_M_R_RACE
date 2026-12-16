@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { ScreenShell, TopBar } from '../ui';
+import { Page, ScreenShell, TopBar } from '../ui';
 import { DEFAULT_SETTINGS, ErrorModal, NameField, RejoinBar, RoomSettingsForm, playerName, profileFromSave } from './common';
 import { CODE_LENGTH, cleanCode } from '../../net/protocol';
 import { net, useNet } from '../../net/session';
-import { online, onlineRoomUrl, takeInviteCode, useOnline, type OnlineView } from '../../net/online';
+import { forgetInviteCode, inviteCode, online, onlineRoomUrl, useOnline, type OnlineView } from '../../net/online';
 import { t, useLang } from '../../i18n';
 import type { SaveData } from '../../store/save';
 
@@ -21,10 +21,11 @@ export default function OnlineMenu({ save, update, onBack, onLobby, onLan }: Pro
   useLang();
   const o = useOnline();
   const view = useNet();
-  const [invite] = useState(takeInviteCode);
+  const [invite] = useState(inviteCode);
   const [tab, setTab] = useState<'create' | 'join' | null>(invite ? 'join' : null);
   const [code, setCode] = useState(invite ?? '');
   const ready = o.state === 'online' && o.phase === 'idle';
+  useEffect(() => forgetInviteCode, []);
 
   // a seat was found: take it
   useEffect(() => {
@@ -41,9 +42,8 @@ export default function OnlineMenu({ save, update, onBack, onLobby, onLan }: Pro
   };
 
   return (
-    <ScreenShell>
-      <TopBar title={t('on.title')} onBack={back} right={<OnlineBadge o={o} />} />
-      <div className="mx-auto max-w-6xl space-y-5 px-4 pb-16 sm:px-8">
+    <ScreenShell bar={<TopBar title={t('on.title')} onBack={back} right={<OnlineBadge o={o} />} />}>
+      <Page width="max-w-6xl" className="space-y-5">
         <RejoinBar onLobby={onLobby} />
         <NameField save={save} update={update} />
 
@@ -138,7 +138,7 @@ export default function OnlineMenu({ save, update, onBack, onLobby, onLan }: Pro
             📶 {t('on.lanLink')}
           </button>
         </p>
-      </div>
+      </Page>
 
       {view.phase === 'ended' && view.fatal ? (
         <ErrorModal code={view.fatal.code} detail={view.fatal.detail} onClose={() => net.dismiss()} />
@@ -223,7 +223,7 @@ function CreatePrivate({ save, disabled, busy }: { save: SaveData; disabled: boo
 /** the site was built without a backend address: say so instead of pretending to search */
 export function OnlineNotConfigured() {
   return (
-    <div className="mx-auto max-w-3xl px-4 pb-5 sm:px-8">
+    <div className="mx-auto max-w-3xl px-4 pt-5 sm:px-8 sm:pt-7">
       <section className="panel animate-slideUp space-y-2 p-6 text-center">
         <div className="text-5xl">🌐</div>
         <h2 className="font-display text-2xl uppercase">{t('on.title')}</h2>

@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { CoinBadge, ScreenShell, TopBar } from './ui';
+import { CoinBadge, Page, ScreenShell, TopBar } from './ui';
 import { BOSSES, STORY, bossName, chapterText, chapterTitle, type StoryLevel } from '../data/story';
 import { THEMES, getMap, mapName } from '../data/maps';
+import { PlacePhoto } from './MapCard';
 import { getCar } from '../data/cars';
 import { fmtNum, t, useLang } from '../i18n';
 import type { SaveData } from '../store/save';
@@ -25,9 +26,8 @@ export default function Story({ save, onBack, onPlay }: Props) {
   const map = getMap(level.mapId);
 
   return (
-    <ScreenShell>
-      <TopBar title={t('story.title')} onBack={onBack} right={<CoinBadge coins={save.coins} />} />
-      <div className="mx-auto max-w-7xl space-y-5 px-4 pb-10 sm:px-8">
+    <ScreenShell bar={<TopBar title={t('story.title')} onBack={onBack} right={<CoinBadge coins={save.coins} />} />}>
+      <Page className="space-y-5">
         <div className="flex items-center gap-3">
           <div className="h-3 flex-1 overflow-hidden rounded-full bg-white/10">
             <div className="h-full rounded-full bg-gradient-to-r from-amber-300 to-rose-500" style={{ width: `${save.storyDone}%` }} />
@@ -92,12 +92,16 @@ export default function Story({ save, onBack, onPlay }: Props) {
           </section>
 
           <section className={`panel overflow-hidden ${level.duel ? 'ring-2 ring-fuchsia-400/70' : ''}`}>
-            <div className={`bg-gradient-to-br p-5 ${THEMES[map.theme].gradient}`}>
-              <div className="text-xs font-black uppercase tracking-widest text-white/80 text-outline">
-                {t('story.chapter', { n: level.chapter })} · {chapterTitle(level.chapter)}
+            <div className="relative flex min-h-[11rem] flex-col justify-end overflow-hidden p-5">
+              <PlacePhoto id={map.theme} />
+              <span className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-black/10" aria-hidden />
+              <div className="relative">
+                <div className="text-xs font-black uppercase tracking-widest text-white/90 text-shadow">
+                  {t('story.chapter', { n: level.chapter })} · {chapterTitle(level.chapter)}
+                </div>
+                <div className="font-display text-3xl text-shadow">{t('story.level', { n: level.n })}</div>
+                {level.duel && <div className="mt-1 inline-block rounded-full bg-fuchsia-600/80 px-3 py-0.5 font-display text-sm">{t('story.duel')}</div>}
               </div>
-              <div className="font-display text-3xl text-outline">{t('story.level', { n: level.n })}</div>
-              {level.duel && <div className="mt-1 inline-block rounded-full bg-black/50 px-3 py-0.5 font-display text-sm">{t('story.duel')}</div>}
             </div>
             <div className="space-y-2 p-5 text-white/80">
               <div>
@@ -120,7 +124,7 @@ export default function Story({ save, onBack, onPlay }: Props) {
             </div>
           </section>
         </div>
-      </div>
+      </Page>
     </ScreenShell>
   );
 }

@@ -264,6 +264,8 @@ async function main() {
     await D.waitText("I'm ready", 10000);
     // the host changes the mode: a private score attack in the arena (before 2.0 this mode was "Battle")
     await A.click('Score attack', `document.querySelector('fieldset')`);
+    // (a change takes everybody's "ready" back: they confirm what they see)
+    for (const p of [B, D]) await p.waitText('⚔️ Oval Arena', 8000);
     await B.click("I'm ready");
     await D.click("I'm ready");
     await A.waitText('Everybody is ready', 8000);

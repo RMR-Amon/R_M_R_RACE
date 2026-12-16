@@ -10,7 +10,9 @@ import type { BodyType, CombatHud, FeedItem, HudState, RaceConfig, RaceResult, S
 import type { FireDir, Input } from '../game/input';
 import type { TouchControlsMode } from '../store/save';
 import { standingsWindow } from '../game/standingsWindow';
+import { nextFrame } from '../game/frame';
 import { FullscreenButton } from './ui';
+import { RaceLoading } from './RaceLoading';
 
 interface Props {
   config: RaceConfig;
@@ -75,6 +77,9 @@ export default function RaceScreen({
   const mirrorsRef = useRef(mirrors);
   mirrorsRef.current = mirrors;
   const gameRef = useRef<Game | null>(null);
+  /** the loading screen: 'on' while the race is built, 'leaving' while it fades out, 'failed' when it cannot be built */
+  const [loading, setLoading] = useState<'on' | 'leaving' | 'off' | 'failed'>('on');
+  const loadBar = useRef<HTMLDivElement>(null);
   const [hud, setHud] = useState<HudState | null>(null);
   const [paused, setPaused] = useState(false);
   const pausedRef = useRef(false);
@@ -86,26 +91,48 @@ export default function RaceScreen({
 
   useEffect(() => {
     const views: MirrorViews = { left: mirrorLeft.current!, rear: mirrorRear.current!, right: mirrorRight.current! };
-    const game = new Game(
-      host.current!,
-      minimap.current,
-      config,
-      {
-        onHud: setHud,
-        onFinish: (r) => finishRef.current(r),
-        onPauseRequest: () => {
-          pausedRef.current = !pausedRef.current;
-          setPaused(pausedRef.current);
+    let game: Game | null = null;
+    let left = false;
+    let fade = 0;
+    const begin = async () => {
+      // the loading screen answers the click at once, then the work begins
+      await nextFrame();
+      if (left) return;
+      game = new Game(
+        host.current!,
+        minimap.current,
+        config,
+        {
+          onHud: setHud,
+          onFinish: (r) => finishRef.current(r),
+          onPauseRequest: () => {
+            pausedRef.current = !pausedRef.current;
+            setPaused(pausedRef.current);
+          },
+          onToggleMirrors: () => toggleMirrorsRef.current(),
         },
-        onToggleMirrors: () => toggleMirrorsRef.current(),
-      },
-      views,
-      mirrorsRef.current,
-    );
-    gameRef.current = game;
-    if (location.search.includes('debug')) (window as unknown as { __game: Game }).__game = game;
+        views,
+        mirrorsRef.current,
+        true,
+      );
+      gameRef.current = game;
+      const ready = await game.load((share) => {
+        if (loadBar.current) loadBar.current.style.transform = `scaleX(${Math.max(0.02, share)})`;
+      });
+      if (!ready) return;
+      if (location.search.includes('debug')) (window as unknown as { __game: Game }).__game = game;
+      setLoading('leaving');
+      fade = window.setTimeout(() => setLoading('off'), 350);
+    };
+    setLoading('on');
+    begin().catch((e) => {
+      console.error('[race] loading failed', e);
+      if (!left) setLoading('failed');
+    });
     return () => {
-      game.dispose();
+      left = true;
+      clearTimeout(fade);
+      game?.dispose();
       gameRef.current = null;
     };
   }, [config]);
@@ -132,6 +159,16 @@ export default function RaceScreen({
   return (
     <div className="relative h-[100dvh] w-full touch-none select-none overflow-hidden bg-black">
       <div ref={host} className="absolute inset-0" />
+      {loading !== 'off' && (
+        <RaceLoading config={config} bar={loadBar} leaving={loading === 'leaving'}>
+          {loading === 'failed' && (
+            <>
+              <p className="text-sm text-white/85 sm:text-base">{t('load.failed')}</p>
+              <button onClick={onExit} className="btn-primary mt-3">{online ? t('pause.leaveMatch') : t('pause.menu')}</button>
+            </>
+          )}
+        </RaceLoading>
+      )}
 
       {/* -------- full-screen states: under the HUD, over the 3D view */}
       {c && c.critical && c.disabled <= 0 && <div className="pointer-events-none absolute inset-0 animate-pulse shadow-[inset_0_0_130px_rgba(239,68,68,.55)]" />}
@@ -181,10 +218,13 @@ export default function RaceScreen({
               ❚❚
             </button>
           </div>
-          <div className="rounded-2xl bg-black/35 p-1 ring-1 ring-white/15 sm:p-1.5">
-            <canvas ref={minimap} className="minimap" />
+          {/* a phone held sideways: the list stands beside the map, below it is the thumb on the gas */}
+          <div className={short && touch ? 'flex flex-row-reverse items-start gap-2' : 'flex flex-col items-end gap-2'}>
+            <div className="rounded-2xl bg-black/35 p-1 ring-1 ring-white/15 sm:p-1.5">
+              <canvas ref={minimap} className="minimap" />
+            </div>
+            {hud && <Leaderboard rows={hud.standings} short={short} touch={touch} />}
           </div>
-          {hud && <Leaderboard rows={hud.standings} short={short} touch={touch} />}
         </div>
       </div>
 

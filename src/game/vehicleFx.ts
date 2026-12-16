@@ -1,21 +1,22 @@
 /**
- * The moving parts of one car, configured per car: nitro flames at the car's own exhaust pipes,
+ * The moving parts of one car, configured per car: fire from the car's own exhaust pipes (flames.ts),
  * suspension that compresses on landings and bumps, engine vibration, the shield (a shell shaped
  * like the car, see shell.ts) and electric arcs, and the damage states (darker paint, smoke from
  * where the engine sits, a sagging body when the car is disabled).
  *
- * The configuration comes from the car's class and is varied per car, so no two models move or burn
- * exactly alike. Geometries and materials shared by all cars are made once per race (RigAssets);
- * nothing here allocates per frame.
+ * The configuration comes from the car's class and is varied per car, so no two models move exactly
+ * alike. The shells are measured once per car model and race (RigAssets); nothing here allocates per
+ * frame.
  */
 import * as THREE from 'three';
 import type { BodyType, CarDef, EngineKind } from './types';
 import type { CarModel } from './cars/core';
+import { Flames, flameOf, type FlameLook } from './flames';
 import { arcMaterial, buildShell, shieldMaterial, type Shell, type ShieldUniforms } from './shell';
 
 export interface VehicleFxConfig {
-  /** nitro flame: outer colour, core colour, length and width (car units) */
-  flame: { color: string; core: string; length: number; width: number };
+  /** the fire from the pipes */
+  flame: FlameLook;
   /** suspension: how far the body can sink (m), spring rate (1/s²), damping (1/s), roll / pitch per class */
   suspension: { travel: number; spring: number; damping: number; roll: number; pitch: number };
   /** engine vibration amplitude (m) at full revs */
@@ -24,17 +25,17 @@ export interface VehicleFxConfig {
   engineAt: THREE.Vector3;
 }
 
-const CLASS: Record<BodyType, { flame: VehicleFxConfig['flame']; suspension: VehicleFxConfig['suspension']; vibration: number; engineRear: boolean }> = {
-  // open-wheelers: stiff, short blue-white flames from the single central pipe
-  f1: { flame: { color: '#60a5fa', core: '#e0f2fe', length: 1.0, width: 0.16 }, suspension: { travel: 0.035, spring: 260, damping: 26, roll: 0.045, pitch: 0.018 }, vibration: 0.006, engineRear: true },
-  gt: { flame: { color: '#fb923c', core: '#fef3c7', length: 1.2, width: 0.2 }, suspension: { travel: 0.07, spring: 150, damping: 17, roll: 0.075, pitch: 0.028 }, vibration: 0.008, engineRear: false },
-  proto: { flame: { color: '#38bdf8', core: '#f0f9ff', length: 1.35, width: 0.18 }, suspension: { travel: 0.05, spring: 200, damping: 22, roll: 0.055, pitch: 0.022 }, vibration: 0.006, engineRear: true },
-  // rally cars: soft and bouncy, long popping orange flames
-  rally: { flame: { color: '#f97316', core: '#fde68a', length: 1.1, width: 0.22 }, suspension: { travel: 0.13, spring: 95, damping: 11, roll: 0.11, pitch: 0.04 }, vibration: 0.011, engineRear: false },
-  hyper: { flame: { color: '#a855f7', core: '#f5d0fe', length: 1.45, width: 0.2 }, suspension: { travel: 0.06, spring: 170, damping: 19, roll: 0.065, pitch: 0.025 }, vibration: 0.007, engineRear: true },
+const CLASS: Record<BodyType, { suspension: VehicleFxConfig['suspension']; vibration: number; engineRear: boolean }> = {
+  // open-wheelers are stiff
+  f1: { suspension: { travel: 0.035, spring: 260, damping: 26, roll: 0.045, pitch: 0.018 }, vibration: 0.006, engineRear: true },
+  gt: { suspension: { travel: 0.07, spring: 150, damping: 17, roll: 0.075, pitch: 0.028 }, vibration: 0.008, engineRear: false },
+  proto: { suspension: { travel: 0.05, spring: 200, damping: 22, roll: 0.055, pitch: 0.022 }, vibration: 0.006, engineRear: true },
+  // rally cars are soft and bouncy
+  rally: { suspension: { travel: 0.13, spring: 95, damping: 11, roll: 0.11, pitch: 0.04 }, vibration: 0.011, engineRear: false },
+  hyper: { suspension: { travel: 0.06, spring: 170, damping: 19, roll: 0.065, pitch: 0.025 }, vibration: 0.007, engineRear: true },
 };
 
-/** bigger engines shake more and spit longer flames */
+/** bigger engines shake more */
 const ENGINE_SIZE: Partial<Record<EngineKind, number>> = { i4: 0.85, i5: 0.9, boxer: 0.9, v6: 0.95, v8: 1.08, v10: 1.12, v12: 1.15, f1: 1, f1h: 1, diesel: 1.1, single: 0.75, electric: 0.7 };
 
 function hash01(s: string, salt: number) {
@@ -48,10 +49,8 @@ export function vehicleConfig(def: CarDef, model: Pick<CarModel, 'length' | 'whe
   const c = CLASS[def.body];
   const v = (salt: number, lo: number, hi: number) => lo + (hi - lo) * hash01(def.id, salt);
   const size = ENGINE_SIZE[def.engine] ?? 1;
-  // an electric car has no exhaust flame colour of its own: its glow colour, or a cold cyan
-  const color = def.engine === 'electric' ? def.glow ?? '#22d3ee' : def.glow && def.body === 'hyper' ? def.glow : c.flame.color;
   return {
-    flame: { color, core: c.flame.core, length: c.flame.length * size * v(11, 0.9, 1.1), width: c.flame.width * v(12, 0.9, 1.15) },
+    flame: flameOf(def),
     suspension: { ...c.suspension, travel: c.suspension.travel * v(13, 0.85, 1.15), spring: c.suspension.spring * v(14, 0.9, 1.1) },
     vibration: c.vibration * size,
     engineAt: new THREE.Vector3(0, model.wheelRadius * 2.1, (c.engineRear ? -1 : 1) * model.length * 0.3),
@@ -60,47 +59,30 @@ export function vehicleConfig(def: CarDef, model: Pick<CarModel, 'length' | 'whe
 
 /** geometries / materials every car of a race shares */
 export interface RigAssets {
-  flameGeo: THREE.ConeGeometry;
   /** the shell of every car model, by car id */
   shells: Map<string, Shell>;
-  flameMats: Map<string, THREE.MeshBasicMaterial>;
   dispose(): void;
 }
 
 export function makeRigAssets(): RigAssets {
-  // a cone with its base at the pipe and its tip pointing backwards (−z)
-  const flameGeo = new THREE.ConeGeometry(1, 1, 10, 1, true);
-  flameGeo.rotateX(-Math.PI / 2);
-  flameGeo.translate(0, 0, -0.5);
   const shells = new Map<string, Shell>();
-  const flameMats = new Map<string, THREE.MeshBasicMaterial>();
   return {
-    flameGeo,
     shells,
-    flameMats,
     dispose() {
-      flameGeo.dispose();
       for (const x of shells.values()) x.geometry.dispose();
       shells.clear();
-      for (const m of flameMats.values()) m.dispose();
-      flameMats.clear();
     },
   };
-}
-
-function flameMat(a: RigAssets, color: string) {
-  let m = a.flameMats.get(color);
-  if (!m) {
-    m = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
-    a.flameMats.set(color, m);
-  }
-  return m;
 }
 
 /** what the rig shows this frame */
 export interface RigState {
   /** nitro burning (0..1) */
   nitro: number;
+  /** a shot in the exhaust in this frame: how strong (0 none) */
+  pop: number;
+  /** 1 the car is on the road, 0 in the air */
+  ground: number;
   /** 0 none, 1 all around, -1 rear barrier; `shieldLeft` 0..1 makes it flicker when it is about to go */
   shield: 0 | 1 | -1;
   shieldLeft: number;
@@ -125,7 +107,7 @@ export class VehicleRig {
   private readonly arcMat: THREE.ShaderMaterial;
   /** seconds since the shield went up */
   private shieldAge = 0;
-  private readonly flames: { outer: THREE.Mesh; core: THREE.Mesh }[] = [];
+  private readonly flames: Flames;
   private readonly holders: { o: THREE.Object3D; y: number }[] = [];
   private readonly bodyY: number;
   private readonly paint: THREE.MeshStandardMaterial | null;
@@ -145,19 +127,8 @@ export class VehicleRig {
     // the car's own shell, measured once per car model (before the flames hang on the body: they are not part of it)
     let shell = assets.shells.get(def.id);
     if (!shell) assets.shells.set(def.id, (shell = buildShell(model)));
-    const f = this.config.flame;
-    const outer = flameMat(assets, f.color);
-    const core = flameMat(assets, f.core);
-    for (const e of model.exhausts) {
-      const o = new THREE.Mesh(assets.flameGeo, outer);
-      o.position.copy(e);
-      o.visible = false;
-      const c = new THREE.Mesh(assets.flameGeo, core);
-      c.position.copy(e);
-      c.visible = false;
-      model.body.add(o, c);
-      this.flames.push({ outer: o, core: c });
-    }
+    this.flames = new Flames(model.exhausts, this.config.flame);
+    model.body.add(this.flames.mesh);
     // the wheels hang in the body: when the body sinks they are moved back down to the road
     for (const w of model.wheels) if (w.parent) this.holders.push({ o: w.parent, y: w.parent.position.y });
     this.bodyY = model.body.position.y;
@@ -206,19 +177,9 @@ export class VehicleRig {
     this.model.body.position.y = this.bodyY - this.comp + vib;
     for (const h of this.holders) h.o.position.y = h.y + this.comp - vib;
 
-    // ---- nitro flames out of the real pipes, flickering with the burn
-    const fl = this.config.flame;
-    const on = s.nitro > 0.01;
-    for (let i = 0; i < this.flames.length; i++) {
-      const f = this.flames[i];
-      f.outer.visible = on;
-      f.core.visible = on;
-      if (!on) continue;
-      const flick = 0.75 + 0.25 * Math.sin(time * 47 + i * 2.1) + Math.random() * 0.2;
-      const len = fl.length * s.nitro * flick;
-      f.outer.scale.set(fl.width, fl.width, len);
-      f.core.scale.set(fl.width * 0.5, fl.width * 0.5, len * 0.62);
-    }
+    // ---- fire: the nitro, and the shots on gear changes
+    if (s.pop > 0) this.flames.shot(s.pop);
+    this.flames.update(s.nitro, s.ground, dt, time);
 
     // ---- shield: closes over the car from the roof down, flickers in its last second
     const u = this.shieldMat.uniforms as ShieldUniforms;
@@ -260,10 +221,7 @@ export class VehicleRig {
     this.arcMat.dispose();
     this.shield.removeFromParent();
     this.arcs.removeFromParent();
-    for (const f of this.flames) {
-      f.outer.removeFromParent();
-      f.core.removeFromParent();
-    }
+    this.flames.dispose();
     if (this.paint) this.paint.color.copy(this.paintColor);
   }
 }

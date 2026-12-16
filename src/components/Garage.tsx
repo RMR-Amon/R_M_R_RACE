@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import CarPreview from './CarPreview';
 import { CarPicture } from './CarPicture';
+import { garageQuality } from './preload';
 import { CoinBadge, ScreenShell, StatBar, Swatches, TopBar } from './ui';
 import { CARS, carDesc, gameKmh, getCar, massKg, nextCar, paintedCar, topSpeed, zeroTo100 } from '../data/cars';
 import { PHYSICS, kmh } from '../game/physics';
@@ -62,223 +63,230 @@ export default function Garage({ save, update, onBack }: Props) {
     });
   };
 
+  /** the car in view is always somewhere in the visible part of the list when the page opens */
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    list.current?.querySelector('[data-active=true]')?.scrollIntoView({ block: 'nearest' });
+  }, [tab]);
+
   return (
-    <ScreenShell>
-      <TopBar title={t('garage.title')} onBack={onBack} right={<CoinBadge coins={save.coins} />} />
-      <div className="mx-auto max-w-7xl px-4 pb-4 sm:px-8">
-        <div className="grid grid-cols-3 gap-2 sm:max-w-xl">
-          {(['cars', 'paint', 'driver'] as const).map((id) => (
-            <button
-              key={id}
-              onClick={() => setTab(id)}
-              className={`rounded-2xl px-3 py-2.5 font-display text-sm ring-2 transition sm:text-base ${
-                tab === id ? 'bg-gradient-to-br from-pink-500/40 to-violet-600/40 ring-pink-400' : 'bg-white/5 ring-white/10 hover:bg-white/10'
-              }`}
-            >
-              {t(`garage.tab${id === 'cars' ? 'Cars' : id === 'paint' ? 'Paint' : 'Driver'}` as TKey)}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div className="mx-auto grid max-w-7xl gap-5 px-4 pb-8 sm:px-8 lg:grid-cols-[1.2fr_1fr]">
+    <ScreenShell fit bar={<TopBar title={t('garage.title')} onBack={onBack} right={<CoinBadge coins={save.coins} />} />}>
+      {/* the page stands still: the car on one side, the lists on the other, and only the lists scroll */}
+      <div className="mx-auto grid h-full max-w-7xl grid-rows-[auto_minmax(0,1fr)] gap-3 px-3 pb-3 pt-3 sm:px-8 sm:pb-6 sm:pt-5 lg:grid-cols-[1.25fr_1fr] lg:grid-rows-[minmax(0,1fr)] lg:gap-5 short:grid-cols-[1.1fr_1fr] short:grid-rows-[minmax(0,1fr)] short:px-4 short:py-2">
         {/* showcase */}
-        <div className="panel overflow-hidden lg:sticky lg:top-20 lg:self-start">
-          <div className="relative aspect-[16/11] w-full bg-gradient-to-b from-indigo-950/60 to-black/40">
+        <section className="panel flex min-h-0 flex-col overflow-hidden">
+          <div className="relative h-[27dvh] min-h-[9rem] w-full shrink-0 bg-gradient-to-b from-indigo-950/60 to-black/40 sm:h-[32dvh] lg:h-auto lg:min-h-0 lg:flex-1 lg:shrink short:h-auto short:min-h-0 short:flex-1 short:shrink">
             <CarPreview
               car={car}
               driver={save.driver}
               view={tab === 'driver' ? 'driver' : 'car'}
               helmet={helmet}
+              quality={garageQuality(save)}
               spin={tab === 'driver' ? 0.35 : 0.6}
               className="absolute inset-0 cursor-grab active:cursor-grabbing"
             />
             {tab !== 'driver' && (
-              <span className="absolute left-4 top-4 rounded-full bg-black/50 px-3 py-1 text-xs font-bold uppercase tracking-widest text-white/80 ring-1 ring-white/10">
-                {t(`body.${base.body}` as TKey)}
+              <span className="pointer-events-none absolute left-3 top-3 rounded-full bg-black/50 px-3 py-1 text-[11px] font-bold uppercase tracking-widest text-white/80 ring-1 ring-white/10">
+                {t(`body.${base.body}` as TKey)} · {base.year}
               </span>
             )}
-            <span className="absolute right-4 top-4 text-xs text-white/50">{t('garage.rotate')}</span>
+            <span className="pointer-events-none absolute right-3 top-3.5 hidden text-xs text-white/50 sm:block short:hidden">{t('garage.rotate')}</span>
           </div>
           {tab === 'driver' ? (
-            <div className="p-5">
+            <div className="shrink-0 p-3 sm:p-5">
               <button onClick={() => setHelmet((h) => !h)} className="btn-ghost w-full !py-2 text-sm">
                 {helmet ? '✓ ' : ''}🪖 {t('garage.showHelmet')}
               </button>
             </div>
           ) : (
-            <div className="space-y-4 p-5 sm:p-6">
-              <div className="flex flex-wrap items-end justify-between gap-2">
-                <h2 className="font-display text-3xl sm:text-4xl">{base.name}</h2>
-                <span className="text-sm text-white/60">
-                  {t('garage.maxSpeed', { v: gameKmh(base), n: Math.round(kmh(topSpeed(base) * PHYSICS.NITRO_TOP)) })}
-                  <span className="text-white/40"> · {t('garage.realSpeed', { v: base.realKmh })}</span>
-                </span>
+            <div className="shrink-0 space-y-2.5 p-3 sm:space-y-3 sm:p-5 short:space-y-1.5 short:p-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <h2 className="truncate font-display text-xl sm:text-3xl short:text-lg">{base.name}</h2>
+                  <div className="truncate text-xs text-white/60 sm:text-sm">
+                    {t('garage.maxSpeed', { v: gameKmh(base), n: Math.round(kmh(topSpeed(base) * PHYSICS.NITRO_TOP)) })}
+                    <span className="hidden text-white/40 sm:inline"> · {t('garage.realSpeed', { v: base.realKmh })}</span>
+                  </div>
+                </div>
+                {/* the one thing to do with this car: always in the same place, never scrolled away */}
+                {owned ? (
+                  <button onClick={select} disabled={selected} className={`${selected ? 'btn-ghost !bg-emerald-400/20 !text-emerald-200' : 'btn-primary'} shrink-0 !px-4 !py-2 text-sm disabled:!opacity-100 sm:!px-6 sm:text-base`}>
+                    {selected ? t('garage.selected') : t('garage.select')}
+                  </button>
+                ) : (
+                  <button onClick={buy} disabled={!canBuy} className="btn-primary shrink-0 !px-4 !py-2 text-sm sm:!px-6 sm:text-base">
+                    {t('garage.buy', { price: fmtNum(base.price) })}
+                  </button>
+                )}
               </div>
-              <p className="text-white/70">{carDesc(base)}</p>
-              <div className="flex flex-wrap gap-2 text-xs font-bold">
+              {!owned && !isNext && next && <p className="text-sm text-amber-200 short:text-xs">🔒 {t('garage.first', { car: next.name })}</p>}
+              {!owned && isNext && !canBuy && <p className="text-sm text-rose-300 short:text-xs">{t('garage.notEnough', { n: fmtNum(base.price - save.coins) })}</p>}
+              <p className="hidden text-sm text-white/70 lg:tall:block">{carDesc(base)}</p>
+              <div className="hidden flex-wrap gap-2 text-xs font-bold sm:flex short:hidden">
                 <span className="rounded-full bg-white/10 px-3 py-1">⏱ {t('garage.zeroTo100', { v: zeroTo100(base).toFixed(1) })}</span>
                 <span className="rounded-full bg-white/10 px-3 py-1">⚖️ {t('garage.mass', { v: fmtNum(massKg(base)) })}</span>
                 <span className="rounded-full bg-white/10 px-3 py-1">⚙️ {base.engine.toUpperCase()}</span>
-                <span className="rounded-full bg-white/10 px-3 py-1">📅 {base.year}</span>
               </div>
-              <div className="space-y-2.5">
+              <div className="grid grid-cols-2 gap-x-5 gap-y-1.5 sm:gap-y-2.5 short:hidden">
                 <StatBar label={t('stat.speed')} value={base.stats.speed} color="from-rose-400 to-orange-400" />
                 <StatBar label={t('stat.accel')} value={base.stats.accel} color="from-amber-300 to-yellow-500" />
                 <StatBar label={t('stat.handling')} value={base.stats.handling} color="from-emerald-300 to-teal-500" />
                 <StatBar label={t('stat.braking')} value={base.stats.braking} color="from-sky-300 to-blue-500" />
               </div>
-              <div className="pt-2">
-                {owned ? (
-                  <button onClick={select} disabled={selected} className="btn-primary w-full">
-                    {selected ? t('garage.selected') : t('garage.select')}
-                  </button>
-                ) : (
-                  <button onClick={buy} disabled={!canBuy} className="btn-primary w-full">
-                    {t('garage.buy', { price: fmtNum(base.price) })}
-                  </button>
-                )}
-                {!owned && !isNext && next && (
-                  <p className="mt-2 text-center text-sm text-amber-200">🔒 {t('garage.first', { car: next.name })}</p>
-                )}
-                {!owned && isNext && !canBuy && (
-                  <p className="mt-2 text-center text-sm text-rose-300">{t('garage.notEnough', { n: fmtNum(base.price - save.coins) })}</p>
-                )}
-              </div>
             </div>
           )}
-        </div>
+        </section>
 
-        {/* right column */}
-        {tab === 'cars' && (
-          <div className="grid grid-cols-2 gap-3 self-start sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3">
-            {CARS.map((c0, i) => {
-              const c = paintedCar(c0, save.paints[c0.id]);
-              const own = save.owned.includes(c.id);
-              const active = c.id === viewId;
-              return (
-                <button
-                  key={c.id}
-                  onClick={() => setViewId(c.id)}
-                  style={{ animationDelay: `${i * 25}ms` }}
-                  className={`group relative animate-slideUp overflow-hidden rounded-2xl p-3 text-left ring-2 transition ${
-                    active ? 'bg-white/15 ring-pink-400' : 'bg-white/[0.05] ring-white/10 hover:bg-white/10'
-                  }`}
-                >
-                  <CarPicture car={c} className="mb-3 aspect-[16/9] rounded-xl" />
-                  <div className="truncate font-display text-sm">{c.name}</div>
-                  <div className="truncate text-xs text-white/50">
-                    {t(`body.${c.body}` as TKey)} · {c.year}
-                  </div>
-                  <div className="mt-1 text-xs font-bold">
-                    {save.selectedCar === c.id ? (
-                      <span className="text-emerald-300">{t('garage.inGame')}</span>
-                    ) : own ? (
-                      <span className="text-sky-300">{t('garage.owned')}</span>
-                    ) : (
-                      <span className="text-amber-300">{fmtNum(c.price)} $</span>
-                    )}
-                  </div>
-                  <span className="absolute left-2 top-2 rounded-full bg-black/55 px-2 py-0.5 font-display text-[11px] text-white/80">{i + 1}</span>
-                  {!own && <span className="absolute right-2 top-2 text-sm">{next?.id === c.id ? '🔓' : '🔒'}</span>}
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {tab === 'paint' && (
-          <div className="panel space-y-5 self-start p-5">
-            <h3 className="font-display text-2xl">{base.name}</h3>
-            {owned ? (
-              <>
-                <div>
-                  <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-white/60">{t('garage.bodyColor')}</h4>
-                  <Swatches colors={PAINT_COLORS} value={car.color} onPick={(c) => setPaint('color', c)} />
-                </div>
-                <div>
-                  <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-white/60">{t('garage.accentColor')}</h4>
-                  <Swatches colors={PAINT_COLORS} value={car.accent} onPick={(c) => setPaint('accent', c)} />
-                </div>
-                <button onClick={resetPaint} className="btn-ghost w-full !py-2 text-sm">
-                  {t('garage.resetPaint')}
-                </button>
-              </>
-            ) : (
-              <p className="text-white/70">🔒 {t('garage.paintOwnedOnly')}</p>
-            )}
-            <div className="flex flex-wrap gap-2">
-              {CARS.filter((c) => save.owned.includes(c.id)).map((c) => (
-                <button
-                  key={c.id}
-                  onClick={() => setViewId(c.id)}
-                  className={`rounded-xl px-3 py-1.5 text-xs font-bold ring-2 ${c.id === viewId ? 'bg-white/20 ring-pink-400' : 'bg-white/5 ring-white/10'}`}
-                >
-                  {c.name}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {tab === 'driver' && (
-          <div className="panel space-y-5 self-start p-5">
-            {(
-              [
-                ['garage.skin', 'skin', SKIN_TONES],
-                ['garage.suit', 'suit', SUIT_COLORS],
-                ['garage.suitAccent', 'suitAccent', SUIT_COLORS],
-                ['garage.helmet', 'helmet', HELMET_COLORS],
-                ['garage.visor', 'visor', VISOR_COLORS],
-                ['garage.hair', 'hair', HAIR_COLORS],
-              ] as const
-            ).map(([label, key, colors]) => (
-              <div key={key}>
-                <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-white/60">{t(label)}</h4>
-                <Swatches
-                  colors={colors}
-                  value={save.driver[key]}
-                  onPick={(c) => {
-                    if (key === 'helmet' || key === 'visor') setHelmet(true);
-                    else if (key === 'hair' || key === 'skin') setHelmet(false);
-                    setLook({ [key]: c });
-                  }}
-                />
-              </div>
+        {/* the lists */}
+        <section className="flex min-h-0 flex-col gap-3 short:gap-2">
+          <div role="tablist" className="grid shrink-0 grid-cols-3 gap-2">
+            {(['cars', 'paint', 'driver'] as const).map((id) => (
+              <button
+                key={id}
+                role="tab"
+                aria-selected={tab === id}
+                onClick={() => setTab(id)}
+                className={`truncate rounded-2xl px-2 py-2.5 font-display text-sm ring-2 transition sm:text-base short:py-1.5 short:text-sm ${
+                  tab === id ? 'bg-gradient-to-br from-pink-500/40 to-violet-600/40 ring-pink-400' : 'bg-white/5 ring-white/10 hover:bg-white/10'
+                }`}
+              >
+                {t(`garage.tab${id === 'cars' ? 'Cars' : id === 'paint' ? 'Paint' : 'Driver'}` as TKey)}
+              </button>
             ))}
-            <div>
-              <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-white/60">{t('garage.accessories')}</h4>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                {ACCESSORIES.map((a) => {
-                  const own = save.ownedAccessories.includes(a.id);
-                  const wearing = save.driver.accessories.includes(a.id);
-                  const afford = save.coins >= a.price;
+          </div>
+          <div ref={list} data-garage-list className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain rounded-2xl p-1 scrollbar-thin">
+            {tab === 'cars' && (
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 short:grid-cols-2">
+                {CARS.map((c0, i) => {
+                  const c = paintedCar(c0, save.paints[c0.id]);
+                  const own = save.owned.includes(c.id);
+                  const active = c.id === viewId;
                   return (
                     <button
-                      key={a.id}
-                      disabled={!own && !afford}
-                      onClick={() => toggleAccessory(a.id, a.price)}
-                      className={`rounded-2xl p-3 text-left ring-2 transition disabled:opacity-40 ${
-                        wearing ? 'bg-emerald-500/20 ring-emerald-400' : 'bg-white/5 ring-white/10 hover:bg-white/10'
+                      key={c.id}
+                      data-active={active}
+                      onClick={() => setViewId(c.id)}
+                      className={`group relative min-w-0 overflow-hidden rounded-2xl p-2 text-left ring-2 transition ${
+                        active ? 'bg-white/15 ring-pink-400' : 'bg-white/[0.05] ring-white/10 hover:bg-white/10'
                       }`}
                     >
-                      <div className="text-2xl">{a.icon}</div>
-                      <div className="font-bold">{t(`acc.${a.id}` as TKey)}</div>
-                      <div className="text-xs font-bold">
-                        {!own ? (
-                          <span className="text-amber-300">{t('garage.buyAcc', { price: fmtNum(a.price) })}</span>
-                        ) : wearing ? (
-                          <span className="text-emerald-300">✓ {t('garage.takeOff')}</span>
+                      <CarPicture car={c} className="mb-2 aspect-[16/9] rounded-xl" />
+                      <div className="truncate font-display text-sm">{c.name}</div>
+                      <div className="truncate text-xs text-white/50">
+                        {t(`body.${c.body}` as TKey)} · {c.year}
+                      </div>
+                      <div className="mt-0.5 text-xs font-bold">
+                        {save.selectedCar === c.id ? (
+                          <span className="text-emerald-300">{t('garage.inGame')}</span>
+                        ) : own ? (
+                          <span className="text-sky-300">{t('garage.owned')}</span>
                         ) : (
-                          <span className="text-sky-300">{t('garage.wear')}</span>
+                          <span className="text-amber-300">{fmtNum(c.price)} $</span>
                         )}
                       </div>
+                      <span className="absolute left-1.5 top-1.5 rounded-full bg-black/55 px-2 py-0.5 font-display text-[11px] text-white/80">{i + 1}</span>
+                      {!own && <span className="absolute right-2 top-1.5 text-sm">{next?.id === c.id ? '🔓' : '🔒'}</span>}
                     </button>
                   );
                 })}
               </div>
-            </div>
+            )}
+
+            {tab === 'paint' && (
+              <div className="panel space-y-5 p-4 sm:p-5">
+                {owned ? (
+                  <>
+                    <div>
+                      <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-white/60">{t('garage.bodyColor')}</h4>
+                      <Swatches colors={PAINT_COLORS} value={car.color} onPick={(c) => setPaint('color', c)} />
+                    </div>
+                    <div>
+                      <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-white/60">{t('garage.accentColor')}</h4>
+                      <Swatches colors={PAINT_COLORS} value={car.accent} onPick={(c) => setPaint('accent', c)} />
+                    </div>
+                    <button onClick={resetPaint} className="btn-ghost w-full !py-2 text-sm">
+                      {t('garage.resetPaint')}
+                    </button>
+                  </>
+                ) : (
+                  <p className="text-white/70">🔒 {t('garage.paintOwnedOnly')}</p>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  {CARS.filter((c) => save.owned.includes(c.id)).map((c) => (
+                    <button
+                      key={c.id}
+                      data-active={c.id === viewId}
+                      onClick={() => setViewId(c.id)}
+                      className={`rounded-xl px-3 py-1.5 text-xs font-bold ring-2 ${c.id === viewId ? 'bg-white/20 ring-pink-400' : 'bg-white/5 ring-white/10'}`}
+                    >
+                      {c.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {tab === 'driver' && (
+              <div className="panel space-y-5 p-4 sm:p-5">
+                {(
+                  [
+                    ['garage.skin', 'skin', SKIN_TONES],
+                    ['garage.suit', 'suit', SUIT_COLORS],
+                    ['garage.suitAccent', 'suitAccent', SUIT_COLORS],
+                    ['garage.helmet', 'helmet', HELMET_COLORS],
+                    ['garage.visor', 'visor', VISOR_COLORS],
+                    ['garage.hair', 'hair', HAIR_COLORS],
+                  ] as const
+                ).map(([label, key, colors]) => (
+                  <div key={key}>
+                    <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-white/60">{t(label)}</h4>
+                    <Swatches
+                      colors={colors}
+                      value={save.driver[key]}
+                      onPick={(c) => {
+                        if (key === 'helmet' || key === 'visor') setHelmet(true);
+                        else if (key === 'hair' || key === 'skin') setHelmet(false);
+                        setLook({ [key]: c });
+                      }}
+                    />
+                  </div>
+                ))}
+                <div>
+                  <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-white/60">{t('garage.accessories')}</h4>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {ACCESSORIES.map((a) => {
+                      const own = save.ownedAccessories.includes(a.id);
+                      const wearing = save.driver.accessories.includes(a.id);
+                      const afford = save.coins >= a.price;
+                      return (
+                        <button
+                          key={a.id}
+                          disabled={!own && !afford}
+                          onClick={() => toggleAccessory(a.id, a.price)}
+                          className={`rounded-2xl p-3 text-left ring-2 transition disabled:opacity-40 ${
+                            wearing ? 'bg-emerald-500/20 ring-emerald-400' : 'bg-white/5 ring-white/10 hover:bg-white/10'
+                          }`}
+                        >
+                          <div className="text-2xl">{a.icon}</div>
+                          <div className="font-bold">{t(`acc.${a.id}` as TKey)}</div>
+                          <div className="text-xs font-bold">
+                            {!own ? (
+                              <span className="text-amber-300">{t('garage.buyAcc', { price: fmtNum(a.price) })}</span>
+                            ) : wearing ? (
+                              <span className="text-emerald-300">✓ {t('garage.takeOff')}</span>
+                            ) : (
+                              <span className="text-sky-300">{t('garage.wear')}</span>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
-        )}
+        </section>
       </div>
     </ScreenShell>
   );

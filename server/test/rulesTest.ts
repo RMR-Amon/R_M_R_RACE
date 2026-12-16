@@ -1,6 +1,7 @@
 /**
  * Game rules without a network or a browser: vehicle speed physics, build compatibility, the
- * combat rules (combatRules.ts) and the start of every track.
+ * combat rules (combatRules.ts), the start of every track, and the cars: drivers, exhausts and engines
+ * (carRules.ts).
  *
  *   npm run test:rules
  */
@@ -16,6 +17,7 @@ import { CONTENT_HASH, TRACK_DIGEST, buildInfo, compareVersions, compatWith, con
 import { PROTOCOL_VERSION } from '../../src/net/config';
 import { check, results } from './harness';
 import { testCombat } from './combatRules';
+import { testCars } from './carRules';
 
 const near = (a: number, b: number, tol: number) => Math.abs(a - b) <= tol;
 const pct = (a: number, b: number) => (Math.abs(a - b) / Math.max(1e-9, Math.abs(b))) * 100;
@@ -217,6 +219,7 @@ testNitro();
 testCompat();
 testCombat();
 testGrid();
+testCars();
 
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} rule checks passed`);

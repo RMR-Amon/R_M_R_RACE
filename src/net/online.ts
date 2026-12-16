@@ -73,13 +73,12 @@ function playerId(): string {
 
 export const inviteLink = (code: string) => `${location.origin}${location.pathname}?room=${code}`;
 
-/** code of an invite link the page was opened with (read once, then removed from the address bar) */
+/** code of an invite link the page was opened with (removed from the address bar), until it was used */
 let linkCode: string | null = null;
-export function takeInviteCode(): string | null {
-  const c = linkCode;
+export const inviteCode = () => linkCode;
+export const forgetInviteCode = () => {
   linkCode = null;
-  return c;
-}
+};
 
 /** called once at start; true = the page was opened with an invite link */
 export function readInviteLink(): boolean {

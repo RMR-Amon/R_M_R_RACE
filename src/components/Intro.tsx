@@ -4,9 +4,11 @@
  * clock, so they stay on their cuts even when the film waits for the network.
  */
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { getCar } from '../data/cars';
 import { INTRO_FILM as F } from '../data/introFilm';
 import { t, useLang } from '../i18n';
 import { INTRO_STILL, filmSource, unloadFilm } from './films';
+import Logo from './Logo';
 
 type Phase = 'gate' | 'wait' | 'film' | 'out';
 
@@ -14,9 +16,6 @@ const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 /** 0 → 1 between `a` and `a + d` */
 const ramp = (x: number, a: number, d: number) => clamp01((x - a) / d);
 const easeOut = (k: number) => 1 - (1 - k) ** 3;
-
-/** the words on the cuts (INTRO_FILM.words gives their times) */
-const WORDS = ['intro.w1', 'intro.w2', 'intro.w3'] as const;
 
 /**
  * `onLeave`: the intro starts to fade out (the menu can be put under it); `onDone`: it is gone.
@@ -139,16 +138,16 @@ export default function Intro({ muted, onLeave, onDone }: { muted: boolean; onLe
           <div className="pointer-events-none absolute inset-0 opacity-[0.05] [background:repeating-linear-gradient(0deg,#fff_0_1px,transparent_1px_3px)]" />
 
           <Presents time={time} />
-          {F.words.map(([at, len], i) => (
-            <Word key={i} time={time} at={at} len={len} text={t(WORDS[i % WORDS.length])} tone={i} />
+          {F.parts.map((p, i) => (
+            <PartTitle key={i} time={time} at={p.at} len={p.len} no={i + 1} name={p.name || t('intro.f1')} cars={p.cars.map((id) => (p.name ? getCar(id).name.replace(`${p.name} `, '') : getCar(id).name))} />
           ))}
-          <Logo time={time} fade={outro} />
+          <Title time={time} fade={outro} />
 
           {/* cinema bars; the bottom one carries the controls */}
           <div className="pointer-events-none absolute inset-x-0 top-0 bg-black" style={{ height: `${bars * 9}vh` }} />
           <div className="absolute inset-x-0 bottom-0 flex items-center justify-between bg-black px-4 sm:px-8" style={{ height: `${Math.max(bars * 9, 0)}vh`, minHeight: bars > 0.5 ? 44 : 0 }}>
             <div className="absolute inset-x-0 top-0 h-[2px] bg-white/10">
-              <div className="h-full bg-gradient-to-r from-pink-500 via-fuchsia-400 to-cyan-300" style={{ width: `${clamp01(time / F.end) * 100}%` }} />
+              <div className="h-full bg-gradient-to-r from-[#ff6a1f] to-[#ee1c2e]" style={{ width: `${clamp01(time / F.end) * 100}%` }} />
             </div>
             <button onClick={toggleSound} className="rounded-full px-3 py-1 text-xs font-bold uppercase tracking-[0.2em] text-white/55 transition hover:text-white" style={{ opacity: bars }}>
               {sound ? '🔊' : '🔇'}
@@ -216,87 +215,59 @@ function Presents({ time }: { time: number }) {
   );
 }
 
-const TONES = [
-  'from-yellow-200 via-orange-400 to-rose-500',
-  'from-cyan-200 via-sky-400 to-violet-500',
-  'from-pink-200 via-fuchsia-400 to-indigo-500',
-];
-
-/** a word that hits on a cut: a big number and what it counts */
-function Word({ time, at, len, text, tone }: { time: number; at: number; len: number; text: string; tone: number }) {
+/** a part of the film says whose cars these are: low on the left, beside the cars, not over them */
+function PartTitle({ time, at, len, no, name, cars }: { time: number; at: number; len: number; no: number; name: string; cars: string[] }) {
   const k = time - at;
   if (k < 0 || k > len) return null;
-  const e = easeOut(ramp(k, 0, 0.28));
-  const leave = ramp(k, len - 0.16, 0.16);
-  const o = Math.min(ramp(k, 0, 0.06), 1 - leave);
-  const [num, ...rest] = text.split(' ');
-  const blur = (1 - e) * 12 + leave * 8;
-  const num$: CSSProperties = {
-    transform: `translateX(${(1 - e) * -8 + leave * 10}%) skewX(-8deg) scale(${1.5 - 0.5 * e + 0.05 * (k / len)})`,
-    filter: `blur(${blur}px) drop-shadow(0 8px 24px rgba(0,0,0,.6))`,
-  };
+  const e = easeOut(ramp(k, 0, 0.32));
+  const leave = ramp(k, len - 0.2, 0.2) ** 2;
+  const line: CSSProperties = { transform: `scaleX(${easeOut(ramp(k, 0.06, 0.45)) * (1 - leave)})` };
   return (
-    <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center" style={{ opacity: o }}>
-      <div className={`bg-gradient-to-br ${TONES[tone % TONES.length]} bg-clip-text font-display text-[clamp(4.5rem,17vw,14rem)] leading-none text-transparent`} style={num$}>
-        {num}
+    <div className="pointer-events-none absolute bottom-[calc(9vh+3.5vh)] left-[4.5vw] right-[4.5vw] uppercase text-white" style={{ opacity: Math.min(ramp(k, 0, 0.08), 1 - leave) }}>
+      <div className="flex items-center gap-3" style={{ transform: `translateX(${(1 - e) * -14}%)` }}>
+        <span className="-skew-x-[14deg] bg-gradient-to-r from-[#ff6a1f] to-[#ee1c2e] px-3 py-0.5 font-display text-[clamp(.75rem,1.5vw,1.2rem)] leading-snug">
+          <span className="block skew-x-[14deg] tabular-nums">0{no}</span>
+        </span>
+        <span className="h-[3px] w-[min(30vw,24rem)] origin-left bg-gradient-to-r from-[#ee1c2e] to-transparent" style={line} />
       </div>
-      <div className="mt-1 h-[3px] w-[min(46vw,420px)] origin-center bg-gradient-to-r from-transparent via-white to-transparent" style={{ transform: `scaleX(${easeOut(ramp(k, 0.05, 0.4))})`, opacity: 0.8 }} />
       <div
-        className="mt-3 font-display text-[clamp(1.1rem,3.4vw,2.6rem)] uppercase text-white drop-shadow-[0_3px_10px_rgba(0,0,0,.85)]"
-        style={{ letterSpacing: `${1.1 - 0.8 * e}em`, transform: `translateY(${(1 - e) * 30}%)`, filter: `blur(${blur * 0.6}px)` }}
+        className="mt-1 whitespace-nowrap font-display text-[clamp(2.2rem,min(8.4vw,17vh),8.5rem)] leading-[1.02]"
+        style={{
+          transform: `translateX(${(1 - e) * -22 + leave * 8}%) skewX(-14deg)`,
+          transformOrigin: 'left bottom',
+          filter: `blur(${(1 - e) * 10 + leave * 6}px) drop-shadow(0 6px 18px rgba(0,0,0,.55))`,
+        }}
       >
-        {rest.join(' ')}
+        {name}
+      </div>
+      <div
+        className="mt-1 text-[clamp(.7rem,1.45vw,1.2rem)] font-extrabold tracking-[.2em] text-white/85 drop-shadow-[0_2px_8px_rgba(0,0,0,.9)]"
+        style={{ opacity: ramp(k, 0.18, 0.25), transform: `translateX(${(1 - easeOut(ramp(k, 0.14, 0.4))) * -5}%)` }}
+      >
+        {cars.join('  ·  ')}
       </div>
     </div>
   );
 }
 
-/** the title: hits with the big chord, a light sweeps over it, the tagline comes in under it */
-function Logo({ time, fade }: { time: number; fade: number }) {
+/** the title: hits with the big chord, a light sweeps over it */
+function Title({ time, fade }: { time: number; fade: number }) {
   const k = time - F.logo;
   if (k < -0.05) return null;
   const e = easeOut(ramp(k, 0, 0.45));
   const blur = 16 * (1 - easeOut(ramp(k, 0, 0.35)));
   const sweep = ramp(k, 0.35, 0.9);
   const burst = ramp(k, 0, 0.7);
-  const line = (text: string, colors: string, shadow: string) => (
-    <span className="relative block">
-      <span className={`bg-gradient-to-br ${colors} bg-clip-text text-transparent ${shadow}`}>{text}</span>
-      {/* the light sweep */}
-      <span
-        aria-hidden
-        className="absolute inset-0 bg-clip-text text-transparent"
-        style={{
-          backgroundImage: 'linear-gradient(110deg, transparent 42%, rgba(255,255,255,.95) 50%, transparent 58%)',
-          backgroundSize: '250% 100%',
-          backgroundPosition: `${150 - 250 * sweep}% 0`,
-          opacity: sweep > 0 && sweep < 1 ? 1 : 0,
-        }}
-      >
-        {text}
-      </span>
-    </span>
-  );
   return (
-    <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center" style={{ opacity: Math.min(ramp(k, 0, 0.1), fade) }}>
+    // above the cars of the last shot
+    <div className="pointer-events-none absolute inset-x-0 bottom-[10vh] top-0 flex flex-col items-center justify-center" style={{ opacity: Math.min(ramp(k, 0, 0.1), fade) }}>
       <div
         className="absolute h-[60vmin] w-[60vmin] rounded-full bg-[radial-gradient(circle,rgba(255,255,255,.9),rgba(244,114,182,.45)_35%,transparent_70%)]"
         style={{ opacity: 1 - burst, transform: `scale(${0.5 + 1.8 * easeOut(burst)})` }}
       />
-      <h1
-        className="relative text-center font-display text-[clamp(4rem,15vw,12rem)] leading-[0.88]"
-        style={{ transform: `scale(${1 + 0.45 * (1 - e)})`, filter: `blur(${blur}px)`, letterSpacing: `${0.25 * (1 - e) + 0.02}em` }}
-      >
-        {line('R_M_R', 'from-yellow-200 via-orange-400 to-rose-500', 'drop-shadow-[0_6px_0_rgba(127,29,29,.6)]')}
-        {line('RACE', 'from-cyan-200 via-sky-400 to-violet-500', 'drop-shadow-[0_6px_0_rgba(30,27,75,.8)]')}
+      <h1 className="relative w-[min(78vw,118vh,60rem)]" style={{ transform: `scale(${1 + 0.45 * (1 - e)})`, filter: `blur(${blur}px)` }}>
+        <Logo className="w-full drop-shadow-[0_18px_40px_rgba(0,0,0,.7)]" sweep={sweep} />
       </h1>
-      <div className="relative mt-5 flex items-center gap-4" style={{ opacity: ramp(k, 0.65, 0.4) }}>
-        <span className="h-px w-[12vw] max-w-[160px] bg-gradient-to-r from-transparent to-white/70" />
-        <span className="font-display text-xs uppercase text-white/90 sm:text-base" style={{ letterSpacing: `${0.9 - 0.45 * easeOut(ramp(k, 0.65, 0.8))}em` }}>
-          {t('menu.tagline')}
-        </span>
-        <span className="h-px w-[12vw] max-w-[160px] bg-gradient-to-l from-transparent to-white/70" />
-      </div>
     </div>
   );
 }

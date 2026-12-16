@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import type { MapDef } from '../data/maps';
 import { enterFullscreen, exitFullscreen, fullscreenSupported, fullscreenUseful, useFullscreen } from '../fullscreen';
 import { fmtNum, t } from '../i18n';
@@ -24,18 +25,16 @@ export function FullscreenButton({ className = '' }: { className?: string }) {
         </svg>
       </button>
       {help && (
-        <div className="fixed inset-0 z-[60] grid place-items-center bg-black/70 p-4 backdrop-blur-sm" onClick={() => setHelp(false)}>
-          <div className="panel w-full max-w-sm animate-pop space-y-3 p-5 text-left" onClick={(e) => e.stopPropagation()}>
-            <h2 className="font-display text-2xl">{t('fs.helpTitle')}</h2>
-            <p className="text-sm text-white/80">{t('fs.helpIntro')}</p>
-            <ol className="list-decimal space-y-1.5 pl-5 text-sm">
-              <li>{t('fs.help1')}</li>
-              <li>{t('fs.help2')}</li>
-              <li>{t('fs.help3')}</li>
-            </ol>
-            <button onClick={() => setHelp(false)} className="btn-primary w-full">{t('fs.ok')}</button>
-          </div>
-        </div>
+        <Modal onClose={() => setHelp(false)} label={t('fs.helpTitle')} className="max-w-sm space-y-3 p-5 text-left">
+          <h2 className="font-display text-2xl">{t('fs.helpTitle')}</h2>
+          <p className="text-sm text-white/80">{t('fs.helpIntro')}</p>
+          <ol className="list-decimal space-y-1.5 pl-5 text-sm">
+            <li>{t('fs.help1')}</li>
+            <li>{t('fs.help2')}</li>
+            <li>{t('fs.help3')}</li>
+          </ol>
+          <button onClick={() => setHelp(false)} className="btn-primary w-full">{t('fs.ok')}</button>
+        </Modal>
       )}
     </>
   );
@@ -47,50 +46,116 @@ export function CoinBadge({ coins, className = '' }: { coins: number; className?
       <span className="grid h-7 w-7 place-items-center rounded-full bg-gradient-to-b from-yellow-300 to-amber-500 text-sm font-black text-amber-900 shadow-inner">
         $
       </span>
-      <span className="font-display text-lg tabular-nums text-amber-200">{fmtNum(coins)}</span>
+      <span className="font-display text-lg tabular-nums text-amber-200">{Number.isFinite(coins) ? fmtNum(coins) : '∞'}</span>
     </div>
   );
 }
 
 export function StatBar({ label, value, color = 'from-cyan-400 to-blue-500' }: { label: string; value: number; color?: string }) {
   return (
-    <div className="flex items-center gap-3">
-      <span className="w-24 shrink-0 text-xs font-bold uppercase tracking-wider text-white/60">{label}</span>
-      <div className="flex h-2.5 flex-1 gap-[3px]">
+    <div className="min-w-0">
+      <div className="mb-1 flex items-baseline justify-between gap-2">
+        <span className="truncate text-[11px] font-bold uppercase tracking-wider text-white/60">{label}</span>
+        <span className="font-display text-sm leading-none text-white/85">{value}</span>
+      </div>
+      <div className="flex h-2 gap-[3px]">
         {Array.from({ length: 10 }, (_, i) => (
           <div key={i} className="h-full flex-1 overflow-hidden rounded-sm bg-white/10">
             <div className={`h-full bg-gradient-to-r ${color}`} style={{ width: `${Math.max(0, Math.min(1, value - i)) * 100}%` }} />
           </div>
         ))}
       </div>
-      <span className="w-7 text-right font-display text-sm text-white/80">{value}</span>
     </div>
   );
 }
 
-export function ScreenShell({ children, className = '' }: { children: ReactNode; className?: string }) {
+/**
+ * A screen of the menu. The bar at the top and the foot at the bottom keep their own place and height;
+ * only what lies between them scrolls, so nothing is ever hidden under the navigation. `fit`: the page
+ * itself does not scroll at all and its parts scroll on their own (the garage).
+ */
+export function ScreenShell({ bar, foot, fit = false, children }: { bar?: ReactNode; foot?: ReactNode; fit?: boolean; children: ReactNode }) {
   return (
-    <div className={`relative h-full w-full overflow-y-auto overflow-x-hidden scrollbar-thin bg-[#0b0820] ${className}`}>
-      <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_top,rgba(168,85,247,.35),transparent_60%),radial-gradient(ellipse_at_bottom_right,rgba(244,63,94,.25),transparent_55%)]" />
-      <div className="pointer-events-none fixed inset-0 opacity-[0.07] [background-image:linear-gradient(rgba(255,255,255,.6)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,.6)_1px,transparent_1px)] [background-size:48px_48px]" />
-      <div className="relative">{children}</div>
+    <div className="relative flex h-full w-full flex-col overflow-hidden bg-[#0b0820]">
+      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,rgba(168,85,247,.35),transparent_60%),radial-gradient(ellipse_at_bottom_right,rgba(244,63,94,.25),transparent_55%)]" />
+      <div className="pointer-events-none absolute inset-0 opacity-[0.07] [background-image:linear-gradient(rgba(255,255,255,.6)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,.6)_1px,transparent_1px)] [background-size:48px_48px]" />
+      {bar && <header className="relative z-20 shrink-0">{bar}</header>}
+      <main className={`relative min-h-0 flex-1 ${fit ? 'overflow-hidden' : 'overflow-y-auto overflow-x-hidden overscroll-contain scrollbar-thin'}`}>{children}</main>
+      {foot && (
+        <footer className="relative z-20 shrink-0 border-t border-white/10 bg-[#0b0820]/85 py-3 safe-x [padding-bottom:max(0.75rem,env(safe-area-inset-bottom))]">
+          <div className="mx-auto max-w-7xl px-4 sm:px-8">{foot}</div>
+        </footer>
+      )}
     </div>
   );
 }
 
-export function TopBar({ title, onBack, right }: { title: string; onBack: () => void; right?: ReactNode }) {
+/** the content of a screen: the same distance to the bar, the edges and the foot everywhere */
+export function Page({ children, className = '', width = 'max-w-7xl' }: { children: ReactNode; className?: string; width?: string }) {
+  return <div className={`mx-auto ${width} px-4 pb-10 pt-5 sm:px-8 sm:pb-12 sm:pt-7 ${className}`}>{children}</div>;
+}
+
+export function TopBar({ title, sub, onBack, backLabel, right }: { title: ReactNode; sub?: ReactNode; onBack: () => void; backLabel?: string; right?: ReactNode }) {
   return (
-    <div className="sticky top-0 z-20 flex items-center justify-between gap-3 bg-[#0b0820]/70 px-3 py-2 backdrop-blur-md sm:px-8 sm:py-3 [padding-top:max(0.5rem,env(safe-area-inset-top))]">
-      <button onClick={onBack} className="btn-ghost shrink-0 !px-3 !py-1.5 text-sm sm:!px-4 sm:!py-2">
-        ←<span className="hidden sm:inline"> {t('common.back')}</span>
-      </button>
-      <h1 className="truncate font-display text-lg uppercase tracking-wider sm:text-3xl">{title}</h1>
-      <div className="flex shrink-0 justify-end">{right}</div>
+    <div className="border-b border-white/10 bg-[#0b0820]/80 safe-x [padding-top:env(safe-area-inset-top)]">
+      <div className="mx-auto grid min-h-[3.5rem] max-w-7xl grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 px-3 py-2 sm:min-h-[4.75rem] sm:grid-cols-[minmax(0,1fr)_minmax(0,auto)_minmax(0,1fr)] sm:px-8 sm:py-3 short:min-h-0 short:py-1.5">
+        <div className="flex min-w-0 justify-start">
+          <button onClick={onBack} className="btn-ghost shrink-0 !px-3 !py-1.5 text-sm sm:!px-4 sm:!py-2">
+            ←<span className="hidden sm:inline"> {backLabel ?? t('common.back')}</span>
+          </button>
+        </div>
+        <div className="min-w-0 text-center">
+          <h1 className="truncate font-display text-lg uppercase tracking-wider sm:text-3xl short:text-xl">{title}</h1>
+          {sub && <div className="truncate text-[11px] text-white/55 sm:text-sm short:text-xs">{sub}</div>}
+        </div>
+        <div className="flex min-w-0 justify-end">{right}</div>
+      </div>
     </div>
   );
 }
 
-/** SVG outline of a track for map cards */
+/**
+ * A window over the whole game. It is drawn at the end of the document, not inside the page that opens
+ * it: blurred panels and moving cards would otherwise catch it and put it in the wrong place. Escape
+ * and a click beside it close it; what is taller than the screen scrolls inside.
+ */
+export function Modal({ onClose, label, children, className = 'max-w-lg p-5 sm:p-6' }: { onClose?: () => void; label?: string; children: ReactNode; className?: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    // an input of the window that took the focus keeps it
+    if (!box.current?.contains(before)) box.current?.focus({ preventScroll: true });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !close.current) return;
+      e.stopPropagation();
+      close.current();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      before?.focus?.({ preventScroll: true });
+    };
+  }, []);
+  return createPortal(
+    <div data-modal className="fixed inset-0 z-[80] flex animate-fadeIn items-center justify-center bg-black/65 backdrop-blur-sm safe-all" onClick={() => onClose?.()}>
+      <div
+        ref={box}
+        role="dialog"
+        aria-modal="true"
+        aria-label={label}
+        tabIndex={-1}
+        onClick={(e) => e.stopPropagation()}
+        className={`modal-box max-h-full w-full animate-pop overflow-y-auto overscroll-contain outline-none scrollbar-thin ${className}`}
+      >
+        {children}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 /** Row of round colour buttons */
 export function Swatches({ colors, value, onPick }: { colors: string[]; value: string; onPick: (c: string) => void }) {
   return (
@@ -138,6 +203,7 @@ export function Choice<T extends string | number>({
   );
 }
 
+/** SVG outline of a track for map cards */
 export function TrackThumb({ map, className = '' }: { map: MapDef; className?: string }) {
   if (map.oval) {
     const { a, b } = map.oval;

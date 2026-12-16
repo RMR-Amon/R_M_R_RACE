@@ -6,13 +6,17 @@ import { SEASON_RULES, onSeason, windAt, type SeasonId, type SeasonRules } from 
 import { randomLook } from '../data/cosmetics';
 import { raceCoins } from '../data/progress';
 import { t, type TKey } from '../i18n';
-import { Gearbox, audio, engineRange } from './audio';
+import { EARSHOT, ExhaustPops, Gearbox, OTHERS, audio, characterOf } from './audio';
 import { buildCar, setDetail, type CarModel } from './carModel';
-import { HIP_H, buildDriver, type DriverModel } from './driver';
+import { buildDriver, helmetPoint, seatDriver, type DriverModel } from './driver';
 import { PostFX, sceneTarget } from './post';
+import { compiled, firstUse, shadowShader } from './shaders';
+import { nextFrame } from './frame';
 import { Governor } from './governor';
 import { SkidMarks } from './skids';
 import { World } from './world';
+import { atOnce, type Steps } from './world/steps';
+import { prepareCar } from './cars/works';
 import { Input } from './input';
 import { NameTag, makeLabel } from './nameTag';
 import { VehicleRig, makeRigAssets, type RigState } from './vehicleFx';
@@ -105,10 +109,18 @@ const MIRROR_TINY_M = 14;
 /** what casts the cars' shadows: seen only while the shadows are drawn */
 const SHADOW_LAYER = 3;
 
-/** intro timeline (seconds, per driver before their stagger delay) */
+/**
+ * Intro timeline (seconds). The drivers wave and walk to their cars (the last one sets off INTRO_SPREAD
+ * after the first); then a cut: the player's driver in the cockpit, hands on the wheel; another cut, and the
+ * camera swings round the car to the place the race is seen from.
+ */
 const INTRO_WAVE = 1.3;
 const INTRO_WALK = 1.9;
-const INTRO_ENTER = 0.6;
+const INTRO_SPREAD = 0.45;
+const INTRO_COCKPIT = 1.9;
+const INTRO_CAR = 1.6;
+const INTRO_SEATED = INTRO_WAVE + INTRO_WALK + INTRO_SPREAD + 0.1;
+const INTRO_LEN = INTRO_SEATED + INTRO_COCKPIT + INTRO_CAR;
 
 interface Controls {
   throttle: number;
@@ -233,6 +245,11 @@ interface Racer {
   /** how the main view shows the car: 0 in full, 1 and 2 as its simple shapes */
   detail: 0 | 1 | 2;
   gearbox: Gearbox;
+  /** when the exhaust spits fire; `pop` = how strong in this frame (sound and flames) */
+  pops: ExhaustPops;
+  pop: number;
+  /** height in the last frame (the engine works harder uphill) */
+  lastY: number;
   ai: AiState;
   /** LAN: player id on the host (-1 in single player) */
   netId: number;
@@ -277,6 +294,11 @@ export interface GameCallbacks {
   onToggleMirrors?(): void;
 }
 
+/** loading: after so much work in one go (ms) the page gets time for a frame */
+const LOAD_SLICE = 22;
+/** a device that is still loading after this time (ms) works in longer goes: there the frames in between cost too much */
+const LOAD_SLOW = 2500;
+
 const isTouch = () => typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
 
 export class Game {
@@ -290,8 +312,8 @@ export class Game {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera;
-  private track: Track;
-  private scenery: World;
+  private track!: Track;
+  private scenery!: World;
   private readonly season: SeasonId;
   private readonly road: SeasonRules;
   private readonly seed: number;
@@ -299,8 +321,8 @@ export class Game {
   private wind = { x: 0, z: 0, force: 0 };
   private readonly camSpeed = new THREE.Vector3();
   private readonly camWas = new THREE.Vector3();
-  private particles: Particles;
-  private smoke: Particles;
+  private particles!: Particles;
+  private smoke!: Particles;
   private racers: Racer[] = [];
   private player!: Racer;
   /** combat id → car */
@@ -316,7 +338,7 @@ export class Game {
   private combat!: CombatState;
   private combatFx!: CombatFx;
   private readonly rigAssets = makeRigAssets();
-  private readonly rigState: RigState = { nitro: 0, shield: 0, shieldLeft: 0, health: 1, disabled: false, revs: 0, arc: 0, arcColor: 0xffffff };
+  private readonly rigState: RigState = { nitro: 0, pop: 0, ground: 1, shield: 0, shieldLeft: 0, health: 1, disabled: false, revs: 0, arc: 0, arcColor: 0xffffff };
   private readonly abilities: boolean;
   private readonly mode: CombatMode;
   /** the slot the player uses next and the direction it goes */
@@ -337,15 +359,15 @@ export class Game {
   private mirrorsOn: boolean;
   private mirrorCams: { rear: THREE.PerspectiveCamera; left: THREE.PerspectiveCamera; right: THREE.PerspectiveCamera };
   private warnBeepT = 0;
-  private post: PostFX;
+  private post!: PostFX;
   private gov: Governor;
   private skids = new SkidMarks();
   private readonly diff: DiffTuning;
   private mistakes = 0;
   private mistakeCooldown = 0;
   private introT = 0;
-  private introLen = 0;
-  private prevThrottle = 0;
+  /** other cars whose engines are sounding */
+  private heard = new Set<number>();
   private raf = 0;
   private last = 0;
   /** canvas pixels per CSS pixel at most (the real ones of the screen up to here) */
@@ -388,7 +410,13 @@ export class Game {
   private message = '';
   private messageId = 0;
   private rng = makeRng(Date.now() & 0xffff);
-  private resizeObs: ResizeObserver;
+  private resizeObs!: ResizeObserver;
+  /** what is still to be built (see load), null when the race is complete */
+  private todo: Steps | null = null;
+  /** the race was left, perhaps while it was still loading */
+  private gone = false;
+  /** its engines are to be heard */
+  private sounding = false;
   private minimap: HTMLCanvasElement | null;
   private minimapPath: Path2D | null = null;
   /** the shortcuts on the minimap */
@@ -400,6 +428,7 @@ export class Game {
   private readonly duration: number;
   private readonly mapName: string;
   private tmpV = new THREE.Vector3();
+  private tmpDir = new THREE.Vector3();
   private readonly atPr: Projection = { index: 0, d: 0, lat: 0, sc: -1, s: 0 };
   private readonly grade = { gx: 0, gz: 0 };
   /** how steeply the road climbs in the direction of the view */
@@ -413,6 +442,10 @@ export class Game {
   private readonly netState = newCarState();
   private netStandingsVer = -1;
 
+  /**
+   * Builds the race and starts it. With `inPieces` nothing is built yet: the caller shows a loading screen
+   * and calls `load`.
+   */
   constructor(
     container: HTMLElement,
     minimap: HTMLCanvasElement | null,
@@ -420,6 +453,7 @@ export class Game {
     cb: GameCallbacks,
     mirrors: MirrorViews | null = null,
     mirrorsOn = true,
+    inPieces = false,
   ) {
     this.container = container;
     this.cfg = cfg;
@@ -459,6 +493,8 @@ export class Game {
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
+    // asking the driver for its messages makes the page wait for every shader: only when somebody reads them
+    this.renderer.debug.checkShaderErrors = location.search.includes('debug');
     container.appendChild(this.renderer.domElement);
 
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -470,11 +506,64 @@ export class Game {
       left: new THREE.PerspectiveCamera(42, 1.4, 0.3, 500),
       right: new THREE.PerspectiveCamera(42, 1.4, 0.3, 500),
     };
+    const steps = this.build(inPieces);
+    if (inPieces) this.todo = steps;
+    else atOnce(steps);
+  }
+
+  /**
+   * Builds the race piece by piece, so that the page stays alive: the loading screen moves, the buttons
+   * work. `onShare` hears how much is done (0..1). False when the race was left before it was ready.
+   */
+  async load(onShare?: (share: number) => void): Promise<boolean> {
+    // frames drawn in between keep the loading screen moving
+    const begun = performance.now();
+    let t = begun;
+    let shown = 0;
+    while (this.todo && !this.gone) {
+      const s = this.todo.next();
+      if (s.done) this.todo = null;
+      else if (s.value) await s.value;
+      const now = performance.now();
+      if (s.value || now - t > LOAD_SLICE * (now - begun > LOAD_SLOW ? 3 : 1)) {
+        if (this.share > shown) onShare?.((shown = this.share));
+        await nextFrame();
+        t = performance.now();
+      }
+    }
+    return !this.gone;
+  }
+
+  /** how much of the race is built (0..1) */
+  private share = 0;
+
+  /** everything that makes a race, in small pieces. `live`: somebody is watching the loading screen, nothing may hold up the page */
+  private *build(live: boolean): Steps {
+    const { cfg, container } = this;
+    const mirrors = this.mirrorViews;
+    const map = getMap(cfg.mapId);
+    const place = map.arena ? cfg.theme : map.theme;
+    const season = this.season;
+    const mobile = isTouch();
+    const q = cfg.quality;
+    const cast = this.pickCars();
+    // the cars come out of the works while the world is built (most are finished already, see components/preload.ts)
+    const cars = live ? Promise.all(cast.map((def) => prepareCar(def, q, true))) : null;
 
     // ---------- world
     this.track = new Track(map);
-    this.scenery = new World(this.scene, this.track, map, place, season, q, mobile, this.net ? this.net.info.roster.length : cfg.opponents + 1);
-    this.scenery.paint(this.renderer, this.pmrem);
+    this.share = 0.05;
+    yield;
+    this.scenery = new World(this.scene, this.track, map, place, season, q, mobile, cast.length);
+    for (const s of this.scenery.build()) {
+      this.share += (0.5 - this.share) * 0.02;
+      yield s;
+    }
+    this.share = 0.5;
+    for (const s of this.scenery.painting(this.renderer, this.pmrem, live)) {
+      this.share += (0.75 - this.share) * 0.01;
+      yield s;
+    }
     // three.js picks what it draws before it draws the shadows: at that moment the camera also gets to see
     // the simple shapes that cast the cars' shadows (and loses them again after the picture)
     const shadow = this.scenery.sun.shadow;
@@ -497,9 +586,18 @@ export class Game {
 
     this.barrierScale = this.track.barriers.map(() => 1);
     this.gateScale = this.track.shortcuts.map(() => 1);
-    this.spawnRacers();
+    yield;
+    if (cars) yield cars;
+    this.share = 0.75;
+    for (const s of this.spawnRacers(cast)) {
+      const last = this.racers[this.racers.length - 1];
+      if (live && last) this.upload(last.model.root);
+      this.share += 0.15 / cast.length;
+      yield s;
+    }
     this.setupCombat();
     this.buildMinimap();
+    yield;
 
     // camera starts behind the player
     const p = this.player;
@@ -527,8 +625,24 @@ export class Game {
     window.addEventListener('orientationchange', this.onOrientation);
     window.visualViewport?.addEventListener('resize', this.onOrientation);
     this.resize();
-    this.warmShaders();
+    // the drivers belong to the picture: without them their shaders would be missing below.
+    // Online, everybody starts together on the host's countdown: no walk-in intro
+    const intro = cfg.intro && !this.net;
+    if (intro) this.startIntro();
+    else {
+      this.phase = 'countdown';
+      this.racers.forEach((r) => this.seatDriver(r));
+    }
+    this.share = 0.92;
+    if (live) {
+      yield Promise.all([this.warmShaders(), this.post.warm()]);
+      yield this.scenery.litUp;
+      this.share = 0.95;
+      yield* firstUse(this.renderer);
+    } else this.warmShaders();
     this.warmMirrors();
+    this.share = 1;
+    yield;
 
     if (cfg.bindings) this.input.setBindings(cfg.bindings);
     this.input.onPause = () => this.cb.onPauseRequest();
@@ -537,14 +651,10 @@ export class Game {
     document.addEventListener('visibilitychange', this.onVisibility);
 
     audio.init();
-    audio.startEngine(this.player.def.engine);
-
-    // online, everybody starts together on the host's countdown: no walk-in intro
-    if (cfg.intro && !this.net) this.startIntro();
-    else {
-      this.phase = 'countdown';
-      this.racers.forEach((r) => this.seatDriver(r));
-    }
+    audio.startEngine(this.player.def.id);
+    this.sounding = true;
+    if (intro) audio.crowd();
+    yield;
 
     this.last = performance.now();
     this.raf = requestAnimationFrame(this.frame);
@@ -561,17 +671,40 @@ export class Game {
    * mirrors compiled ~18 shaders at once (a 2 s freeze at the start on integrated graphics) and the
    * first shot, mine or shock field of a race stalled the game again for up to ~0.9 s.
    */
-  private warmShaders() {
+  private warmShaders(): Promise<unknown> {
     const r = this.renderer;
     const prev = r.getRenderTarget();
-    try {
-      r.setRenderTarget(this.post.target);
-      r.compile(this.scene, this.camera);
-    } catch {
-      // only a head start: every shader is still compiled when it is first drawn
-    } finally {
-      r.setRenderTarget(prev);
-    }
+    r.setRenderTarget(this.post.target);
+    const ready = [compiled(r, this.scene, this.camera)];
+    r.setRenderTarget(prev);
+    if (this.scenery.sun.castShadow) ready.push(shadowShader(r, this.camera, this.scene));
+    return Promise.all(ready);
+  }
+
+  /**
+   * Hands the shapes of a car to the graphics chip: the first picture would otherwise bring those of all
+   * cars at once. They are drawn plainly into a tiny picture nobody sees.
+   */
+  private upload(root: THREE.Object3D) {
+    const r = this.renderer;
+    const scene = new THREE.Scene();
+    const plain = new THREE.MeshBasicMaterial();
+    const seen = new Set<THREE.BufferGeometry>();
+    root.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || seen.has(m.geometry)) return;
+      seen.add(m.geometry);
+      const x = new THREE.Mesh(m.geometry, plain);
+      x.frustumCulled = false;
+      scene.add(x);
+    });
+    const tiny = new THREE.WebGLRenderTarget(2, 2, { depthBuffer: false });
+    const prev = r.getRenderTarget();
+    r.setRenderTarget(tiny);
+    r.render(scene, this.camera);
+    r.setRenderTarget(prev);
+    tiny.dispose();
+    plain.dispose();
   }
 
   /**
@@ -625,11 +758,9 @@ export class Game {
     return cleanPerks(out);
   }
 
-  private spawnRacers() {
-    if (this.net) {
-      this.spawnNetRacers(this.net);
-      return;
-    }
+  /** the cars of this race in the order of their grid slots (online: of the player list) */
+  private pickCars(): CarDef[] {
+    if (this.net) return [...this.net.info.roster].sort((a, b) => a.slot - b.slot).map((e) => paintedCar(getCar(e.carId), e.paint ?? undefined));
     const playerDef = paintedCar(getCar(this.cfg.carId), this.cfg.paint);
     const rival = this.cfg.rival;
     // the opponents drive cars of the player's class: the cars next to the player's one in the garage
@@ -644,15 +775,30 @@ export class Game {
       [others[i], others[j]] = [others[j], others[i]];
     }
     if (rival) others = [getCar(rival.carId), ...others];
-    const names = t('ai.names').split(',').sort(() => this.rng.next() - 0.5);
+    const { total, playerSlot } = this.grid();
+    let ai = 0;
+    return Array.from({ length: total }, (_, k) => (k === playerSlot ? playerDef : others[ai++ % others.length]));
+  }
+
+  /** single player: how many cars start, and from which slot the player does (mid-pack; in a duel the rival takes pole) */
+  private grid() {
     const total = 1 + Math.max(1, this.cfg.opponents);
-    // the player starts mid-pack (in a duel the rival takes pole)
-    const playerSlot = this.battle ? 0 : Math.min(total - 1, rival ? 1 : 3);
+    return { total, playerSlot: this.battle ? 0 : Math.min(total - 1, this.cfg.rival ? 1 : 3) };
+  }
+
+  private *spawnRacers(cast: CarDef[]): Steps {
+    if (this.net) {
+      yield* this.spawnNetRacers(this.net, cast);
+      return;
+    }
+    const rival = this.cfg.rival;
+    const names = t('ai.names').split(',').sort(() => this.rng.next() - 0.5);
+    const { total, playerSlot } = this.grid();
     let aiIndex = 0;
     for (let k = 0; k < total; k++) {
       const isPlayer = k === playerSlot;
       const ai = isPlayer ? -1 : aiIndex++;
-      const def = isPlayer ? playerDef : others[ai % others.length];
+      const def = cast[k];
       // the same grid as online races (arena: around the oval, battle: spread along the road)
       const spot = gridSpot(this.track, k, total, this.battle);
       const d = spot.d;
@@ -665,20 +811,22 @@ export class Game {
       const skill = this.rng.range(this.diff.skill[0], this.diff.skill[1]) * (isRival ? 1.02 : 1);
       const avatar = isPlayer ? this.cfg.avatar ?? AVATARS[0] : isRival ? '👑' : AVATARS[(ai * 5 + 3) % AVATARS.length];
       this.makeRacer(k, isPlayer, def, name, look, pos, lat, startProgress, skill, -1, avatar);
+      yield;
     }
   }
 
   /** LAN: one car per player of the match, on the grid slots the host assigned */
-  private spawnNetRacers(net: RaceLink) {
+  private *spawnNetRacers(net: RaceLink, cast: CarDef[]): Steps {
     const roster = [...net.info.roster].sort((a, b) => a.slot - b.slot);
-    for (const e of roster) {
+    for (const [i, e] of roster.entries()) {
       const isPlayer = e.id === net.localId;
-      const def = paintedCar(getCar(e.carId), e.paint ?? undefined);
+      const def = cast[i];
       const spot = gridSpot(this.track, e.slot, roster.length, this.battle);
       const progress = gridStartProgress(this.track, spot, this.battle);
       // every car shows its player's profile name (the HUD marks the local player)
       const r = this.makeRacer(e.slot, isPlayer, def, e.name, e.look, spot, spot.lat, progress, this.diff.skill[0], e.id, e.avatar);
       r.remote = !isPlayer;
+      yield;
     }
     // rejoining a race that is already running: continue where the host last saw the car
     const res = net.info.resume;
@@ -722,7 +870,7 @@ export class Game {
     warnLabel.sprite.visible = false;
     model.root.add(warnLabel.sprite);
     const driver = buildDriver(look);
-    driver.root.scale.setScalar(model.driverScale * CAR_SCALE);
+    driver.root.scale.setScalar(model.seat.scale * CAR_SCALE);
     // a tag over every other car (the player's own car is in the middle of the screen anyway)
     let tag: NameTag | null = null;
     if (!isPlayer) {
@@ -800,7 +948,10 @@ export class Game {
       driver,
       seated: false,
       detail: 0,
-      gearbox: new Gearbox(carParams(def).gears, def.engine),
+      gearbox: new Gearbox(def.id),
+      pops: new ExhaustPops(characterOf(def.id)),
+      pop: 0,
+      lastY: 0,
       ai: {
         lane: lat,
         laneTarget: lat,
@@ -905,7 +1056,7 @@ export class Game {
   setMirrors(on: boolean) {
     this.mirrorsOn = on;
     // the frames appear / disappear with the setting: measure them once the layout has updated
-    requestAnimationFrame(() => this.measureMirrors());
+    requestAnimationFrame(() => !this.todo && !this.gone && this.measureMirrors());
   }
 
   setPaused(p: boolean) {
@@ -921,6 +1072,7 @@ export class Game {
   }
 
   dispose() {
+    this.gone = true;
     cancelAnimationFrame(this.raf);
     this.input.detach();
     document.removeEventListener('visibilitychange', this.onVisibility);
@@ -928,8 +1080,8 @@ export class Game {
     window.removeEventListener('orientationchange', this.onOrientation);
     window.visualViewport?.removeEventListener('resize', this.onOrientation);
     clearTimeout(this.orientTimer);
-    this.resizeObs.disconnect();
-    audio.stopEngine();
+    this.resizeObs?.disconnect();
+    if (this.sounding) audio.stopEngine();
     this.scene.traverse((o) => {
       const m = o as THREE.Mesh;
       if (m.geometry) m.geometry.dispose();
@@ -946,16 +1098,17 @@ export class Game {
       (r.warn.material as THREE.SpriteMaterial).map?.dispose();
       r.rig.dispose();
     });
-    this.combatFx.dispose();
+    // (a race that was left while it was loading has only some of what follows)
+    (this.combatFx as CombatFx | undefined)?.dispose();
     this.rigAssets.dispose();
     this.flashGeo.dispose();
     this.debrisGeo.dispose();
     this.gov.dispose();
-    this.post.dispose();
+    (this.post as PostFX | undefined)?.dispose();
     for (const t of this.mirrorTargets.values()) t.dispose();
     // drivers still walking in the intro are not inside a car
     for (const r of this.racers) if (!r.seated) r.driver.dispose();
-    this.scenery.dispose();
+    (this.scenery as World | undefined)?.dispose();
     this.pmrem.dispose();
     disposeTextureCache();
     this.renderer.dispose();
@@ -969,6 +1122,7 @@ export class Game {
    * that were drawn by the chip are gone: without the reflections everything stayed black.
    */
   private onContextRestored = () => {
+    if (this.todo) return;
     this.pmrem.dispose();
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scenery.paint(this.renderer, this.pmrem);
@@ -1079,6 +1233,9 @@ export class Game {
       this.updateVisuals(dt);
     }
     const mirrors = this.mirrorsOn && this.mirrorViews && this.phase !== 'intro' && this.mirrorRects.length > 0;
+    // where every part stands is worked out once for the mirrors and the main view
+    this.scene.updateMatrixWorld();
+    this.scene.matrixWorldAutoUpdate = false;
     this.gov.begin();
     // the mirror textures are drawn before the main view, so the screen itself is then drawn in one go (on
     // phone GPUs going back to a half-drawn screen means reloading all of it); the mirrors use the shadow
@@ -1090,6 +1247,7 @@ export class Game {
     this.camera.layers.disable(SHADOW_LAYER);
     if (mirrors) this.copyMirrors();
     this.gov.end();
+    this.scene.matrixWorldAutoUpdate = true;
     if (this.gov.tick(raw, performance.now() - t0)) this.applyLevel();
   };
 
@@ -1176,7 +1334,7 @@ export class Game {
 
     if (this.phase === 'intro') {
       this.introT += dt;
-      if (this.introT >= this.introLen) this.endIntro();
+      if (this.introT >= INTRO_LEN) this.endIntro();
       return;
     }
 
@@ -1618,25 +1776,25 @@ export class Game {
       const m = r.model;
       m.root.updateMatrixWorld(true);
       const door = m.root.localToWorld(m.door.clone());
-      // walk out from the left side of the car, a few metres towards the fans
-      lookOut.set(Math.cos(r.heading), 0, -Math.sin(r.heading));
-      const start = door.clone().addScaledVector(lookOut, 5.5);
+      // from the driver's side of the car, a few metres off: nobody walks through a car
+      lookOut.set(Math.cos(r.heading), 0, -Math.sin(r.heading)).multiplyScalar(Math.sign(m.door.x) || 1);
+      const start = door.clone().addScaledVector(lookOut, 3.8);
       const d = r.driver;
       d.setHelmet(false);
       d.stand();
       d.root.position.copy(start);
       d.root.rotation.set(0, Math.atan2(lookOut.x, lookOut.z), 0);
-      d.root.userData = { start, door, delay: r.id * 0.18 };
+      d.root.userData = { start, door, delay: ((r.id * 3) % 5) * 0.25 * INTRO_SPREAD };
       this.scene.add(d.root);
     }
-    this.introLen = INTRO_WAVE + INTRO_WALK + INTRO_ENTER + this.racers.length * 0.18 + 0.9;
-    audio.crowd();
   }
 
   private animateIntro() {
-    const tmp = new THREE.Vector3();
+    if (this.introT >= INTRO_SEATED) {
+      for (const r of this.racers) this.seatDriver(r);
+      return;
+    }
     for (const r of this.racers) {
-      if (r.seated) continue;
       const d = r.driver;
       const u = d.root.userData as { start: THREE.Vector3; door: THREE.Vector3; delay: number };
       const tt = Math.max(0, this.introT - u.delay);
@@ -1647,30 +1805,25 @@ export class Game {
         d.root.position.copy(u.start);
         d.root.rotation.y = faceOut;
         d.wave(tt + r.id, tt < INTRO_WAVE * 0.55 ? -1 : 1);
-      } else if (tt < INTRO_WAVE + INTRO_WALK) {
-        const k = (tt - INTRO_WAVE) / INTRO_WALK;
-        tmp.lerpVectors(u.start, u.door, k);
-        d.root.position.copy(tmp);
-        d.root.rotation.y = faceOut + Math.PI;
-        d.walk(tt * 9);
-        if (k > 0.7) d.setHelmet(true);
-      } else if (tt < INTRO_WAVE + INTRO_WALK + INTRO_ENTER) {
-        // climb in: rise over the sill and drop into the seat
-        const k = (tt - INTRO_WAVE - INTRO_WALK) / INTRO_ENTER;
-        const seat = r.model.body.localToWorld(r.model.seat.clone());
-        seat.y -= HIP_H * r.model.driverScale * CAR_SCALE;
-        tmp.lerpVectors(u.door, seat, k);
-        tmp.y += Math.sin(k * Math.PI) * 0.6;
-        d.root.position.copy(tmp);
-        d.root.rotation.y = r.heading;
-        d.sit();
-        d.setHelmet(true);
-      } else this.seatDriver(r);
+        continue;
+      }
+      // to the car, putting the helmet on
+      const k = Math.min(1, (tt - INTRO_WAVE) / INTRO_WALK);
+      d.root.position.lerpVectors(u.start, u.door, k);
+      d.root.rotation.y = faceOut + Math.PI;
+      if (k < 1) d.walk(tt * 9);
+      else d.stand();
+      if (k > 0.7) d.setHelmet(true);
     }
   }
 
   private endIntro() {
     for (const r of this.racers) this.seatDriver(r);
+    // skipped: straight to the view from behind, as at the end of the scene
+    if (this.introT < INTRO_LEN) {
+      this.introT = INTRO_LEN;
+      this.introCamera(this.camera, this.player);
+    }
     this.phase = 'countdown';
     this.countdown = 4;
     this.lastBeep = 5;
@@ -1681,15 +1834,7 @@ export class Game {
   private seatDriver(r: Racer) {
     if (r.seated) return;
     r.seated = true;
-    const d = r.driver;
-    d.setHelmet(true);
-    d.sit();
-    r.model.body.add(d.root);
-    // the body group is already scaled by CAR_SCALE
-    d.root.scale.setScalar(r.model.driverScale);
-    const s = r.model.seat;
-    d.root.position.set(s.x, s.y - HIP_H * r.model.driverScale, s.z);
-    d.root.rotation.set(0, 0, 0);
+    seatDriver(r.model, r.driver);
   }
 
   private respawnAt(r: Racer, d: number, lat: number) {
@@ -3321,10 +3466,14 @@ export class Game {
     const spin = (r.speed * dt) / (m.wheelRadius * CAR_SCALE);
     for (const w of m.wheels) w.rotation.x += spin;
     for (const fp of m.frontPivots) fp.rotation.y = -r.steer * 0.45;
+    // the driver looks into the corner
+    if (r.seated && r.detail === 0) r.driver.look(-r.steer * 0.4);
     m.surf.brake.value += ((r.lastBrake > 0 || r.brakeT > 0 ? 3 : 0) - m.surf.brake.value) * damp(18, dt || 1);
     const cp = this.combat?.players.get(r.cid);
     const st = this.rigState;
     st.nitro = r.boostT > 0 && r.fallingT <= 0 ? Math.min(1, 0.55 + r.boostT) : 0;
+    st.pop = r.fallingT <= 0 ? r.pop : 0;
+    st.ground = r.airborne ? 0 : 1;
     st.shield = cp && cp.shield > 0 && cp.shieldT > 0 ? (cp.shieldRear ? -1 : 1) : 0;
     st.shieldLeft = cp ? Math.min(1, cp.shieldT / 1.2) : 0;
     st.health = cp ? cp.hp / R.HEALTH.MAX : 1;
@@ -3351,14 +3500,14 @@ export class Game {
         r.tag.place(Math.sqrt(this.camera.position.distanceToSquared(m.root.position)));
         if (r.tag.sprite.visible && cp) r.tag.setHealth(cp.hp / R.HEALTH.MAX, cp.shieldT > 0 ? cp.shield / R.HEALTH.MAX : 0, cp.disabledT > 0);
       }
-      // nitro: sparks blown out of the pipes behind the flames
-      if (r.boostT > 0 && r.fallingT <= 0 && Math.random() < 0.6) {
+      // glowing soot blown out of the pipes with the fire of the nitro or a shot; it still flies along with the car
+      if (r.fallingT <= 0 && (r.boostT > 0 || r.pop > 0.25)) {
+        const look = r.rig.config.flame;
         for (const e of m.exhausts) {
-          this.tmpV.copy(e);
-          m.root.localToWorld(this.tmpV);
-          const bx = -Math.sin(r.heading) * 6;
-          const bz = -Math.cos(r.heading) * 6;
-          this.particles.emit(this.tmpV.x, this.tmpV.y, this.tmpV.z, bx + (Math.random() - 0.5) * 2, Math.random(), bz + (Math.random() - 0.5) * 2, Math.random() > 0.5 ? '#ffb703' : r.rig.config.flame.color, 0.9, 0.2);
+          if (Math.random() < 0.35) continue;
+          this.tmpV.copy(e.at).addScaledVector(e.dir, 0.3 + Math.random() * look.length * 0.5).applyMatrix4(m.body.matrixWorld);
+          const s = this.tmpDir.copy(e.dir).transformDirection(m.body.matrixWorld).multiplyScalar(6 + Math.random() * 10);
+          this.particles.emit(this.tmpV.x, this.tmpV.y, this.tmpV.z, r.vx * 0.85 + s.x + (Math.random() - 0.5) * 3, s.y + Math.random() * 2, r.vz * 0.85 + s.z + (Math.random() - 0.5) * 3, Math.random() > 0.5 ? look.mid : look.tip, 0.08 + Math.random() * 0.09, 0.25);
         }
       }
       // drift / spin smoke
@@ -3508,41 +3657,109 @@ export class Game {
     });
   }
 
-  /** player's engine via the gearbox, the nearest rival's engine, tyre squeal and wind */
+  /** the engines through their gearboxes: the player's and the nearest others'; tyres, wind, echo */
   private updateAudio(dt: number) {
     const p = this.player;
-    const { idle, redline } = engineRange(p.def.engine);
-    let thr = p.lastThrottle;
-    let rpm: number;
-    if (this.phase === 'intro' || this.phase === 'countdown') {
-      // revving on the grid
-      thr = this.phase === 'intro' ? 0 : this.input.throttle;
-      const target = idle + (redline - idle) * 0.75 * thr;
-      p.gearbox.rpm += (target - p.gearbox.rpm) * damp(thr ? 5 : 3, dt);
-      rpm = p.gearbox.rpm;
-    } else rpm = p.gearbox.update(p.speed, p.params.maxSpeed, thr, dt);
-    audio.updateEngine(rpm, thr, p.gearbox.shiftT > 0.06);
-    // exhaust pops when lifting off at high revs
-    if (this.prevThrottle > 0 && thr === 0 && rpm > redline * 0.6 && p.def.engine !== 'electric') audio.backfire();
-    this.prevThrottle = thr;
-
-    let near: Racer | null = null;
-    let nd = 70;
+    const waiting = this.phase === 'intro' || this.phase === 'countdown';
+    const ear = this.camera.position;
+    const right = this.tmpV.setFromMatrixColumn(this.camera.matrixWorld, 0);
+    const heard: { r: Racer; dist: number; rank: number }[] = [];
     for (const r of this.racers) {
-      if (r === p) continue;
-      if (this.phase === 'racing' || this.phase === 'finished') r.gearbox.update(r.speed, r.params.maxSpeed, r.lastThrottle, dt);
-      const dist = Math.hypot(r.x - p.x, r.z - p.z);
-      if (dist < nd) {
-        nd = dist;
-        near = r;
+      const g = r.gearbox;
+      let thr = r.lastThrottle;
+      if (waiting) {
+        // on the grid: the player's foot, the others blip now and then
+        // in the intro the engine is started while the driver is shown, with one stab of the throttle
+        const on = this.introT - INTRO_SEATED;
+        thr = this.phase === 'intro' ? (r === p && ((on > 0.15 && on < 0.5) || (on > INTRO_COCKPIT + 0.5 && on < INTRO_COCKPIT + 0.8)) ? 0.75 : 0) : r === p ? this.input.throttle : Math.sin(this.time * 2.1 + r.id * 2.4) > 0.72 ? 0.8 : 0;
+        g.rev(thr, dt);
+      } else g.update(r.speed, r.params.maxSpeed, thr, dt, r.airborne);
+      r.pop = r.pops.update(dt, { revs: (g.rpm - g.idle) / (g.redline - g.idle), throttle: thr, shifted: g.shifted });
+      const ratio = clamp(Math.abs(r.speed) / r.params.maxSpeed, 0, 1.3);
+      const nitro = r.boostT > 0 && r.fallingT <= 0;
+      // at its top speed the engine no longer needs everything it has: less downhill, more uphill
+      const climb = dt > 0 && Math.abs(r.speed) > 5 ? clamp((r.y - r.lastY) / dt / Math.abs(r.speed), -0.2, 0.2) : 0;
+      r.lastY = r.y;
+      const load = thr * (nitro || waiting ? 1 : clamp(0.72 + climb * 2.6 + 0.28 * clamp((1.01 - ratio) * 9, 0, 1), 0.35, 1));
+      if (r === p) {
+        audio.updateEngine({ rpm: g.rpm, throttle: load, shifting: g.shiftT > 0, speed: ratio, nitro }, r.pop);
+        continue;
       }
+      const dist = Math.max(0, Math.hypot(r.x - ear.x, r.y - ear.y, r.z - ear.z) - 4);
+      // a car that is already heard keeps its place while another one is about as near
+      if (dist < EARSHOT && r.model.root.visible) heard.push({ r, dist, rank: this.heard.has(r.id) ? dist * 0.8 : dist });
     }
-    if (near) audio.updateOther(near.def.engine, near.gearbox.rpm, near.lastThrottle, (1 - nd / 70) ** 2);
-    else audio.updateOther(null, 0, 0, 0);
+    heard.sort((x, y) => x.rank - y.rank);
+    heard.length = Math.min(heard.length, OTHERS);
+    this.heard.clear();
+    audio.updateOthers(
+      heard.map(({ r, dist }) => {
+        this.heard.add(r.id);
+        const dx = r.x - ear.x;
+        const dz = r.z - ear.z;
+        const d = Math.max(Math.hypot(dx, dz), 1);
+        // speed towards the ear (m/s) for the Doppler shift
+        const closing = -((r.vx - this.camSpeed.x) * dx + (r.vz - this.camSpeed.z) * dz) / d;
+        return {
+          key: r.id,
+          car: r.def.id,
+          rpm: r.gearbox.rpm,
+          throttle: r.lastThrottle,
+          shifting: r.gearbox.shiftT > 0,
+          speed: clamp(Math.abs(r.speed) / r.params.maxSpeed, 0, 1.3),
+          pan: (0.85 * (dx * right.x + dz * right.z)) / Math.max(d, 5),
+          pitch: clamp(1 + closing / 300, 0.75, 1.35),
+          dist,
+        };
+      }),
+    );
+    for (const { r } of heard) if (r.pop > 0) audio.popOther(r.id, r.pop);
 
     const side = Math.abs(p.vx * Math.cos(p.heading) - p.vz * Math.sin(p.heading));
     const skid = p.airborne ? 0 : Math.max(p.driftAmt, p.spinT > 0 ? 1 : 0, clamp((side - 3) / 8, 0, 1), p.lastBrake && p.speed > 15 ? 0.6 : 0);
     audio.updateTyres(skid, clamp(Math.abs(p.speed) / 45, 0, 1.2));
+    audio.setTunnel(this.sheltered(p) ? 1 : 0);
+  }
+
+  /** three shots: the walk to the cars, the driver in the cockpit, round the car to the chase view */
+  private introCamera(cam: THREE.PerspectiveCamera, r: Racer) {
+    const { seat, door } = r.model;
+    const side = Math.sign(door.x) || 1;
+    const t = this.introT;
+    const ease = (from: number, len: number) => {
+      const k = clamp((t - from) / len, 0, 1);
+      return k * k * (3 - 2 * k);
+    };
+    const portrait = cam.aspect < 1;
+    let fov = portrait ? 78 : 64;
+    /** round the car: angle from its nose (towards the driver's side), distance, height; looks ahead by `on` */
+    const orbit = (a: number, dist: number, height: number, on: number) => {
+      const h = r.heading + side * a;
+      this.camPos.set(r.x + Math.sin(h) * dist, r.y + height, r.z + Math.cos(h) * dist);
+      this.camLook.set(r.x + Math.sin(r.heading) * on, r.y + 1.2, r.z + Math.cos(r.heading) * on);
+    };
+    if (t < INTRO_SEATED) {
+      const e = ease(0, INTRO_SEATED);
+      orbit(Math.PI * (0.3 + 0.16 * e), (15 - 4 * e) * CHASE, 5.2 - 2.4 * e, 0);
+    } else if (t < INTRO_SEATED + INTRO_COCKPIT) {
+      const k = (t - INTRO_SEATED) / INTRO_COCKPIT;
+      const h = helmetPoint(seat);
+      fov = portrait ? 46 : 30;
+      const a = 0.72 + k * 0.34;
+      const at = this.camPos.set(h.x + side * Math.sin(a) * 2.5, h.y + 0.34 - k * 0.08, h.z + Math.cos(a) * 2.5);
+      r.model.body.localToWorld(at);
+      r.model.body.localToWorld(this.camLook.set(h.x * 0.85, h.y - 0.1, h.z + 0.12));
+    } else {
+      const e = ease(INTRO_SEATED + INTRO_COCKPIT, INTRO_CAR);
+      orbit(Math.PI * (0.64 + 0.36 * e), (portrait ? 13 : 10.5) * CHASE, (portrait ? 5.6 : 4.4) * CHASE * (0.45 + 0.55 * e), 7 * e);
+    }
+    this.camYaw = r.heading;
+    cam.position.copy(this.camPos);
+    cam.lookAt(this.camLook);
+    if (cam.fov !== fov) {
+      cam.fov = fov;
+      cam.updateProjectionMatrix();
+    }
   }
 
   private updateCamera(dt: number) {
@@ -3556,16 +3773,7 @@ export class Game {
     const portrait = cam.aspect < 1;
 
     if (this.phase === 'intro') {
-      // cinematic sweep from the side of the grid to behind the player's car
-      const k = clamp(this.introT / this.introLen, 0, 1);
-      const e = k * k * (3 - 2 * k);
-      const a = r.heading + Math.PI * 0.3 + Math.PI * 0.7 * e;
-      const dist = (17 - 6.5 * e) * CHASE;
-      this.camPos.set(r.x + Math.sin(a) * dist, r.y + 5.5 - 1.1 * e, r.z + Math.cos(a) * dist);
-      this.camLook.set(r.x + Math.sin(r.heading) * 3 * e, r.y + 1.2, r.z + Math.cos(r.heading) * 3 * e);
-      this.camYaw = r.heading;
-      cam.position.copy(this.camPos);
-      cam.lookAt(this.camLook);
+      this.introCamera(cam, r);
       return;
     }
 

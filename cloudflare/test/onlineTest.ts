@@ -428,13 +428,16 @@ async function testRace() {
   });
   const wire0 = bots.map((x) => x.snaps);
   const t1 = Date.now();
-  const speeds = [52, 49, 46, 43];
+  // (on the longest track, too, the last one is home within NET.FINISH_GRACE_MS of the first)
+  const speeds = [52, 50, 48, 46];
   const done = () => bots.every((x) => x.msgs.some((m) => m.t === 'results'));
-  // the starting grid lap: distances restart behind the line
-  await drive(bots, match, speeds, done, 150000);
+  // the starting grid lap: distances restart behind the line. Quick Play picks a random track: the slowest
+  // car gets the time it needs on this one, and a little more
+  const needs = (match.laps * tr.length) / Math.min(...speeds) + 20;
+  await drive(bots, match, speeds, done, needs * 1000);
   const secs = (Date.now() - t1) / 1000;
   const res = bots.map((x) => x.last('results'));
-  check('everybody receives the results', res.every(Boolean), `${secs.toFixed(0)} s`);
+  check('everybody receives the results', res.every(Boolean), `${secs.toFixed(0)} s on ${match.mapId} (${match.laps} × ${Math.round(tr.length)} m, at most ${needs.toFixed(0)} s)`);
   if (res[0]) {
     check('results are identical for all players', new Set(res.map((r) => JSON.stringify(r!.rows))).size === 1);
     const order = res[0].rows.map((r) => r.name).join(',');

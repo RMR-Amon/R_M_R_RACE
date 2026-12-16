@@ -13,6 +13,7 @@
  * size costs nothing, and the last pass enlarges it without visible pixels.
  */
 import * as THREE from 'three';
+import { compiled } from './shaders';
 import type { SeasonId } from '../data/seasons';
 import type { Quality } from './types';
 
@@ -389,6 +390,12 @@ export class PostFX {
   /** where the scene is drawn: shaders are compiled for it before the race */
   get target() {
     return this.main.rt;
+  }
+
+  /** compiles the shaders of the whole chain in the background */
+  warm() {
+    const all = new THREE.Scene().add(...[this.first, this.down, this.up, this.present, this.copy].map((m) => new THREE.Mesh(this.tri, m)));
+    return compiled(this.renderer, all, this.cam);
   }
 
   setGrade(g: Grade) {

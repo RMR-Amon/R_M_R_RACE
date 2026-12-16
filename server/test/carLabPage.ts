@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { CARS } from '../../src/data/cars';
 import { DEFAULT_LOOK } from '../../src/data/cosmetics';
-import { HIP_H, buildDriver } from '../../src/game/driver';
+import { buildDriver, seatDriver } from '../../src/game/driver';
 import { buildCar, disposeObject } from '../../src/game/carModel';
 
 const W = 1230;
@@ -62,17 +62,13 @@ const close: [number, number, number, number, number, number][] = [
   }
   const m = buildCar(def, 'high');
   const d = buildDriver(DEFAULT_LOOK);
-  d.setHelmet(true);
-  d.sit();
-  d.root.scale.setScalar(m.driverScale);
-  d.root.position.set(m.seat.x, m.seat.y - HIP_H * m.driverScale, m.seat.z);
-  m.body.add(d.root);
+  seatDriver(m, d);
   car = m.root;
   scene.add(car);
-  person.root.scale.setScalar(m.driverScale);
+  person.root.scale.setScalar(m.seat.scale);
   person.root.position.set(m.width / 2 + 0.7, 0, -m.length / 2 - 0.2);
   person.root.visible = !hd;
-  const list = hd ? [...close, [m.seat.x + Math.sign(m.seat.x || 1) * 1.9, m.seat.y + 1.7, m.seat.z + 1.0, m.seat.x * 0.5, m.seat.y + 0.15, m.seat.z + 0.35] as [number, number, number, number, number, number]] : views;
+  const list = hd ? [...close, [m.seat.at.x + Math.sign(m.seat.at.x || 1) * 1.9, m.seat.at.y + 1.7, m.seat.at.z + 1.0, m.seat.at.x * 0.5, m.seat.at.y + 0.15, m.seat.at.z + 0.35] as [number, number, number, number, number, number]] : views;
   const cols = hd ? 2 : 3;
   const cw = W / cols;
   const ch = H / 2;

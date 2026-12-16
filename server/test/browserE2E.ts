@@ -134,7 +134,7 @@ async function main() {
     await B.click('Leave');
     await B.waitText("Alice's room");
     await D.click('Close room');
-    await D.click('Close room', `document.querySelector('.fixed.inset-0.z-50')`);
+    await D.click('Close room', `document.querySelector('[data-modal]')`);
     await B.waitGone("Dan's room", 6000);
     check('closed room disappears from the other server\'s list', true);
     await send('Page.close', {}, D.session);
@@ -154,6 +154,18 @@ async function main() {
     await A.waitText('Everybody is ready', 10000);
     check('start unlocks when everybody is ready', true);
     await A.shot('02-lobby.png');
+    // another mode and Start in the same moment: nobody drives a race they have not agreed to
+    const pressed = await A.eval<boolean>(
+      `(() => { const b = (t) => [...document.querySelectorAll('button')].find((x) => x.textContent.includes(t) && !x.disabled); const go = b('Start 🏁'); b('Score attack').click(); go.click(); return !!go; })()`,
+    );
+    for (const p of [B, C]) await p.waitText('⚔️ Oval Arena', 6000);
+    await sleep(600);
+    check('a change right before Start goes out first, and the others confirm it', pressed && (await B.hasButton("I'm ready")) && (await C.hasButton("I'm ready")) && !(await A.eval<boolean>('!!window.__game')));
+    await A.click('🏁 Race', `document.querySelector('fieldset')`);
+    for (const p of [B, C]) await p.waitGone('⚔️ Oval Arena', 6000);
+    await B.click("I'm ready");
+    await C.click("I'm ready");
+    await A.waitText('Everybody is ready', 10000);
 
     console.log('\n[4] Race');
     await A.click('Start 🏁');
@@ -227,7 +239,7 @@ async function main() {
     await A.waitGone('Cleo', 6000);
     check('leaving player disappears from the lobby', true);
     await A.click('Close room');
-    await A.click('Close room', `document.querySelector('.fixed.inset-0.z-50')`);
+    await A.click('Close room', `document.querySelector('[data-modal]')`);
     await B.waitText('The host closed the room', 6000);
     check('players are told when the room is closed', true);
     await B.click('Close');

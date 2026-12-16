@@ -6,6 +6,7 @@
  */
 import * as THREE from 'three';
 import { makeRng, type Rng } from '../rng';
+import type { Steps } from './steps';
 
 const SIZE = 256;
 /** windows per side of a facade layer */
@@ -372,10 +373,17 @@ export interface SignDef {
 }
 
 export class WallTextures {
-  readonly texture: THREE.DataArrayTexture;
+  texture!: THREE.DataArrayTexture;
   readonly signs: SignSpot[] = [];
 
-  constructor(defs: SignDef[], seed: number) {
+  constructor(
+    private readonly defs: SignDef[],
+    private readonly seed: number,
+  ) {}
+
+  /** draws all walls and boards: `texture` and `signs` are there afterwards */
+  *paint(): Steps {
+    const { defs, seed } = this;
     const bytes = SIZE * SIZE * 4;
     const data = new Uint8Array(bytes * LAYERS);
     const canvas = () => {
@@ -415,6 +423,7 @@ export class WallTextures {
         PLAIN[l](c, rng);
         put(l, false);
       }
+      yield;
     }
     // ---- signs: 8 boards per layer, each 128 × 64 (upright ones: 64 × 128)
     const W = 128;
@@ -433,6 +442,7 @@ export class WallTextures {
         this.signs.push({ layer: SURF.signs + layer, u0: u(x + m), u1: u(x + W - m), v0: u(SIZE - (y + H - m)), v1: u(SIZE - (y + m)) });
       }
       put(SURF.signs + layer, true);
+      yield;
     }
     this.texture = new THREE.DataArrayTexture(data, SIZE, SIZE, LAYERS);
     this.texture.format = THREE.RGBAFormat;
@@ -504,6 +514,7 @@ export class WallTextures {
   }
 
   dispose() {
-    this.texture.dispose();
+    // (missing when the race was left before everything was drawn)
+    (this.texture as THREE.DataArrayTexture | undefined)?.dispose();
   }
 }

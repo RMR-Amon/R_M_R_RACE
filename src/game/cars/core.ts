@@ -3,10 +3,21 @@ import { TessellateModifier } from 'three/examples/jsm/modifiers/TessellateModif
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { SurfUniforms } from '../meshOpt';
 import type { CarDef, Quality } from '../types';
+import type { SeatPose } from '../driver';
 import { T, rodGeo, roundBox } from '../meshKit';
 import { canvasTexture } from '../textures';
 
 export { T, rodGeo, mergeGeometries };
+
+/** the open end of an exhaust pipe (inside the body) */
+export interface Exhaust {
+  /** the middle of the mouth */
+  at: THREE.Vector3;
+  /** where the gas goes (length 1) */
+  dir: THREE.Vector3;
+  /** radius of the mouth */
+  r: number;
+}
 
 export interface CarModel {
   root: THREE.Group;
@@ -19,15 +30,14 @@ export interface CarModel {
   wheelRadius: number;
   length: number;
   width: number;
-  /** local exhaust positions for boost flames */
-  exhausts: THREE.Vector3[];
+  /** every exhaust pipe of the car: the fire comes out of these and nowhere else (see flames.ts) */
+  exhausts: Exhaust[];
   /** local rear tyre contact points (skid marks) */
   rearWheels: THREE.Vector3[];
-  /** where the driver's hips sit (local, inside body) */
-  seat: THREE.Vector3;
+  /** how the driver sits (inside body) */
+  seat: SeatPose;
   /** ground point next to the driver's door, used by the intro walk */
   door: THREE.Vector3;
-  driverScale: number;
   materials: THREE.Material[];
   /** brake lights and damage of the parts that share one material */
   surf: SurfUniforms;
@@ -97,7 +107,7 @@ export function softPaint(hex: string) {
 }
 
 // ------------------------------------------------------------------------------------------ parts bin
-export type Bin = 'paint' | 'matte' | 'carbon' | 'glass' | 'chrome' | 'head' | 'tail' | 'glow' | 'screen' | 'caliper' | 'interior' | 'tire' | 'rim';
+export type Bin = 'paint' | 'matte' | 'carbon' | 'glass' | 'chrome' | 'steel' | 'head' | 'tail' | 'glow' | 'screen' | 'caliper' | 'interior' | 'tire' | 'rim';
 
 /** collects baked parts (transform applied, vertex colour) per material and merges them */
 export class Kit {
@@ -443,19 +453,22 @@ export abstract class Surf {
       this.normal(z, th, n);
     };
   }
-  /** surface patch between z0..z1 and the angles lo(z)..hi(z), pushed out along the normal */
-  patch(z0: number, z1: number, lo: AFn, hi: AFn, off = 0, dz = 0.08, dth = 0.13): THREE.BufferGeometry {
+  /**
+   * surface patch between z0..z1 and the angles lo(z)..hi(z), pushed out along the normal. `n`: number of
+   * steps across (patches that meet at a station need the same to meet without gaps)
+   */
+  patch(z0: number, z1: number, lo: AFn, hi: AFn, off = 0, dz = 0.08, dth = 0.13, n?: number): THREE.BufferGeometry {
     const nz = Math.max(1, Math.ceil(Math.abs(z1 - z0) / (dz / DETAIL)));
     let span = 0;
     for (let i = 0; i <= 6; i++) {
       const z = z0 + ((z1 - z0) * i) / 6;
       span = Math.max(span, Math.abs(hi(z) - lo(z)));
     }
-    const nt = Math.max(1, Math.ceil(span / (dth / DETAIL)));
+    const nt = n ?? Math.max(1, Math.ceil(span / (dth / DETAIL)));
     const pos = new Float32Array((nz + 1) * (nt + 1) * 3);
     const nrm = new Float32Array(pos.length);
     const p = new THREE.Vector3();
-    const n = new THREE.Vector3();
+    const nn = new THREE.Vector3();
     let k = 0;
     for (let i = 0; i <= nz; i++) {
       const z = z0 + ((z1 - z0) * i) / nz;
@@ -464,14 +477,14 @@ export abstract class Surf {
       for (let j = 0; j <= nt; j++) {
         const th = a + ((b - a) * j) / nt;
         this.point(z, th, p);
-        this.normal(z, th, n);
-        if (off) p.addScaledVector(n, off);
+        this.normal(z, th, nn);
+        if (off) p.addScaledVector(nn, off);
         pos[k] = p.x;
         pos[k + 1] = p.y;
         pos[k + 2] = p.z;
-        nrm[k] = n.x;
-        nrm[k + 1] = n.y;
-        nrm[k + 2] = n.z;
+        nrm[k] = nn.x;
+        nrm[k + 1] = nn.y;
+        nrm[k + 2] = nn.z;
         k += 3;
       }
     }
@@ -588,6 +601,23 @@ export class EndMap {
     take(i + 1, j + 1, tx * ty);
     return wsum > 0 ? sum / wsum : NaN;
   }
+  /** the nearest place on the surface to one beside its outline (null: nothing within 20 cm) */
+  near(x: number, y: number): Pt | null {
+    const { X0, NX, NY, D } = EndMap;
+    const ci = Math.round((x - X0) / D);
+    const cj = Math.round(y / D);
+    let best: Pt | null = null;
+    let far = 20.5 ** 2;
+    for (let j = Math.max(0, cj - 20); j <= Math.min(NY - 1, cj + 20); j++)
+      for (let i = Math.max(0, ci - 20); i <= Math.min(NX - 1, ci + 20); i++) {
+        const d = (i - ci) ** 2 + (j - cj) ** 2;
+        if (d < far && !Number.isNaN(this.z[j * NX + i])) {
+          far = d;
+          best = [X0 + i * D, j * D];
+        }
+      }
+    return best;
+  }
 }
 
 /** a closed lofted body */
@@ -640,9 +670,12 @@ export class Body extends Surf {
     const k = (z - R[lo].z) / (R[hi].z - R[lo].z || 1);
     return out.set(sx * (a[0] + (b[0] - a[0]) * k), a[1] + (b[1] - a[1]) * k, z);
   }
-  /** (x, y) on the nose / tail, for shapes drawn in the front / rear view */
+  /** (x, y) on the nose / tail, for shapes drawn in the front / rear view; what is drawn past the outline ends there */
   endAt(front: boolean): Mapper {
-    return (x, y, p, n) => {
+    return (x0, y0, p, n) => {
+      this.end(x0, y0, front);
+      const map = this.maps[front ? 1 : 0]!;
+      const [x, y] = (Number.isNaN(map.get(x0, y0)) && map.near(x0, y0)) || [x0, y0];
       n.copy(this.endNormal(x, y, front));
       p.set(x, y, this.end(x, y, front));
     };
@@ -756,8 +789,13 @@ export class Body extends Surf {
       const ths = arcParams(s, thc, nu);
       const pts = ths.map((t) => prof(s, t));
       this.built.push({ z, ths, xs: pts.map((q) => q[0]), ys: pts.map((q) => q[1]) });
-      const out: Vx[] = [{ x: 0, y: yF, nx: 0, ny: -1, nz: 0, well }];
-      for (let i = 1; i < nf; i++) out.push({ x: xc * (1 - (1 - i / nf) ** 2), y: yF, nx: 0, ny: -1, nz: 0, well });
+      // the roof of the wheel arches stays under the skin where the body is low between the wings
+      const roof = (x: number) => (well && s.dip ? Math.max(s.yb, Math.min(yF, prof(s, thAtX(s, x))[1] - 0.02)) : yF);
+      const out: Vx[] = [];
+      for (let i = 0; i < nf; i++) {
+        const x = xc * (1 - (1 - i / nf) ** 2);
+        out.push({ x, y: roof(x), nx: 0, ny: -1, nz: 0, well });
+      }
       for (let i = 0; i <= nu; i++) {
         const [x, y] = pts[i];
         this.normal(z, ths[i], n);
@@ -856,6 +894,8 @@ export interface CabinSpec {
   deck?: 'paint' | 'dark';
   /** glasshouse height above the belt line, as a factor (see PROPORTIONS) */
   tall?: number;
+  /** how far the windscreen may bulge forward in the middle (see Cabin.run) */
+  screen?: number;
 }
 
 export class Cabin extends Surf {
@@ -877,10 +917,110 @@ export class Cabin extends Surf {
     const yt = ym + Math.max(0.004, (v[0] - ym) * (this.c.tall ?? 1));
     return { yb: ym - 0.4, ym, yt, w: v[1], wt: v[2], wb: v[1], nt: v[3], nb: 2 };
   }
+  /** half-width at the height y: the full width below the belt line, nothing above the roof */
+  half(z: number, y: number) {
+    const s = this.sec(z);
+    const p = (y - s.ym) / (s.yt - s.ym);
+    if (p <= 0) return s.w;
+    return p >= 1 ? 0 : (1 - p ** s.nt) ** (1 / s.nt) * (s.w + (s.wt - s.w) * p * p);
+  }
   /** angle where the side glass starts */
   sill(z: number) {
     const s = this.sec(z);
     return Math.min(this.c.corner - this.c.frame, Math.max(0, thAtY(s, s.ym + this.c.sill)));
+  }
+
+  // The last section is an arch: in its middle it ends above the bonnet. From there the glasshouse goes on along its
+  // own slope towards the body, so the lower edge of the windscreen is a curve that bulges forward, as on any car.
+  private runs = new Map<number, number>();
+  private bulge = -1;
+  /** direction of the glasshouse at its front end, per metre forward */
+  private slope(th: number, out: THREE.Vector3) {
+    const e = 0.02;
+    this.point(this.zf - e, th, _b);
+    return this.point(this.zf, th, out).sub(_b).divideScalar(e);
+  }
+  /** how far it goes on at the angle th: along an arc that touches the body about halfway out (the cowl closes the rest) */
+  run(th: number) {
+    let r = this.runs.get(th);
+    if (r === undefined) {
+      const s = this.sec(this.zf);
+      if (this.bulge < 0) this.bulge = Math.min(this.c.screen ?? 0.5, this.toBody(thAtX(s, s.w / 2)) / 0.75);
+      const x = this.point(this.zf, th).x / s.w;
+      r = Math.min(this.toBody(th), this.bulge * Math.max(0, 1 - x * x));
+      this.runs.set(th, r);
+    }
+    return r;
+  }
+  /** the way along that slope down to the body */
+  private toBody(th: number) {
+    const p = this.point(this.zf, th);
+    const d = this.slope(th, new THREE.Vector3());
+    const gap = (t: number) => p.y + d.y * t - this.body.topY(this.zf + t, p.x + d.x * t) - 0.004;
+    let lo = 0;
+    let hi = 0;
+    if (gap(0) > 0) {
+      while (hi < 0.5 && gap(hi) > 0) {
+        lo = hi;
+        hi += 0.02;
+      }
+      for (let i = 0; i < 8; i++) {
+        const m = (lo + hi) / 2;
+        if (gap(m) > 0) lo = m;
+        else hi = m;
+      }
+    }
+    return hi;
+  }
+  /** point of that extension: v = 0 at the last section, 1 at the lower edge of the windscreen */
+  nose(th: number, v: number, out = new THREE.Vector3()) {
+    const t = this.run(th) * v;
+    this.slope(th, _a);
+    return this.point(this.zf, th, out).addScaledVector(_a, t);
+  }
+  private feet: [number, number][] | null = null;
+  /** station of the windscreen's lower edge at the distance x from the centre line */
+  frontAt(x: number) {
+    if (!this.feet) {
+      this.feet = [];
+      for (let i = 0; i <= 36; i++) {
+        const p = this.nose((HALF * i) / 36, 1);
+        this.feet.push([p.x, p.z]);
+      }
+    }
+    const f = this.feet;
+    const ax = Math.abs(x);
+    let i = 0;
+    while (i < f.length - 2 && f[i + 1][0] > ax) i++;
+    const [x0, z0] = f[i];
+    const [x1, z1] = f[i + 1];
+    return z0 + (z1 - z0) * Math.min(1, Math.max(0, (x0 - ax) / (x0 - x1 || 1)));
+  }
+  /** patch of the extension between the angles lo and hi, in n steps */
+  apron(lo: number, hi: number, n: number, off = 0) {
+    const nv = 4;
+    const pos: number[] = [];
+    const nrm: number[] = [];
+    const idx: number[] = [];
+    const p = new THREE.Vector3();
+    const nn = new THREE.Vector3();
+    for (let i = 0; i <= nv; i++)
+      for (let j = 0; j <= n; j++) {
+        const th = lo + ((hi - lo) * j) / n;
+        this.normal(this.zf - 0.004, th, nn);
+        this.nose(th, i / nv, p).addScaledVector(nn, off);
+        pos.push(p.x, p.y, p.z);
+        nrm.push(nn.x, nn.y, nn.z);
+        if (i < nv && j < n) {
+          const a = i * (n + 1) + j;
+          idx.push(a, a + 1, a + n + 1, a + n + 1, a + 1, a + n + 2);
+        }
+      }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+    g.setIndex(idx);
+    return g;
   }
 }
 
@@ -1246,8 +1386,7 @@ export interface Layout {
   wheel: WheelLook;
   /** rear wheels when they differ (other tyre, rim width) */
   rearWheel?: Partial<WheelLook>;
-  /** hips of the driver [x, y, z] and the driver's scale */
-  seat: [number, number, number, number];
+  seat: SeatPose;
   /** brake calipers behind the spokes (false: none, string: their colour) */
   calipers?: boolean | string;
 }
@@ -1261,7 +1400,7 @@ export interface Ctx {
   /** accent, but never so dark it disappears on dark paint */
   trim: string;
   glow: string | null;
-  exhausts: THREE.Vector3[];
+  exhausts: Exhaust[];
   decals: THREE.BufferGeometry[];
   /** paint finish and race-number style, set by the car builder */
   finish: 'gloss' | 'satin' | 'matte';
@@ -1316,13 +1455,27 @@ export const F = {
   and: (...fs: Field[]) => made((x, y, z) => Math.max(...fs.map((f) => f(x, y, z))), fs.flatMap(cutsOf)),
   or: (...fs: Field[]) => made((x, y, z) => Math.min(...fs.map((f) => f(x, y, z))), fs.flatMap(cutsOf)),
   not: (f: Field) => made((x, y, z) => -f(x, y, z), cutsOf(f)),
+  /** a round spot seen from the side, as a polygon of 18 sides; only the skin near it is cut */
+  disc: (z0: number, y0: number, r: number) => {
+    const sides = Array.from({ length: 18 }, (_, i) => {
+      const c = Math.cos((i * PI) / 9);
+      const s = Math.sin((i * PI) / 9);
+      return (y: number, z: number) => (z - z0) * c + (y - y0) * s - r;
+    });
+    const near = (y: number, z: number) => Math.hypot(z - z0, y - y0) < r + 0.3;
+    return made((_x, y, z) => Math.max(...sides.map((f) => f(y, z))), sides.map((f) => lin((_x, y, z) => (near(y, z) ? f(y, z) : 1))));
+  },
 };
 
 /**
  * Paints a vertex-coloured skin with livery layers: each layer recolours the part of the paint where
- * its field is negative, on top of the layers before it. Triangles are cut along every straight edge
+ * its field is negative, on top of the layers before it. Triangles are cut along the straight edges
  * of a layer first, so stripes and colour splits stay crisp instead of fading across a triangle.
  * Vertices that are not paint (wells, the cabin floor) keep their colour.
+ *
+ * An edge is a line that goes on for ever, and most of the triangles it crosses lie beyond the end of the
+ * stripe: there the cut changes nothing and is taken back. (A badge of forty edges would otherwise cut the
+ * whole car into splinters, every layer those of the layer before.)
  */
 export function livery(geo: THREE.BufferGeometry, base: Col, layers: Layer[]): THREE.BufferGeometry {
   if (!layers.length) return geo;
@@ -1339,23 +1492,23 @@ export function livery(geo: THREE.BufferGeometry, base: Col, layers: Layer[]): T
   const lerp = (a: Vx, b: Vx, t: number): Vx => a.map((v, k) => v + (b[k] - v) * t);
   const cols = layers.map((l) => new THREE.Color(l.col));
   const recol = (v: Vx, c: THREE.Color): Vx => [v[0], v[1], v[2], v[3], v[4], v[5], c.r, c.g, c.b];
-  /** cuts a triangle along the zero line of a straight field (both sides kept, winding kept) */
-  const split = (t: Tri, f: Field, out: Tri[]) => {
-    const fs = t.v.map((v) => f(v[0], v[1], v[2]));
-    const neg = fs.map((x) => x < 0);
-    const cnt = neg.filter(Boolean).length;
-    if (cnt === 0 || cnt === 3) {
-      out.push(t);
-      return;
-    }
-    const k = neg.findIndex((q) => (cnt === 1 ? q : !q));
-    const a = t.v[k];
-    const b = t.v[(k + 1) % 3];
-    const c = t.v[(k + 2) % 3];
+  /** the pieces of a triangle on both sides of the zero line of a straight field (winding kept), null when the line misses it */
+  const split = (v: Vx[], f: Field): Vx[][] | null => {
+    const fs = [f(v[0][0], v[0][1], v[0][2]), f(v[1][0], v[1][1], v[1][2]), f(v[2][0], v[2][1], v[2][2])];
+    const cnt = (fs[0] < 0 ? 1 : 0) + (fs[1] < 0 ? 1 : 0) + (fs[2] < 0 ? 1 : 0);
+    if (cnt === 0 || cnt === 3) return null;
+    const k = fs.findIndex((x) => x < 0 === (cnt === 1));
+    const a = v[k];
+    const b = v[(k + 1) % 3];
+    const c = v[(k + 2) % 3];
     const fa = fs[k];
     const ab = lerp(a, b, fa / (fa - fs[(k + 1) % 3]));
     const ac = lerp(a, c, fa / (fa - fs[(k + 2) % 3]));
-    out.push({ v: [a, ab, ac], paint: t.paint }, { v: [ab, b, c], paint: t.paint }, { v: [ab, c, ac], paint: t.paint });
+    return [
+      [a, ab, ac],
+      [ab, b, c],
+      [ab, c, ac],
+    ];
   };
   let tris: Tri[] = [];
   for (let t = 0; t < P.length / 9; t++) {
@@ -1364,20 +1517,25 @@ export function livery(geo: THREE.BufferGeometry, base: Col, layers: Layer[]): T
   }
   layers.forEach((L, li) => {
     const lc = cols[li];
-    let pieces: Tri[] = [];
-    // only painted triangles that the layer touches need cutting
+    const cuts = cutsOf(L.f);
     const keep: Tri[] = [];
-    for (const t of tris) (t.paint ? pieces : keep).push(t);
-    for (const c of cutsOf(L.f)) {
-      const next: Tri[] = [];
-      for (const t of pieces) split(t, c, next);
-      pieces = next;
-    }
-    for (const t of pieces) {
-      const cx = (t.v[0][0] + t.v[1][0] + t.v[2][0]) / 3;
-      const cy = (t.v[0][1] + t.v[1][1] + t.v[2][1]) / 3;
-      const cz = (t.v[0][2] + t.v[1][2] + t.v[2][2]) / 3;
-      keep.push(L.f(cx, cy, cz) < 0 ? { v: t.v.map((v) => recol(v, lc)), paint: true } : t);
+    const put = (v: Vx[], inside: boolean) => keep.push({ v: inside ? v.map((x) => recol(x, lc)) : v, paint: true });
+    /** 1: all of the triangle belongs to the layer, -1: nothing of it, 0: both (its pieces are kept already) */
+    const visit = (v: Vx[], from: number): number => {
+      for (let i = from; i < cuts.length; i++) {
+        const kids = split(v, cuts[i]);
+        if (!kids) continue;
+        const side = kids.map((k) => visit(k, i + 1));
+        if (side[0] && side[1] === side[0] && side[2] === side[0]) return side[0];
+        kids.forEach((k, n) => side[n] && put(k, side[n] > 0));
+        return 0;
+      }
+      return L.f((v[0][0] + v[1][0] + v[2][0]) / 3, (v[0][1] + v[1][1] + v[2][1]) / 3, (v[0][2] + v[1][2] + v[2][2]) / 3) < 0 ? 1 : -1;
+    };
+    for (const t of tris) {
+      const side = t.paint ? visit(t.v, 0) : -1;
+      if (side > 0) put(t.v, true);
+      else if (side < 0) keep.push(t);
     }
     tris = keep;
   });
@@ -1411,6 +1569,149 @@ export function livery(geo: THREE.BufferGeometry, base: Col, layers: Layer[]): T
   return g;
 }
 
+/**
+ * Takes the bare faces (wheel wells, the underside) out of the skin of a body: they are not painted and do not
+ * shine. `mask` is a skin in greys: paint from white to middle grey, bare from there to black. Triangles are cut
+ * where the grey is in the middle, so the edge is sharp and runs smoothly along the car.
+ */
+export function peel(mask: THREE.BufferGeometry, paint: Col): { skin: THREE.BufferGeometry; bare: THREE.BufferGeometry } {
+  const src = mask.index ? mask.toNonIndexed() : mask;
+  const P = src.attributes.position.array;
+  const N = src.attributes.normal.array;
+  const C = src.attributes.color.array;
+  const out = { skin: { pos: [] as number[], nrm: [] as number[] }, bare: { pos: [] as number[], nrm: [] as number[] } };
+  type Vx = number[];
+  const put = (painted: boolean, ...t: Vx[]) => {
+    const o = painted ? out.skin : out.bare;
+    for (const v of t) {
+      o.pos.push(v[0], v[1], v[2]);
+      o.nrm.push(v[3], v[4], v[5]);
+    }
+  };
+  const lerp = (a: Vx, b: Vx, t: number): Vx => a.map((v, k) => v + (b[k] - v) * t);
+  for (let i = 0; i < P.length; i += 9) {
+    const t = [0, 3, 6].map((k): Vx => [P[i + k], P[i + k + 1], P[i + k + 2], N[i + k], N[i + k + 1], N[i + k + 2]]);
+    const f = [0, 3, 6].map((k) => C[i + k] - 0.5);
+    const on = f.map((v) => v > 0);
+    const n = on.filter(Boolean).length;
+    if (n === 0 || n === 3) {
+      put(n === 3, ...t);
+      continue;
+    }
+    // one corner is alone on its side
+    const k = on.findIndex((q) => (n === 1 ? q : !q));
+    const [a, b, c] = [t[k], t[(k + 1) % 3], t[(k + 2) % 3]];
+    const ab = lerp(a, b, f[k] / (f[k] - f[(k + 1) % 3]));
+    const ac = lerp(a, c, f[k] / (f[k] - f[(k + 2) % 3]));
+    put(on[k], a, ab, ac);
+    put(!on[k], ab, b, c, ab, c, ac);
+  }
+  if (src !== mask) src.dispose();
+  mask.dispose();
+  const made = (o: { pos: number[]; nrm: number[] }, col: Col) => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(o.pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(o.nrm, 3));
+    _c.set(col);
+    g.setAttribute('color', new THREE.Float32BufferAttribute(o.pos.map((_, i) => (i % 3 === 0 ? _c.r : i % 3 === 1 ? _c.g : _c.b)), 3));
+    return g;
+  };
+  return { skin: made(out.skin, paint), bare: made(out.bare, WELL) };
+}
+
+/** a boundary: negative on the inner side */
+export type Cut = (x: number, y: number, z: number) => number;
+
+/**
+ * The part of a painted skin that lies inside all the cuts is taken out (`apart` gets it, if given). The skin is
+ * cut exactly along the edges. Cheap cuts come first: they sort out most of the triangles.
+ */
+export function carve(geo: THREE.BufferGeometry, cuts: Cut[], apart?: (inner: THREE.BufferGeometry) => void): THREE.BufferGeometry {
+  const src = geo.index ? geo.toNonIndexed() : geo;
+  const P = src.attributes.position.array;
+  const N = src.attributes.normal.array;
+  const C = src.attributes.color.array;
+  const pos: number[] = [];
+  const nrm: number[] = [];
+  const clr: number[] = [];
+  /** x y z nx ny nz r g b */
+  type Vx = number[];
+  const put = (t: Vx[]) => {
+    for (const v of t) {
+      pos.push(v[0], v[1], v[2]);
+      nrm.push(v[3], v[4], v[5]);
+      clr.push(v[6], v[7], v[8]);
+    }
+  };
+  const lerp = (a: Vx, b: Vx, t: number): Vx => a.map((v, k) => v + (b[k] - v) * t);
+  const part: number[] = [];
+  const partN: number[] = [];
+  for (let i = 0; i < P.length; i += 9) {
+    const away = cuts.some((f) => f(P[i], P[i + 1], P[i + 2]) >= 0 && f(P[i + 3], P[i + 4], P[i + 5]) >= 0 && f(P[i + 6], P[i + 7], P[i + 8]) >= 0);
+    if (away) {
+      for (let k = i; k < i + 9; k++) {
+        pos.push(P[k]);
+        nrm.push(N[k]);
+        clr.push(C[k]);
+      }
+      continue;
+    }
+    const whole: Vx[] = [0, 3, 6].map((k) => [P[i + k], P[i + k + 1], P[i + k + 2], N[i + k], N[i + k + 1], N[i + k + 2], C[i + k], C[i + k + 1], C[i + k + 2]]);
+    let inner: Vx[][] = [whole];
+    const start = pos.length;
+    for (const f of cuts) {
+      const next: Vx[][] = [];
+      for (const t of inner) {
+        const fs = t.map((v) => f(v[0], v[1], v[2]));
+        const n = fs.filter((x) => x < 0).length;
+        if (n === 3) next.push(t);
+        else if (n === 0) put(t);
+        else {
+          // one corner is alone on its side
+          const k = fs.findIndex((x) => (n === 1 ? x < 0 : x >= 0));
+          const [a, b, d] = [t[k], t[(k + 1) % 3], t[(k + 2) % 3]];
+          const ab = lerp(a, b, fs[k] / (fs[k] - fs[(k + 1) % 3]));
+          const ad = lerp(a, d, fs[k] / (fs[k] - fs[(k + 2) % 3]));
+          const alone = [[a, ab, ad]];
+          const rest = [[ab, b, d], [ab, d, ad]];
+          if (n === 1) {
+            next.push(...alone);
+            rest.forEach(put);
+          } else {
+            next.push(...rest);
+            alone.forEach(put);
+          }
+        }
+      }
+      inner = next;
+    }
+    // (the cuts crossed each other beyond it: the triangle lies outside after all and stays whole)
+    if (!inner.length) {
+      pos.length = nrm.length = clr.length = start;
+      put(whole);
+    }
+    if (apart)
+      for (const t of inner)
+        for (const v of t) {
+          part.push(v[0], v[1], v[2]);
+          partN.push(v[3], v[4], v[5]);
+        }
+  }
+  if (src !== geo) src.dispose();
+  geo.dispose();
+  if (apart && part.length) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(part, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(partN, 3));
+    apart(g);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(clr, 3));
+  return g;
+}
+
 export function patch2(ctx: Ctx, s: Surf, z0: number, z1: number, lo: AFn, hi: AFn, off: number, bin: Bin, col: Col | null) {
   ctx.kit.add(bin, s.patch(z0, z1, lo, hi, off), col);
   ctx.kit.add(
@@ -1420,28 +1721,124 @@ export function patch2(ctx: Ctx, s: Surf, z0: number, z1: number, lo: AFn, hi: A
   );
 }
 
-/** decal plane where a ray from `origin` along `dir` meets the geometry */
-export function decalOn(ctx: Ctx, geo: THREE.BufferGeometry, origin: THREE.Vector3, dir: THREE.Vector3, size: number, m?: THREE.Matrix4) {
-  const mesh = new THREE.Mesh(geo);
-  if (m) mesh.applyMatrix4(m);
-  mesh.updateMatrixWorld(true);
-  const hit = new THREE.Raycaster(origin, dir.clone().normalize()).intersectObject(mesh, false)[0];
-  if (!hit || !hit.face) return;
-  const n = hit.face.normal.clone().transformDirection(mesh.matrixWorld);
-  if (n.dot(dir) > 0) n.negate();
-  const plane = new THREE.PlaneGeometry(size, size);
-  plane.applyMatrix4(frameAt(hit.point.clone().addScaledVector(n, 0.012), n));
-  ctx.decals.push(plane);
+/**
+ * The race number, cut out of the skin itself like a sticker, so it follows every curve of the body. `geo`: the
+ * skin, `from`: where one stands to read it (left side, right side or above, in front of the car), `u`, `v`: the
+ * middle of the number there: station and height on a side, distance from the centre line and station from above.
+ */
+export function numberOn(ctx: Ctx, geo: THREE.BufferGeometry, from: 'left' | 'right' | 'top', u: number, v: number, size: number) {
+  const P = geo.attributes.position;
+  const N = geo.attributes.normal;
+  const at = geo.index;
+  const n = at ? at.count : P.count;
+  const top = from === 'top';
+  // the axis one looks along, and the two axes of the picture with the direction of reading
+  const eye = from === 'right' ? -1 : 1;
+  const a = top ? 1 : 0;
+  const pu = (i: number) => ((top ? P.getX(i) : P.getZ(i)) - u) * (from === 'left' ? -1 : 1);
+  const pv = (i: number) => ((top ? P.getZ(i) : P.getY(i)) - v) * (top ? -1 : 1);
+  const h = size / 2;
+  const pos: number[] = [];
+  const nrm: number[] = [];
+  const uv: number[] = [];
+  type Corner = number[];
+  for (let i = 0; i < n; i += 3) {
+    const t = [0, 1, 2].map((k) => (at ? at.getX(i + k) : i + k));
+    const [s0, s1, s2] = t.map(pu);
+    if (Math.min(s0, s1, s2) > h || Math.max(s0, s1, s2) < -h) continue;
+    const [r0, r1, r2] = t.map(pv);
+    if (Math.min(r0, r1, r2) > h || Math.max(r0, r1, r2) < -h) continue;
+    if (t.some((k) => N.getComponent(k, a) * eye < 0.15)) continue;
+    let poly: Corner[] = t.map((k, j) => [[s0, s1, s2][j], [r0, r1, r2][j], P.getX(k), P.getY(k), P.getZ(k), N.getX(k), N.getY(k), N.getZ(k)]);
+    for (const [c, sign] of [[0, 1], [0, -1], [1, 1], [1, -1]]) {
+      const out: Corner[] = [];
+      poly.forEach((p, j) => {
+        const q = poly[(j + 1) % poly.length];
+        const dp = h - p[c] * sign;
+        const dq = h - q[c] * sign;
+        if (dp >= 0) out.push(p);
+        if (dp >= 0 !== dq >= 0) out.push(p.map((x, m) => x + ((q[m] - x) * dp) / (dp - dq)));
+      });
+      poly = out;
+    }
+    for (let j = 1; j + 1 < poly.length; j++)
+      for (const p of [poly[0], poly[j], poly[j + 1]]) {
+        const k = 0.004 / Math.hypot(p[5], p[6], p[7]);
+        pos.push(p[2] + p[5] * k, p[3] + p[6] * k, p[4] + p[7] * k);
+        nrm.push(p[5], p[6], p[7]);
+        uv.push(p[0] / size + 0.5, p[1] / size + 0.5);
+      }
+  }
+  if (!pos.length) return;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  ctx.decals.push(g);
 }
 
-export function exhaustTips(ctx: Ctx, b: Body, xs: number[], y: number, r: number, len = 0.14) {
-  for (const x of xs) {
-    const z = b.end(x, y, false) - 0.01;
-    ctx.kit.add('chrome', cyl(r, r * 1.05, len, 16, true), null, T(x, y, z + len * 0.25, HALF, 0, 0));
-    ctx.kit.add('matte', new THREE.CircleGeometry(r * 0.92, 14), WELL, T(x, y, z - len * 0.05, 0, PI, 0));
-    ctx.kit.add('chrome', new THREE.TorusGeometry(r, r * 0.14, 6, 18), null, T(x, y, z - len * 0.25));
-    ctx.exhausts.push(V(x, y, z - len * 0.25 - 0.12));
+/** steel that has been hot, from the mouth of a pipe inwards: blue, bronze, bare */
+const HEAT: [number, string][] = [[0, '#59606f'], [0.12, '#6d6474'], [0.3, '#9a7650'], [0.6, '#a39a8c'], [1, '#9c9ea2']];
+
+export interface PipeLook {
+  /** how much of the pipe is built (the rest is inside the car) */
+  len?: number;
+  /** oval pipes: the width (level, across the gas) as a multiple of the height */
+  wide?: number;
+  /** a painted or black pipe instead of bare steel */
+  col?: Col;
+  /** the end is cut at an angle: how far the upper edge is behind the lower one (radii) */
+  cut?: number;
+  /** pipes to the side: the end is cut level with the flank of the car */
+  flush?: boolean;
+}
+
+/** an exhaust pipe: `at` is the middle of its mouth, the gas leaves along `dir` */
+export function pipe(ctx: Ctx, at: THREE.Vector3, dir: THREE.Vector3, r: number, o: PipeLook = {}) {
+  const d = dir.clone().normalize();
+  const len = o.len ?? 0.16;
+  const wide = o.wide ?? 1;
+  // local axes: y along the gas, z up, x level across it
+  const up = V(0, 1, 0).addScaledVector(d, -d.y).normalize();
+  const across = d.clone().cross(up);
+  const m = new THREE.Matrix4().makeBasis(across.clone().multiplyScalar(wide), d, up).setPosition(at);
+  const P = (x: number, y: number) => new THREE.Vector2(x, y);
+  const wall = Math.max(0.004, r * 0.09);
+  // one profile for the outside and the lip, one for the sooty inside (a profile that runs up faces outwards)
+  const outer = new THREE.LatheGeometry([...HEAT].reverse().map(([t]) => P(r, -t * len)).concat(P(r - wall, 0)), segs(20, 8));
+  const inner = new THREE.LatheGeometry([P(r - wall, 0), P(r - wall * 1.4, -len * 0.75), P(0, -len * 0.75)], segs(20, 8));
+  const cutUp = o.cut ?? 0;
+  const cutAcross = o.flush ? (-wide * across.x) / d.x : 0;
+  if (cutUp || cutAcross) {
+    for (const g of [outer, inner]) {
+      const p = g.attributes.position;
+      // only the end is sheared: the further in, the less
+      for (let i = 0; i < p.count; i++) {
+        const k = Math.max(0, 1 + p.getY(i) / (len * 0.7));
+        p.setY(i, p.getY(i) + (p.getZ(i) * cutUp + p.getX(i) * cutAcross) * k);
+      }
+      g.computeVertexNormals();
+    }
   }
+  if (!o.col) {
+    const p = outer.attributes.position;
+    const col = new Float32Array(p.count * 3);
+    const rings = HEAT.length + 1;
+    for (let i = 0; i < p.count; i++) {
+      _c.set(HEAT[Math.max(0, HEAT.length - 1 - (i % rings))][1]);
+      col.set([_c.r, _c.g, _c.b], i * 3);
+    }
+    outer.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  }
+  ctx.kit.add('steel', outer, o.col ?? null, m);
+  ctx.kit.add('matte', inner, '#0a0909', m);
+  ctx.exhausts.push({ at: at.clone(), dir: d, r: r * Math.sqrt(wide) });
+}
+
+/** pipes that look out of the tail at the height `y`: `out` = how far they stand out, `tilt` = upwards (rad) */
+export function exhaustTips(ctx: Ctx, b: Body, xs: number[], y: number, r: number, o: PipeLook & { out?: number; tilt?: number } = {}) {
+  const tilt = o.tilt ?? 0;
+  for (const x of xs) pipe(ctx, V(x, y, b.end(x, y, false) - (o.out ?? 0.05)), V(0, Math.sin(tilt), -Math.cos(tilt)), r, o);
 }
 
 export function plate(ctx: Ctx, b: Body, y: number, front: boolean) {
@@ -1481,182 +1878,13 @@ export function wells(ctx: Ctx, L: Layout, axles: Axle[], bottom: number) {
   [L.front, L.rear].forEach((ws, i) => {
     const a = axles[i];
     for (const s of [-1, 1]) {
-      ctx.kit.add('matte', new THREE.CircleGeometry(a.R * 0.99, 20), WELL, T(s * (ws.track - ws.w / 2 - 0.035), a.y, a.z, 0, (s * PI) / 2, 0));
+      ctx.kit.add('matte', new THREE.CircleGeometry(a.R * 1.004, segs(36, 20)), WELL, T(s * (ws.track - ws.w / 2 - 0.035), a.y, a.z, 0, (s * PI) / 2, 0));
     }
   });
   const inner = Math.min(L.front.track - L.front.w / 2, L.rear.track - L.rear.w / 2) - 0.05;
   const zc = (L.front.z + L.rear.z) / 2;
   const len = L.front.z - L.rear.z + Math.max(axles[0].R, axles[1].R) * 2;
   ctx.kit.add('matte', rb(inner * 2, 0.04, len, 0.015, 1), WELL, T(0, bottom + 0.03, zc));
-}
-
-// ------------------------------------------------------------------------------------------ interior
-export type WheelStyle = 'f1' | 'gt' | 'round' | 'classic';
-
-/**
- * Racing bucket seat with its hips at (x, y, z), facing +z: carbon shell with side and head
- * wings, padding and a six-point harness. `back` is how far the back leans (radians).
- */
-export function raceSeat(ctx: Ctx, x: number, y: number, z: number, o: { shell?: string; pad?: string; belt?: string; back?: number; w?: number } = {}) {
-  const { kit } = ctx;
-  const shell = o.shell ?? CARBON;
-  const pad = o.pad ?? '#26272c';
-  const w = o.w ?? 0.46;
-  const S = T(x, y, z);
-  // cushion with thigh bolsters
-  kit.add('matte', rb(w - 0.04, 0.07, 0.42, 0.03, 1), pad, S.clone().multiply(T(0, -0.1, 0.06)));
-  for (const s of [-1, 1]) kit.add('carbon', rb(0.06, 0.13, 0.4, 0.025, 1), shell, S.clone().multiply(T(s * (w / 2 - 0.02), -0.06, 0.05)));
-  // back, pivoting at the seat's rear edge
-  const B = S.clone().multiply(T(0, -0.12, -0.15, -(o.back ?? 0.26), 0, 0));
-  kit.add('carbon', rb(w, 0.74, 0.05, 0.03, 1), shell, B.clone().multiply(T(0, 0.37, -0.03)));
-  kit.add('matte', rb(w - 0.12, 0.6, 0.025, 0.02, 1), pad, B.clone().multiply(T(0, 0.36, 0.01)));
-  for (const s of [-1, 1]) {
-    kit.add('carbon', rb(0.05, 0.42, 0.2, 0.02, 1), shell, B.clone().multiply(T(s * (w / 2 - 0.01), 0.27, 0.07, 0, -s * 0.18, 0)));
-    // head restraint wings
-    kit.add('carbon', rb(0.05, 0.2, 0.19, 0.02, 1), shell, B.clone().multiply(T(s * 0.15, 0.66, 0.08)));
-  }
-  if (fine()) {
-    const belt = o.belt ?? '#c81e1e';
-    for (const s of [-1, 1]) {
-      kit.add('matte', rb(0.05, 0.56, 0.008, 0.003, 1), belt, B.clone().multiply(T(s * 0.08, 0.36, 0.03, 0, 0, s * 0.06)));
-      kit.add('matte', rb(0.05, 0.008, 0.3, 0.003, 1), belt, S.clone().multiply(T(s * 0.13, -0.05, 0.1, 0, s * 0.5, 0)));
-    }
-    kit.add('chrome', rb(0.07, 0.05, 0.02, 0.008, 1), null, S.clone().multiply(T(0, -0.03, 0.2)));
-  }
-}
-
-/**
- * Steering wheel centred at p, its top leaning `tilt` away from the driver, on a column to `to`:
- * f1 = small carbon wheel with grips, screen and shift lights; gt = wider rectangular race wheel;
- * round = suede rally wheel with the top marker; classic = 1960s–80s three-spoke wheel.
- */
-export function steeringWheel(ctx: Ctx, style: WheelStyle, p: THREE.Vector3, tilt: number, to: THREE.Vector3 | null) {
-  const { kit } = ctx;
-  const M = T(p.x, p.y, p.z, tilt, 0, 0);
-  const at = (x: number, y: number, z = 0, rx = 0, ry = 0, rz = 0) => M.clone().multiply(T(x, y, z, rx, ry, rz));
-  if (style === 'f1' || style === 'gt') {
-    const w = style === 'f1' ? 0.27 : 0.32;
-    const h = style === 'f1' ? 0.12 : 0.15;
-    kit.add('carbon', rb(w, h, 0.035, 0.02, 1), CARBON, at(0, 0));
-    for (const s of [-1, 1]) kit.add('matte', rb(0.055, h + 0.05, 0.05, 0.022, 1), '#151518', at(s * (w / 2 + 0.005), -0.01));
-    if (style === 'gt') kit.add('matte', rb(w + 0.04, 0.03, 0.04, 0.012, 1), '#151518', at(0, h / 2 + 0.03));
-    kit.add('screen', rb(0.09, 0.05, 0.006, 0.004, 1), '#0e1726', at(0, 0.012, -0.02));
-    kit.add('screen', rb(0.03, 0.022, 0.004, 0.002, 1), '#9be15d', at(0, 0.014, -0.024));
-    if (fine()) {
-      const leds = ['#22c55e', '#22c55e', '#22c55e', '#22c55e', '#ef4444', '#ef4444', '#ef4444', '#3b82f6', '#3b82f6'];
-      leds.forEach((c, i) => kit.add('screen', rb(0.014, 0.008, 0.004, 0.002, 1), c, at(-0.06 + i * 0.015, h / 2 - 0.012, -0.02)));
-      const btn = ['#ef4444', '#facc15', '#f8fafc', '#3b82f6', '#f97316', '#22c55e'];
-      btn.forEach((c, i) => {
-        const s = i % 2 ? 1 : -1;
-        kit.add('matte', cyl(0.009, 0.009, 0.01, 8), c, at(s * (0.065 + (i >> 1) * 0.004), 0.03 - (i >> 1) * 0.026, -0.02, HALF, 0, 0));
-      });
-      for (const s of [-1, 1]) kit.add('matte', cyl(0.014, 0.014, 0.016, 10), '#3a3c42', at(s * 0.035, -0.04, -0.022, HALF, 0, 0));
-      // paddles behind the wheel
-      for (const s of [-1, 1]) kit.add('carbon', rb(0.07, 0.03, 0.01, 0.006, 1), CARBON, at(s * 0.09, 0.02, 0.035, 0, 0, s * 0.3));
-    }
-  } else {
-    const R = style === 'round' ? 0.175 : 0.19;
-    const rim = style === 'round' ? '#151518' : '#2a1d14';
-    kit.add('matte', new THREE.TorusGeometry(R, style === 'round' ? 0.022 : 0.016, 6, segs(22, 12)), rim, at(0, 0));
-    if (style === 'round') kit.add('matte', rb(0.025, 0.03, 0.05, 0.008, 1), '#facc15', at(0, R, 0));
-    const spokeBin: Bin = style === 'classic' ? 'chrome' : 'matte';
-    for (const a of [0, PI, -HALF]) {
-      const len = R - 0.04;
-      kit.add(spokeBin, rb(0.03, len, 0.012, 0.005, 1), style === 'classic' ? null : '#26272c', at(Math.cos(a) * len * 0.5, Math.sin(a) * len * 0.5, 0.01, 0, 0, a + HALF));
-    }
-    kit.add('matte', cyl(0.045, 0.05, 0.05, 12), '#1b1c20', at(0, 0, 0.02, HALF, 0, 0));
-  }
-  if (to) kit.add('matte', rodGeo(p.clone().add(V(0, 0, 0.04)), to, 0.024, 8), '#1b1c20');
-}
-
-/**
- * Dashboard across the car at station z: a dark panel with the race display in front of the driver
- * (x = dx) and a lit switch panel in the middle.
- */
-export function dashboard(ctx: Ctx, o: { x0: number; x1: number; y: number; z: number; depth?: number; h?: number; dx: number; col?: string; console?: boolean }) {
-  const { kit } = ctx;
-  const depth = o.depth ?? 0.32;
-  const h = o.h ?? 0.14;
-  const col = o.col ?? '#1a1b1f';
-  kit.add('carbon', rb(o.x1 - o.x0, h, depth, 0.04, 1), col, T((o.x0 + o.x1) / 2, o.y, o.z));
-  // display in a hood in front of the driver
-  const sz = o.z - depth / 2;
-  kit.add('carbon', rb(0.3, 0.13, 0.08, 0.02, 1), col, T(o.dx, o.y + h / 2 + 0.03, sz + 0.06, -0.35, 0, 0));
-  kit.add('screen', rb(0.22, 0.09, 0.005, 0.004, 1), '#0c1422', T(o.dx, o.y + h / 2 + 0.03, sz + 0.015, -0.35, 0, 0));
-  if (fine()) {
-    const bars = ['#22c55e', '#22c55e', '#22c55e', '#facc15', '#facc15', '#ef4444', '#ef4444'];
-    bars.forEach((c, i) => kit.add('screen', rb(0.022, 0.012, 0.004, 0.002, 1), c, T(o.dx - 0.075 + i * 0.025, o.y + h / 2 + 0.06, sz + 0.004, -0.35, 0, 0)));
-    kit.add('screen', rb(0.05, 0.035, 0.004, 0.002, 1), '#e2e8f0', T(o.dx, o.y + h / 2 + 0.02, sz + 0.008, -0.35, 0, 0));
-    if (o.console !== false) {
-      // switch panel: rows of lit buttons over the centre tunnel
-      const cx = (o.x0 + o.x1) / 2 + (o.dx > 0 ? -0.08 : o.dx < 0 ? 0.08 : 0);
-      kit.add('carbon', rb(0.2, 0.16, 0.05, 0.015, 1), col, T(cx, o.y - 0.1, sz - 0.02, 0.5, 0, 0));
-      const lit = ['#ef4444', '#22c55e', '#facc15', '#f8fafc', '#3b82f6', '#f97316', '#22c55e', '#ef4444', '#f8fafc'];
-      lit.forEach((c, i) => kit.add('screen', rb(0.028, 0.02, 0.006, 0.003, 1), c, T(cx - 0.05 + (i % 3) * 0.05, o.y - 0.06 - Math.floor(i / 3) * 0.04, sz - 0.04 - Math.floor(i / 3) * 0.022, 0.5, 0, 0)));
-    }
-  }
-}
-
-/**
- * Welded roll cage inside a glasshouse: main hoop behind the seats at zB, rails along the roof to the
- * windscreen, A-pillar bars down to the floor, rear stays, a diagonal and door bars.
- */
-export function rollCage(ctx: Ctx, cab: Cabin, o: { zB: number; zR: number; floor: number; col: string; r?: number }) {
-  const { kit } = ctx;
-  const r = o.r ?? 0.022;
-  const c = cab.c;
-  const n = new THREE.Vector3();
-  const inside = (z: number, th: number, inset = 0.05) => {
-    const p = cab.point(z, th);
-    cab.normal(z, th, n);
-    return p.addScaledVector(n, -inset);
-  };
-  const add = (pts: THREE.Vector3[], rr = r) => kit.add('paint', tube(pts, rr, Math.max(8, pts.length * 4), 7), o.col);
-  const sill = (z: number) => cab.sill(z) + 0.05;
-  const corner = c.corner;
-  // main hoop
-  const hoop: THREE.Vector3[] = [];
-  const s0 = sill(o.zB);
-  for (let i = 0; i <= 10; i++) {
-    const th = s0 + ((PI - 2 * s0) * i) / 10;
-    hoop.push(inside(o.zB, th));
-  }
-  const legL = hoop[0].clone().setY(o.floor);
-  const legR = hoop[hoop.length - 1].clone().setY(o.floor);
-  add([legL, ...hoop, legR]);
-  // roof rails and A-pillars, down to the floor in front of the doors
-  const zf = cab.zf - 0.12;
-  const zw = c.roofFront;
-  for (const s of [1, -1]) {
-    const th = s > 0 ? corner : PI - corner;
-    const pts: THREE.Vector3[] = [];
-    for (let i = 0; i <= 4; i++) pts.push(inside(o.zB + ((zw - o.zB) * i) / 4, th));
-    for (let i = 1; i <= 4; i++) {
-      const z = zw + ((zf - zw) * i) / 4;
-      const t2 = s > 0 ? corner + (sill(z) - corner) * (i / 4) : PI - corner - (sill(z) - corner) * (i / 4);
-      pts.push(inside(z, t2));
-    }
-    const foot = pts[pts.length - 1].clone().setY(o.floor);
-    add([...pts, foot]);
-    // door bars: a cross between the hoop leg and the A-pillar foot
-    const hb = s > 0 ? hoop[0] : hoop[hoop.length - 1];
-    const lo = (p: THREE.Vector3, y: number) => p.clone().setY(y);
-    const yLo = o.floor + 0.12;
-    add([lo(hb, yLo), lo(pts[pts.length - 1], hb.y - 0.05)]);
-    add([lo(hb, hb.y - 0.05), lo(pts[pts.length - 1], yLo)]);
-    // rear stay
-    const top = s > 0 ? hoop[2] : hoop[hoop.length - 3];
-    add([top, V(top.x * 0.85, o.floor + 0.2, o.zR)]);
-  }
-  // windscreen header bar and the hoop diagonal
-  add([inside(zw, corner), inside(zw, PI - corner)]);
-  if (fine()) add([hoop[1], legR.clone().setY(o.floor + 0.1)]);
-}
-
-/** red fire extinguisher bottle on the floor */
-export function extinguisher(ctx: Ctx, x: number, y: number, z: number) {
-  ctx.kit.add('paint', cyl(0.05, 0.05, 0.34, 12), '#d1191c', T(x, y, z, HALF, 0, 0));
-  ctx.kit.add('chrome', cyl(0.025, 0.03, 0.06, 8), null, T(x, y, z + 0.2, HALF, 0, 0));
 }
 
 // ------------------------------------------------------------------------------------------ race parts

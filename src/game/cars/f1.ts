@@ -13,8 +13,8 @@ import {
   CARBON,
   type Col,
   type Ctx,
+  type Cut,
   F,
-  type Field,
   HALF,
   INTERIOR,
   K,
@@ -28,12 +28,13 @@ import {
   type WheelLook,
   type WheelSet,
   aerofoil,
-  cyl,
-  decalOn,
+  carve,
+  numberOn,
   ellipse,
   ends,
   livery,
   mirrorPod,
+  pipe,
   rb,
   ringXY,
   rodGeo,
@@ -41,9 +42,9 @@ import {
   segs,
   shapeOn,
   sidePlate,
-  steeringWheel,
   tube,
 } from './core';
+import { type WheelStyle, recline, steeringWheel } from './cockpit';
 
 interface Flap {
   /** inner end of the element (front wings: the outer parts only) */
@@ -96,10 +97,8 @@ interface OpenSpec {
   chassis: number[][];
   /** cockpit opening: rear and front station and the half-width there; padding colour; padded sides */
   cockpit: { z0: number; z1: number; w0: number; w1: number; pad: Col; sides: boolean };
-  /** driver's hips (height, station) and figure scale */
-  hip: [number, number];
-  ds: number;
-  wheelStyle: 'f1' | 'round';
+  /** the driver: height of the hips, middle of the helmet (height, station), figure scale, steering wheel, belts */
+  driver: { hip: number; head: [number, number]; ds: number; wheel: WheelStyle; belt: string };
   /** sidepods: one wide body the monocoque runs through */
   pods: number[][];
   /** radiator inlet on the front of the left pod (front view, x > 0) */
@@ -126,46 +125,6 @@ interface OpenSpec {
 }
 
 // ------------------------------------------------------------------------------------------ helpers
-const HOLE = '#fe00fd';
-
-/** straight line a·x + b·z + c in the top view (negative inside) */
-const lineXZ = (a: number, b: number, c: number): Field => {
-  const f = ((x: number, _y: number, z: number) => a * x + b * z + c) as Field;
-  f.cuts = [f];
-  return f;
-};
-
-/** disc of radius r around (z, y) in the side view */
-const disc = (z: number, y: number, r: number): Field => ((_x: number, yy: number, zz: number) => Math.hypot(zz - z, yy - y) - r) as Field;
-
-/** the triangles of a painted skin that are not in colour c */
-function without(geo: THREE.BufferGeometry, c: Col) {
-  const col = new THREE.Color(c);
-  const P = geo.attributes.position.array as Float32Array;
-  const N = geo.attributes.normal.array as Float32Array;
-  const C = geo.attributes.color.array as Float32Array;
-  const keep: number[] = [];
-  for (let t = 0; t < P.length / 9; t++) {
-    let hole = true;
-    for (let k = 0; k < 3; k++) {
-      const i = t * 9 + k * 3;
-      if (Math.abs(C[i] - col.r) + Math.abs(C[i + 1] - col.g) + Math.abs(C[i + 2] - col.b) > 2e-3) hole = false;
-    }
-    if (!hole) keep.push(t);
-  }
-  const pick = (A: Float32Array) => {
-    const out = new Float32Array(keep.length * 9);
-    keep.forEach((t, k) => out.set(A.subarray(t * 9, t * 9 + 9), k * 9));
-    return out;
-  };
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(pick(P), 3));
-  g.setAttribute('normal', new THREE.BufferAttribute(pick(N), 3));
-  g.setAttribute('color', new THREE.BufferAttribute(pick(C), 3));
-  geo.dispose();
-  return g;
-}
-
 /** flat wall across the tub at a section (closes the cockpit off from the nose and the tank) */
 function bulkhead(b: Body, z: number) {
   const s = b.sec(z);
@@ -273,16 +232,6 @@ function halo(ctx: Ctx, b: Body, h: NonNullable<OpenSpec['halo']>, col: Col) {
   ctx.kit.add('paint', tube([V(0, y + 0.015, z1), V(0, y - 0.03, z1 + 0.1), V(0, (y + fy) / 2 - 0.02, (z1 + foot) / 2 + 0.07), V(0, fy, foot)], 0.024, 18, 8), col);
 }
 
-/** small round steering wheel of the 1980s and early 90s */
-function roundWheel(ctx: Ctx, p: THREE.Vector3, tilt: number, to: THREE.Vector3) {
-  const { kit } = ctx;
-  const M = T(p.x, p.y, p.z, tilt, 0, 0);
-  kit.add('matte', new THREE.TorusGeometry(0.13, 0.017, 6, segs(22, 12)), '#151518', M);
-  for (const a of [0, PI, -HALF]) kit.add('carbon', rb(0.024, 0.11, 0.008, 0.004, 1), '#3a3c42', M.clone().multiply(T(Math.cos(a) * 0.06, Math.sin(a) * 0.06, 0.004, 0, 0, a + HALF)));
-  kit.add('matte', cyl(0.032, 0.036, 0.04, 10), '#1b1c20', M.clone().multiply(T(0, 0, 0.02, HALF, 0, 0)));
-  kit.add('matte', rodGeo(p.clone().add(V(0, 0, 0.04)), to, 0.02, 8), '#1b1c20');
-}
-
 /** barge boards between the front wheels and the sidepods (1990s–2021) */
 function bargeboards(ctx: Ctx, x: number, z0: number, z1: number, h: number) {
   for (const s of [-1, 1])
@@ -316,8 +265,8 @@ function periscopes(ctx: Ctx, x: number, z: number, y: number) {
       'paint',
       T(s * x, 0, 0),
     );
-    shapeOn(ctx, [shifted(p.endAt(false), s * x)], ellipse(s * x, y - 0.05, 0.042, 0.03, 14), 'matte', WELL, 0.004);
-    ctx.exhausts.push(V(s * x, y, z - 0.25));
+    shapeOn(ctx, [shifted(p.endAt(false), s * x)], ellipse(s * x, y - 0.05, 0.047, 0.036, 16), 'matte', WELL, 0.004);
+    pipe(ctx, V(s * x, y - 0.043, z - 0.222), V(0, 0.5, -0.866), 0.033, { len: 0.12, wide: 1.2 });
   }
 }
 
@@ -337,20 +286,17 @@ function openWheeler(ctx: Ctx, o: OpenSpec): Layout {
   for (let z = z0; z <= z1; z += 0.05) rim = Math.min(rim, b.topY(z, 0));
   const k = (w1 - w0) / (z1 - z0);
   const c = 0.08;
-  const opening = [
-    lineXZ(0, -1, z0),
-    lineXZ(0, 1, -z1),
-    lineXZ(1, -k, k * z0 - w0),
-    lineXZ(-1, -k, k * z0 - w0),
-    lineXZ(1, -1, z0 - w0 + c),
-    lineXZ(-1, -1, z0 - w0 + c),
-    lineXZ(1, 1, c - z1 - w1),
-    lineXZ(-1, 1, c - z1 - w1),
+  // straight edges with the corners taken off
+  const opening: Cut[] = [
+    (_x, _y, z) => z0 - z,
+    (_x, _y, z) => z - z1,
+    (x, _y, z) => Math.abs(x) - w0 - k * (z - z0),
+    (x, _y, z) => Math.abs(x) - z + z0 - w0 + c,
+    (x, _y, z) => Math.abs(x) + z - z1 - w1 + c,
   ];
-  const hole = F.and(...opening, F.above(rim - 0.1));
   const geo = skin(b);
-  decalOn(ctx, geo, V(0, 3, o.num), V(0, -1, 0), 0.2);
-  kit.add('paint', without(livery(geo, ctx.paint, [...layers, { f: hole, col: HOLE }]), HOLE), null);
+  numberOn(ctx, geo, 'top', 0, o.num, 0.2);
+  kit.add('paint', carve(livery(geo, ctx.paint, layers), [...opening, (_x, y) => rim - 0.1 - y]), null);
 
   // ---- inside the tub: dark walls and floor, bulkheads fore and aft, padded rim, headrest, wheel
   kit.add('interior', b.patch(z0 - 0.03, z1 + 0.03, K(-HALF), K(1.5 * PI), -0.01, 0.08, 0.18), null);
@@ -371,10 +317,15 @@ function openWheeler(ctx: Ctx, o: OpenSpec): Layout {
   const top0 = b.topY(z0 + 0.06, 0);
   kit.add('matte', rb(2 * w0 - 0.08, 0.13, 0.09, 0.035, 2), pad, T(0, top0 + 0.03, z0 + 0.05));
   if (o.cockpit.sides) for (const s of [-1, 1]) kit.add('matte', rb(0.08, 0.12, 0.4, 0.035, 2), pad, T(s * (w0 - 0.045), b.topY(z0 + 0.25, w0 - 0.045) + 0.035, z0 + 0.25));
-  const [hy, hz] = o.hip;
-  const wp = V(0, hy + 0.37 * o.ds, hz + 0.47 * o.ds);
-  if (o.wheelStyle === 'f1') steeringWheel(ctx, 'f1', wp, 0.45, V(0, wp.y - 0.02, z1 + 0.08));
-  else roundWheel(ctx, wp, 0.45, V(0, wp.y - 0.02, z1 + 0.08));
+  const d0 = o.driver;
+  /** where a pair of boots stands in the rounded bottom of the tub */
+  const floor = (z: number) => {
+    let y = b.sec(z).yb + 0.01;
+    while (y < 0.4 && b.halfWidth(z, y) < 0.15) y += 0.01;
+    return y + 0.02;
+  };
+  const seat = recline({ x: 0, hip: d0.hip, head: d0.head[1], top: d0.head[0], ds: d0.ds, lean: 0.3, wheel: d0.wheel, belt: d0.belt, floor, year: ctx.def.year, roof: false });
+  steeringWheel(ctx, d0.wheel, seat.wheel, seat.tilt, V(0, seat.wheel.y - 0.02, z1 + 0.08));
 
   // ---- airbox (or roll-hoop fairing) and the onboard camera
   const ab = new Body(o.airbox.keys);
@@ -390,7 +341,8 @@ function openWheeler(ctx: Ctx, o: OpenSpec): Layout {
   // ---- sidepods with their radiator inlets
   // (the part of the pods inside the tub would show through the cockpit opening: cut it away)
   const pods = new Body(o.pods);
-  kit.add('paint', without(livery(skin(pods), ctx.paint, [...layers, { f: F.and(...opening), col: HOLE }]), HOLE), null);
+  const inside: Cut[] = [(_x, _y, z) => z0 - 0.045 - z, (_x, _y, z) => z - z1 - 0.045, (x, y, z) => Math.abs(x) - b.halfWidth(z, Math.max(y, b.sec(z).yb + 0.02)) + 0.015];
+  kit.add('paint', carve(livery(skin(pods), ctx.paint, layers), inside), null);
   shapeOn(ctx, ends(pods, true), o.inlet, 'matte', WELL, 0.004);
 
   // ---- floor and diffuser
@@ -442,7 +394,7 @@ function openWheeler(ctx: Ctx, o: OpenSpec): Layout {
     rear: o.rear,
     wheel: o.wheel,
     rearWheel: o.rearWheel,
-    seat: [0, hy, hz, o.ds],
+    seat,
     calipers: o.calipers ?? '#2f3136',
   };
 }
@@ -466,10 +418,10 @@ const RB19 = (ctx: Ctx): OpenSpec => ({
     [-1.85, 0.18, 0.32, 0.47, 0.12, 0.08, 0.11, 3, 2.4],
     [-1.55, 0.12, 0.33, 0.54, 0.16, 0.08, 0.14, 2.6, 2.4],
     [-1.1, 0.1, 0.38, 0.64, 0.24, 0.1, 0.21, 2.8, 2.4],
-    [-0.65, 0.1, 0.48, 0.73, 0.32, 0.14, 0.26, 3.2, 2.4],
-    [-0.25, 0.1, 0.57, 0.69, 0.36, 0.25, 0.26, 4.5, 2.4],
-    [0.2, 0.1, 0.57, 0.66, 0.35, 0.28, 0.24, 5, 2.4],
-    [0.8, 0.12, 0.57, 0.655, 0.31, 0.25, 0.2, 5, 2.4],
+    [-0.65, 0.1, 0.48, 0.73, 0.32, 0.14, 0.26, 3.2, 4],
+    [-0.25, 0.1, 0.57, 0.69, 0.36, 0.25, 0.26, 4.5, 4],
+    [0.2, 0.1, 0.57, 0.66, 0.35, 0.28, 0.24, 5, 4],
+    [0.8, 0.12, 0.57, 0.655, 0.31, 0.25, 0.2, 5, 4],
     [1.25, 0.2, 0.55, 0.63, 0.26, 0.21, 0.17, 4.5, 2.4],
     [1.76, 0.24, 0.46, 0.56, 0.21, 0.17, 0.14, 4, 2.4],
     [2.1, 0.18, 0.33, 0.43, 0.16, 0.13, 0.11, 3.6, 2.4],
@@ -477,9 +429,7 @@ const RB19 = (ctx: Ctx): OpenSpec => ({
     [2.66, 0.1, 0.16, 0.21, 0.07, 0.06, 0.06, 3, 2.4],
   ],
   cockpit: { z0: -0.19, z1: 0.73, w0: 0.25, w1: 0.19, pad: '#121316', sides: true },
-  hip: [0.11, 0.08],
-  ds: 0.82,
-  wheelStyle: 'f1',
+  driver: { hip: 0.21, head: [0.765, 0.07], ds: 0.92, wheel: 'f1', belt: '#22409a' },
   pods: [
     [-1.62, 0.07, 0.15, 0.2, 0.18, 0.14, 0.16, 3, 2.4],
     [-1.4, 0.07, 0.18, 0.25, 0.26, 0.21, 0.23, 3, 2.4],
@@ -575,13 +525,14 @@ const RB19 = (ctx: Ctx): OpenSpec => ({
   livery: [
     // red flank of the engine cover and the sun disc ahead of it
     { f: F.and(F.under(-0.35, 0.7, -1.7, 0.46), F.over(-0.35, 0.42, -1.7, 0.3), F.outside(0.1), F.centre(0.34), F.behind(-0.3), F.ahead(-1.75)), col: ctx.accent },
-    { f: F.and(disc(-0.5, 0.56, 0.12), F.outside(0.1)), col: '#f5c400' },
+    { f: F.and(F.disc(-0.5, 0.56, 0.12), F.outside(0.1)), col: '#f5c400' },
     // red along the nose and the cockpit side
     { f: F.and(F.stripe(F.over(2.6, 0.17, 0.6, 0.6), 0.05), F.outside(0.03), F.ahead(0.5)), col: ctx.accent },
   ],
   details: (c) => {
-    pipes(c, [0], 0.46, -2.34, 0.05, 0.2, 0.14);
-    pipes(c, [-0.065, 0.065], 0.53, -2.3, 0.02, 0.25, 0.1);
+    // the tail pipe runs through the pylon of the rear wing and ends behind it, the wastegates beside it
+    pipes(c, [0], 0.497, -2.5, 0.052, 0.2, { len: 0.26 });
+    pipes(c, [-0.068, 0.068], 0.567, -2.45, 0.02, 0.25, { len: 0.2 });
   },
 });
 
@@ -601,10 +552,10 @@ const W11 = (ctx: Ctx): OpenSpec => ({
     [-1.95, 0.17, 0.31, 0.45, 0.12, 0.08, 0.11, 3, 2.4],
     [-1.6, 0.11, 0.32, 0.52, 0.17, 0.08, 0.15, 2.6, 2.4],
     [-1.1, 0.09, 0.38, 0.63, 0.25, 0.1, 0.22, 2.8, 2.4],
-    [-0.6, 0.09, 0.48, 0.72, 0.33, 0.15, 0.27, 3.2, 2.4],
-    [-0.2, 0.09, 0.56, 0.68, 0.36, 0.26, 0.26, 4.5, 2.4],
-    [0.3, 0.09, 0.56, 0.655, 0.355, 0.29, 0.24, 5, 2.4],
-    [0.85, 0.11, 0.56, 0.65, 0.31, 0.25, 0.2, 5, 2.4],
+    [-0.6, 0.09, 0.48, 0.72, 0.33, 0.15, 0.27, 3.2, 4],
+    [-0.2, 0.09, 0.56, 0.68, 0.36, 0.26, 0.26, 4.5, 4],
+    [0.3, 0.09, 0.56, 0.655, 0.355, 0.29, 0.24, 5, 4],
+    [0.85, 0.11, 0.56, 0.65, 0.31, 0.25, 0.2, 5, 4],
     [1.3, 0.22, 0.54, 0.625, 0.25, 0.2, 0.16, 4.5, 2.4],
     [1.78, 0.27, 0.47, 0.56, 0.2, 0.155, 0.13, 4, 2.4],
     [2.15, 0.22, 0.35, 0.44, 0.145, 0.115, 0.1, 3.5, 2.4],
@@ -612,9 +563,7 @@ const W11 = (ctx: Ctx): OpenSpec => ({
     [2.66, 0.19, 0.245, 0.3, 0.07, 0.055, 0.055, 2.6, 2.4],
   ],
   cockpit: { z0: -0.15, z1: 0.77, w0: 0.25, w1: 0.19, pad: '#121316', sides: true },
-  hip: [0.11, 0.12],
-  ds: 0.82,
-  wheelStyle: 'f1',
+  driver: { hip: 0.2, head: [0.76, 0.11], ds: 0.92, wheel: 'f1', belt: '#1c1d21' },
   pods: [
     [-1.75, 0.07, 0.15, 0.21, 0.18, 0.14, 0.16, 3, 2.6],
     [-1.4, 0.07, 0.18, 0.27, 0.26, 0.21, 0.23, 3, 2.6],
@@ -726,8 +675,8 @@ const W11 = (ctx: Ctx): OpenSpec => ({
       0.014,
       c.paint,
     );
-    pipes(c, [0], 0.45, -2.4, 0.05, 0.2, 0.14);
-    pipes(c, [-0.065, 0.065], 0.53, -2.36, 0.02, 0.25, 0.1);
+    pipes(c, [0], 0.465, -2.47, 0.052, 0.2);
+    pipes(c, [-0.065, 0.065], 0.545, -2.41, 0.02, 0.25, { len: 0.1 });
   },
 });
 
@@ -747,20 +696,18 @@ const F2004 = (ctx: Ctx): OpenSpec => ({
     [-1.7, 0.15, 0.31, 0.44, 0.11, 0.08, 0.1, 3, 2.4],
     [-1.4, 0.1, 0.32, 0.5, 0.15, 0.08, 0.13, 2.6, 2.4],
     [-1.0, 0.08, 0.38, 0.62, 0.22, 0.1, 0.2, 2.8, 2.4],
-    [-0.6, 0.08, 0.47, 0.72, 0.3, 0.14, 0.25, 3.2, 2.4],
-    [-0.25, 0.08, 0.55, 0.68, 0.34, 0.24, 0.25, 4.5, 2.4],
-    [0.1, 0.08, 0.56, 0.645, 0.34, 0.27, 0.23, 5, 2.4],
-    [0.6, 0.1, 0.56, 0.64, 0.31, 0.25, 0.2, 5, 2.4],
-    [1.0, 0.2, 0.55, 0.625, 0.25, 0.2, 0.16, 4.5, 2.4],
+    [-0.6, 0.08, 0.47, 0.72, 0.3, 0.14, 0.25, 3.2, 4],
+    [-0.25, 0.08, 0.55, 0.68, 0.34, 0.24, 0.25, 4.5, 4],
+    [0.1, 0.08, 0.56, 0.645, 0.34, 0.27, 0.23, 5, 4],
+    [0.6, 0.1, 0.56, 0.64, 0.31, 0.25, 0.2, 5, 4],
+    [1.0, 0.2, 0.55, 0.625, 0.25, 0.2, 0.16, 4.5, 4],
     [1.39, 0.29, 0.5, 0.58, 0.2, 0.16, 0.13, 4, 2.4],
     [1.75, 0.26, 0.42, 0.5, 0.155, 0.125, 0.11, 3.5, 2.4],
     [2.05, 0.22, 0.32, 0.39, 0.11, 0.09, 0.08, 3, 2.4],
     [2.24, 0.21, 0.27, 0.32, 0.075, 0.06, 0.055, 2.6, 2.4],
   ],
   cockpit: { z0: -0.15, z1: 0.77, w0: 0.24, w1: 0.19, pad: '#141416', sides: true },
-  hip: [0.12, 0.12],
-  ds: 0.82,
-  wheelStyle: 'f1',
+  driver: { hip: 0.19, head: [0.755, 0.11], ds: 0.92, wheel: 'f1', belt: '#c81e1e' },
   pods: [
     [-1.5, 0.07, 0.17, 0.23, 0.2, 0.16, 0.18, 3, 2.4],
     [-1.25, 0.07, 0.21, 0.3, 0.3, 0.24, 0.27, 3, 2.4],
@@ -900,19 +847,17 @@ const MP44 = (ctx: Ctx): OpenSpec => ({
     [-1.85, 0.15, 0.29, 0.38, 0.1, 0.07, 0.08, 3, 2.4],
     [-1.5, 0.1, 0.31, 0.43, 0.16, 0.1, 0.14, 3, 2.4],
     [-1.1, 0.07, 0.36, 0.5, 0.23, 0.16, 0.2, 3.5, 2.4],
-    [-0.6, 0.06, 0.42, 0.56, 0.28, 0.2, 0.24, 4, 2.4],
-    [-0.1, 0.06, 0.47, 0.57, 0.32, 0.25, 0.26, 4.5, 2.4],
-    [0.4, 0.06, 0.46, 0.55, 0.32, 0.26, 0.25, 5, 2.4],
-    [0.9, 0.07, 0.43, 0.52, 0.29, 0.24, 0.22, 4.5, 2.4],
+    [-0.6, 0.06, 0.42, 0.56, 0.28, 0.2, 0.24, 4, 4],
+    [-0.1, 0.06, 0.47, 0.57, 0.32, 0.25, 0.26, 4.5, 4],
+    [0.4, 0.06, 0.46, 0.55, 0.32, 0.26, 0.25, 5, 4],
+    [0.9, 0.07, 0.43, 0.52, 0.29, 0.24, 0.22, 4.5, 4],
     [1.33, 0.09, 0.35, 0.44, 0.23, 0.19, 0.18, 4, 2.4],
     [1.6, 0.1, 0.28, 0.37, 0.19, 0.16, 0.15, 3.5, 2.4],
     [1.95, 0.1, 0.19, 0.26, 0.14, 0.12, 0.11, 3, 2.4],
     [2.17, 0.1, 0.15, 0.19, 0.09, 0.075, 0.075, 2.6, 2.4],
   ],
   cockpit: { z0: -0.07, z1: 0.85, w0: 0.23, w1: 0.18, pad: '#151518', sides: false },
-  hip: [0.06, 0.2],
-  ds: 0.8,
-  wheelStyle: 'round',
+  driver: { hip: 0.17, head: [0.735, 0.18], ds: 0.9, wheel: 'small', belt: '#1d4ed8' },
   pods: [
     [-1.6, 0.07, 0.16, 0.21, 0.22, 0.18, 0.2, 3, 3],
     [-1.3, 0.07, 0.2, 0.28, 0.4, 0.34, 0.38, 3, 3],
@@ -934,9 +879,9 @@ const MP44 = (ctx: Ctx): OpenSpec => ({
   // no airbox on the turbo car: a slim fairing behind the roll hoop
   airbox: {
     keys: [
-      [-0.9, 0.48, 0.53, 0.57, 0.08, 0.05, 0.08, 3, 2],
-      [-0.35, 0.5, 0.7, 0.82, 0.1, 0.05, 0.1, 3, 2],
-      [-0.12, 0.5, 0.72, 0.84, 0.09, 0.05, 0.09, 3, 2],
+      [-0.9, 0.48, 0.53, 0.58, 0.08, 0.05, 0.08, 3, 2],
+      [-0.36, 0.5, 0.74, 0.89, 0.1, 0.05, 0.1, 3, 2],
+      [-0.12, 0.5, 0.76, 0.925, 0.09, 0.05, 0.09, 3, 2],
     ],
   },
   floor: [
@@ -990,7 +935,7 @@ const MP44 = (ctx: Ctx): OpenSpec => ({
     { f: F.or(F.below(0.3), F.and(F.under(-0.25, 0.3, 0.1, 0.43), F.under(0.45, 0.3, 0.1, 0.43))), col: ctx.accent },
   ],
   details: (c) => {
-    pipes(c, [-0.22, 0.22], 0.3, -1.98, 0.045, 0.05, 0.12);
+    pipes(c, [-0.22, 0.22], 0.303, -2.04, 0.048, 0.05);
   },
 });
 
@@ -1009,19 +954,17 @@ const FW14B = (ctx: Ctx): OpenSpec => ({
     [-1.75, 0.14, 0.29, 0.4, 0.11, 0.07, 0.1, 3, 2.4],
     [-1.4, 0.09, 0.3, 0.47, 0.15, 0.08, 0.13, 2.6, 2.4],
     [-1.0, 0.07, 0.35, 0.57, 0.22, 0.1, 0.2, 2.8, 2.4],
-    [-0.55, 0.07, 0.43, 0.66, 0.3, 0.14, 0.25, 3.2, 2.4],
-    [-0.15, 0.07, 0.5, 0.6, 0.33, 0.25, 0.25, 4.5, 2.4],
-    [0.4, 0.07, 0.5, 0.585, 0.32, 0.26, 0.23, 5, 2.4],
-    [0.95, 0.1, 0.48, 0.57, 0.27, 0.22, 0.19, 4.5, 2.4],
+    [-0.55, 0.07, 0.43, 0.66, 0.3, 0.14, 0.25, 3.2, 4],
+    [-0.15, 0.07, 0.5, 0.6, 0.33, 0.25, 0.25, 4.5, 4],
+    [0.4, 0.07, 0.5, 0.585, 0.32, 0.26, 0.23, 5, 4],
+    [0.95, 0.1, 0.48, 0.57, 0.27, 0.22, 0.19, 4.5, 4],
     [1.39, 0.15, 0.42, 0.52, 0.21, 0.17, 0.15, 4, 2.4],
     [1.75, 0.14, 0.33, 0.43, 0.17, 0.14, 0.12, 3.5, 2.4],
     [2.1, 0.11, 0.21, 0.29, 0.12, 0.1, 0.09, 3, 2.4],
     [2.32, 0.1, 0.15, 0.2, 0.08, 0.065, 0.065, 2.6, 2.4],
   ],
   cockpit: { z0: -0.12, z1: 0.8, w0: 0.24, w1: 0.19, pad: '#14213f', sides: true },
-  hip: [0.1, 0.15],
-  ds: 0.82,
-  wheelStyle: 'round',
+  driver: { hip: 0.18, head: [0.745, 0.13], ds: 0.9, wheel: 'small', belt: '#1d4ed8' },
   pods: [
     [-1.7, 0.07, 0.16, 0.21, 0.2, 0.16, 0.18, 3, 3],
     [-1.45, 0.07, 0.19, 0.27, 0.34, 0.28, 0.32, 3, 3],
@@ -1103,7 +1046,8 @@ const FW14B = (ctx: Ctx): OpenSpec => ({
     { f: F.and(F.stripe(F.over(2.3, 0.2, 1.2, 0.5), 0.04), F.outside(0.04), F.ahead(1.0)), col: '#f4f4f2' },
   ],
   details: (c) => {
-    pipes(c, [-0.18, 0.18], 0.33, -2.0, 0.045, 0.1, 0.12);
+    // the Renault V10 blows into the diffuser: both outlets come through its ceiling
+    pipes(c, [-0.2, 0.2], 0.125, -2.0, 0.034, 0.06, { len: 0.3 });
   },
 });
 

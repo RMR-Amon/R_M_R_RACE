@@ -38,7 +38,7 @@ export function LanGuide({ save }: { save: SaveData }) {
     window.location.assign(`${url}#rmr-import=${exportGarage(save)}`);
   };
   return (
-    <div className="mx-auto max-w-3xl space-y-5 px-4 pb-16 sm:px-8">
+    <div className="mx-auto max-w-3xl space-y-5 px-4 pb-12 pt-5 sm:px-8 sm:pt-7">
       <section className="panel relative animate-slideUp space-y-5 overflow-hidden p-6 sm:p-10">
         <div className="pointer-events-none absolute -top-24 left-1/2 h-48 w-[36rem] -translate-x-1/2 rounded-full bg-sky-500/25 blur-3xl" />
         <div className="relative text-center">

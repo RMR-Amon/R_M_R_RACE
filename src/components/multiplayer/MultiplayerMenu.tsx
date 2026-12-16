@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ScreenShell, TopBar } from '../ui';
+import { Modal, Page, ScreenShell, TopBar } from '../ui';
 import { DEFAULT_SETTINGS, ErrorModal, GarageImport, NameField, RejoinBar, RoomSettingsForm, incompatText, matchLabel, playerName, profileFromSave } from './common';
-import { THEMES, getMap } from '../../data/maps';
+import { getMap } from '../../data/maps';
+import { PlacePhoto } from '../MapCard';
 import { NET } from '../../net/config';
 import { createUrl, lanMode, probeHost, roomUrl, rooms, shareAddress, useRooms } from '../../net/lanService';
 import { desktopApi, takeJoinHost, useDesktopLan } from '../../net/desktop';
@@ -37,8 +38,7 @@ function LanMenu({ save, update, onBack, onLobby }: Props) {
 
   if (mode === 'unsupported') {
     return (
-      <ScreenShell>
-        <TopBar title={t('mp.title')} onBack={onBack} />
+      <ScreenShell bar={<TopBar title={t('mp.title')} onBack={onBack} />}>
         {!onlineAvailable() && <OnlineNotConfigured />}
         <LanGuide save={save} />
       </ScreenShell>
@@ -51,9 +51,8 @@ function LanMenu({ save, update, onBack, onLobby }: Props) {
   };
 
   return (
-    <ScreenShell>
-      <TopBar title={t('mp.title')} onBack={onBack} right={<ServiceBadge />} />
-      <div className="mx-auto max-w-6xl space-y-5 px-4 pb-16 sm:px-8">
+    <ScreenShell bar={<TopBar title={t('mp.title')} onBack={onBack} right={<ServiceBadge />} />}>
+      <Page width="max-w-6xl" className="space-y-5">
         <RejoinBar onLobby={onLobby} />
 
         <GarageImport save={save} />
@@ -84,7 +83,7 @@ function LanMenu({ save, update, onBack, onLobby }: Props) {
         </div>
 
         {tab === 'find' ? <FindRooms onJoin={join} /> : <CreateRoom save={save} onCreated={onLobby} />}
-      </div>
+      </Page>
 
       {view.phase === 'ended' && view.fatal && <ErrorModal code={view.fatal.code} detail={view.fatal.detail} onClose={() => net.dismiss()} />}
     </ScreenShell>
@@ -327,7 +326,6 @@ function FindRooms({ onJoin }: { onJoin: (r: DiscoveredRoom, code?: string) => v
 function RoomCard({ room, index, onJoin }: { room: DiscoveredRoom; index: number; onJoin: () => void }) {
   const full = room.players >= room.max;
   const busy = room.status !== 'lobby';
-  const th = THEMES[room.mode === 'battle' ? room.theme : getMap(room.mapId).theme];
   const w = useRooms();
   void w; // re-render when reachability checks arrive
   const check = rooms.check(room);
@@ -338,7 +336,9 @@ function RoomCard({ room, index, onJoin }: { room: DiscoveredRoom; index: number
       style={{ animationDelay: `${Math.min(index, 8) * 60}ms` }}
       className="group flex animate-slideUp overflow-hidden rounded-3xl bg-white/[0.06] ring-1 ring-white/10 transition hover:ring-white/30"
     >
-      <div className={`grid w-16 shrink-0 place-items-center bg-gradient-to-b text-3xl sm:w-20 ${th.gradient}`}>{th.emoji}</div>
+      <div className="relative w-20 shrink-0 overflow-hidden sm:w-28">
+        <PlacePhoto id={room.mode === 'battle' ? room.theme : getMap(room.mapId).theme} />
+      </div>
       <div className="min-w-0 flex-1 space-y-1 p-3 sm:p-4">
         <div className="flex items-center gap-2">
           <span className="truncate font-display text-lg">{room.name}</span>
@@ -379,10 +379,9 @@ function RoomCard({ room, index, onJoin }: { room: DiscoveredRoom; index: number
 function CodePrompt({ onCancel, onEnter }: { onCancel: () => void; onEnter: (code: string) => void }) {
   const [code, setCode] = useState('');
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4 backdrop-blur-sm" onClick={onCancel}>
+    <Modal onClose={onCancel} label={t('mp.codeTitle')} className="max-w-xs p-6">
       <form
-        className="panel w-full max-w-xs animate-pop space-y-4 p-6 text-center"
-        onClick={(e) => e.stopPropagation()}
+        className="space-y-4 text-center"
         onSubmit={(e) => {
           e.preventDefault();
           if (/^\d{4}$/.test(code)) onEnter(code);
@@ -408,7 +407,7 @@ function CodePrompt({ onCancel, onEnter }: { onCancel: () => void; onEnter: (cod
           </button>
         </div>
       </form>
-    </div>
+    </Modal>
   );
 }
 

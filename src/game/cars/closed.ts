@@ -23,58 +23,41 @@ import {
   type Layout,
   type Mapper,
   PI,
+  type PipeLook,
   type Pt,
   ellipse,
   T,
+  TRIM,
   V,
   WELL,
   type WheelLook,
   type WheelSet,
-  type WheelStyle,
   canards,
-  cyl,
-  dashboard,
-  decalOn,
+  carve,
+  numberOn,
+  type NumStyle,
   ends,
   exhaustTips,
-  extinguisher,
   insetPoly,
   lampOn,
   livery,
   mirrors,
   mudflaps,
   outlineOn,
+  peel,
+  pipe,
   plateUnder,
-  raceSeat,
   rearWing,
-  rollCage,
   roundPoly,
+  segs,
   shapeOn,
   sidePlate,
   sides,
-  steeringWheel,
   tops,
+  tube,
   wells,
 } from './core';
-
-export interface Interior {
-  /** +1 left-hand drive, -1 right-hand drive, 0 central seat */
-  side: 1 | -1 | 0;
-  /** driver's hips: distance from the centre line, height, station */
-  hip: [number, number, number];
-  /** driver figure scale */
-  ds?: number;
-  wheel: WheelStyle;
-  /** roll cage colour (none when left out) */
-  cage?: string;
-  /** a second seat beside the driver (co-driver, passenger) */
-  passenger?: boolean;
-  belt?: string;
-  pad?: string;
-  shell?: string;
-  /** dashboard station and height (default: under the windscreen) */
-  dash?: [number, number];
-}
+import { type Interior, cabinInside, cabinOpening, seatUnder, underGlass } from './cockpit';
 
 export interface ClosedSpec {
   length: number;
@@ -86,6 +69,8 @@ export interface ClosedSpec {
   lift: number;
   /** rear wheels hidden behind spats (no arch cut out) */
   spats?: boolean;
+  /** the nose carries on from the lower edge of the windscreen (see lmp): no cowl in front of it */
+  keel?: boolean;
   /** z, yb, ym, yt, w, wt, wb, nt, nb */
   body: number[][];
   cabin: CabinSpec;
@@ -128,73 +113,78 @@ export function closedCar(ctx: Ctx, spec: ClosedSpec): Layout {
   /** painted part with the livery on it */
   const paint = (geo: THREE.BufferGeometry, bin: Bin = 'paint') => kit.add(bin, livery(painted(geo, ctx.paint), ctx.paint, layers), null);
 
-  // where the glasshouse is open (tall enough), the body top inside it is the dark cabin floor
-  let zo0 = cab.zf;
-  let zo1 = cab.zb;
-  for (let z = cab.zb; z <= cab.zf; z += 0.02) {
-    if (cab.sec(z).yt - b.topY(z, 0) > 0.16) {
-      zo0 = Math.min(zo0, z);
-      zo1 = Math.max(zo1, z);
-    }
-  }
-  const geo = b.geometry((x, _y, z, ny, well) => {
-    if (well || ny < -0.62) return WELL;
-    if (z > zo0 + 0.06 && z < zo1 - 0.06 && ny > 0.45 && Math.abs(x) < cab.sec(z).w - 0.02) return INTERIOR;
-    return ctx.paint;
-  });
-  const [dy, dz, ds] = spec.door;
-  for (const s of [-1, 1]) decalOn(ctx, geo, V(s * 4, dy, dz), V(-s, 0, 0), ds);
-  kit.add('paint', livery(geo, ctx.paint, layers), null);
-
-  // ---- glasshouse
-  const frameDark = c.frameColor === 'dark';
-  const top = c.corner - c.frame;
-  const sill = (z: number) => cab.sill(z);
-  const frame = (g: THREE.BufferGeometry) => (frameDark ? kit.add('paint', g, GLOSS) : c.frameColor === 'chrome' ? kit.add('chrome', g, null) : paint(g));
-  paint(cab.patch(cab.zb, cab.zf, K(0), sill));
-  paint(cab.patch(cab.zb, cab.zf, (z) => PI - sill(z), K(PI)));
-  for (const [lo, hi] of [
-    [top, c.corner + c.frame],
-    [PI - c.corner - c.frame, PI - top],
-  ])
-    frame(cab.patch(cab.zb, cab.zf, K(lo), K(hi)));
-  const posts = [...c.posts].sort((p, q) => p[0] - q[0]);
-  const sideGlass = (z0: number, z1: number) => {
-    kit.add('glass', cab.patch(z0, z1, sill, K(top)), null);
-    kit.add('glass', cab.patch(z0, z1, K(PI - top), (z) => PI - sill(z)), null);
-  };
-  const sidePaint = (z0: number, z1: number, asFrame = false) => {
-    for (const g of [cab.patch(z0, z1, sill, K(top)), cab.patch(z0, z1, K(PI - top), (z) => PI - sill(z))]) (asFrame ? frame : paint)(g);
-  };
-  let z0 = c.side[0];
-  for (const [pz, pw] of posts) {
-    sideGlass(z0, pz - pw);
-    sidePaint(pz - pw, pz + pw, true);
-    z0 = pz + pw;
-  }
-  sideGlass(z0, c.side[1]);
-  if (c.side[0] > cab.zb) sidePaint(cab.zb, c.side[0]);
-  if (c.side[1] < cab.zf) sidePaint(c.side[1], cab.zf, true);
-  const lo = K(c.corner + c.frame);
-  const hi = K(PI - c.corner - c.frame);
-  kit.add('glass', cab.patch(c.roofFront, cab.zf, lo, hi), null);
-  const roof = cab.patch(c.roofRear, c.roofFront, lo, hi);
-  if (c.roof === 'glass') kit.add('glass', roof, null);
-  else if (c.roof === 'dark') kit.add('paint', roof, GLOSS);
-  else if (c.roof === 'accent') kit.add('paint', roof, ctx.accent);
-  else paint(roof);
-  const gr = c.glassRear ?? cab.zb;
-  if (gr < c.roofRear) kit.add('glass', cab.patch(gr, c.roofRear, lo, hi), null);
-  if (gr > cab.zb) {
-    const deck = cab.patch(cab.zb, gr, lo, hi);
-    if (c.deck === 'dark') kit.add('paint', deck, GLOSS);
-    else paint(deck);
-  }
-  // inside of the glasshouse
-  kit.add('interior', cab.patch(cab.zb + 0.02, cab.zf - 0.02, K(0.02), K(PI - 0.02), -0.016, 0.2, 0.32), null);
-
+  // ---- the driver's place, then the body with the cabin cut open under the glasshouse
   let bottom = Infinity;
   for (let z = b.z0; z <= b.z1; z += 0.1) bottom = Math.min(bottom, b.sec(z).yb);
+  const floor = bottom + 0.06;
+  const seat = seatUnder(ctx, cab, spec.interior, floor);
+  const open = cabinOpening(cab, seat);
+  const under = underGlass(cab, !spec.keel);
+  // bare are the wheel wells and what looks down to the road
+  const grey = new THREE.Color();
+  const { skin, bare } = peel(b.geometry((_x, _y, _z, ny, well) => grey.setScalar(well ? 0 : THREE.MathUtils.clamp(0.5 + (ny + 0.62) * 2, 0, 1))), ctx.paint);
+  const [dy, dz, ds] = doorNumber(b, spec.door, ctx.num.style);
+  numberOn(ctx, skin, 'left', dz, dy, ds);
+  numberOn(ctx, skin, 'right', dz, dy, ds);
+  // what lies under the windscreen is dull and dark like a dashboard
+  const scuttle = (g: THREE.BufferGeometry) => kit.add('matte', g, INTERIOR);
+  kit.add('paint', carve(carve(livery(skin, ctx.paint, layers), under, scuttle), open.cuts), null);
+  kit.add('matte', carve(bare, open.cuts), null);
+
+  // ---- glasshouse, from station to station: all parts between two stations share their steps along the car,
+  // so they meet without gaps
+  const frameDark = c.frameColor === 'dark';
+  const top = c.corner - c.frame;
+  const over = c.corner + c.frame;
+  const gr = c.glassRear ?? cab.zb;
+  type At = (z: number) => number;
+  type Put = (g: THREE.BufferGeometry) => void;
+  const sill: At = (z) => cab.sill(z);
+  const frame: Put = (g) => (frameDark ? kit.add('paint', g, GLOSS) : c.frameColor === 'chrome' ? kit.add('chrome', g, null) : paint(g));
+  const roof: Put = (g) => (c.roof === 'dark' ? kit.add('paint', g, GLOSS) : c.roof === 'accent' ? kit.add('paint', g, ctx.accent) : paint(g));
+  const deck: Put = (g) => (c.deck === 'dark' ? kit.add('paint', g, GLOSS) : paint(g));
+  const glass: Put = (g) => kit.add('glass', g, null);
+  /** a part of the glasshouse; solid ones get a lining, a little wider (the seal of the window beside it) */
+  const part = (put: Put, za: number, zb: number, lo: At, hi: At, n: number) => {
+    put(cab.patch(za, zb, lo, hi, 0, 0.08, 0.13, n));
+    if (put !== glass) kit.add('interior', cab.patch(za - 0.012, zb + 0.012, (z) => lo(z) - 0.02, (z) => hi(z) + 0.02, -0.014, 0.16, 0.3), null);
+  };
+  const both = (put: Put, za: number, zb: number, lo: At, hi: At, n: number) => {
+    part(put, za, zb, lo, hi, n);
+    part(put, za, zb, (z) => PI - hi(z), (z) => PI - lo(z), n);
+  };
+  const stations = [cab.zb, cab.zf, ...c.side, ...c.posts.flatMap(([z, w]) => [z - w, z + w]), gr, c.roofRear, c.roofFront]
+    .sort((p, q) => p - q)
+    .filter((z, i, all) => z >= cab.zb && z <= cab.zf && (i === 0 || z - all[i - 1] > 1e-6));
+  for (let i = 0; i + 1 < stations.length; i++) {
+    const [za, zb] = [stations[i], stations[i + 1]];
+    const z = (za + zb) / 2;
+    const side = z < c.side[0] ? paint : z > c.side[1] || c.posts.some(([pz, w]) => Math.abs(z - pz) < w) ? frame : glass;
+    both(paint, za, zb, K(0), sill, 3);
+    both(side, za, zb, sill, K(top), segs(6, 4));
+    both(frame, za, zb, K(top), K(over), 2);
+    part(z > c.roofFront ? glass : z > c.roofRear ? (c.roof === 'glass' ? glass : roof) : z > gr ? glass : deck, za, zb, K(over), K(PI - over), segs(12, 8));
+  }
+  // the ends of the glasshouse go down to the body: the windscreen to its cowl, the tail of a canopy onto the deck
+  if (!spec.keel) {
+    const go = (put: Put, lo: number, hi: number, n: number) => {
+      put(cab.apron(lo, hi, n));
+      if (put !== glass) kit.add('interior', cab.apron(lo - 0.02, hi + 0.02, n, -0.014), null);
+    };
+    const s0 = cab.sill(cab.zf);
+    const low = cab.zf > c.side[1] ? frame : glass;
+    for (const s of [1, -1]) {
+      const at = (put: Put, lo: number, hi: number, n: number) => (s > 0 ? go(put, lo, hi, n) : go(put, PI - hi, PI - lo, n));
+      at(paint, 0, s0, 3);
+      at(low, s0, top, segs(6, 4));
+      at(frame, top, over, 2);
+    }
+    go(glass, over, PI - over, segs(12, 8));
+    cowl(b, cab, c.frameColor === 'paint' ? paint : null, (g) => kit.add('matte', g, TRIM));
+  }
+  closeTail(b, cab, deck);
+  wipers(ctx, cab, spec.interior.passenger ? 'pair' : 'one');
+
   const L: Layout = {
     length: spec.length,
     width: spec.width,
@@ -202,38 +192,126 @@ export function closedCar(ctx: Ctx, spec: ClosedSpec): Layout {
     rear: spec.rear,
     wheel: spec.wheel,
     rearWheel: spec.rearWheel,
-    seat: [0, 0, 0, 1],
+    seat,
     calipers: spec.calipers ?? true,
   };
   wells(ctx, L, spec.spats ? [axles[0], { z: spec.rear.z, y: spec.rear.r + spec.lift, R: spec.rear.r + spec.gap }] : axles, bottom);
-  L.seat = interior(ctx, b, cab, spec.interior, bottom);
-  spec.details(ctx, b, cab, spec, paint);
+  cabinInside(ctx, b, cab, spec.interior, seat, open, floor, spec.front.track - spec.front.w / 2 - 0.07);
+  // parts that reach in under the windscreen are dark there like the scuttle they lie on
+  spec.details(ctx, b, cab, spec, (g, bin = 'paint') => kit.add(bin, carve(livery(painted(g, ctx.paint), ctx.paint, layers), under, scuttle), null));
   return L;
 }
 
-/** seats, wheel, dashboard, cage; returns the driver's seat for the layout */
-function interior(ctx: Ctx, b: Body, cab: Cabin, I: Interior, bottom: number): [number, number, number, number] {
-  const [hx, hy, hz] = I.hip;
-  const dx = I.side === 0 ? 0 : I.side * hx;
-  const ds = I.ds ?? 0.9;
-  // dashboard under the windscreen
-  let zd = cab.zf;
-  while (zd > cab.zb && cab.sec(zd).yt - b.topY(zd, 0) < 0.3) zd -= 0.01;
-  zd -= 0.12;
-  const [dashZ, dashY] = I.dash ?? [zd, b.topY(zd, 0.3) - 0.06];
-  const wd = cab.sec(dashZ).w - 0.06;
-  dashboard(ctx, { x0: -wd, x1: wd, y: dashY, z: dashZ, dx });
-  const seatOpts = { belt: I.belt, pad: I.pad, shell: I.shell };
-  raceSeat(ctx, dx, hy, hz, seatOpts);
-  if (I.passenger) raceSeat(ctx, -dx, hy, hz, seatOpts);
-  // steering wheel in reach of the driver's hands
-  const wp = V(dx, hy + 0.42 * ds, hz + 0.42 * ds);
-  steeringWheel(ctx, I.wheel, wp, I.wheel === 'f1' || I.wheel === 'gt' ? 0.3 : 0.45, V(dx, dashY + 0.02, dashZ - 0.08));
-  const floor = bottom + 0.06;
-  ctx.kit.add('matte', new THREE.BoxGeometry(wd * 2 - 0.1, 0.02, Math.max(0.3, dashZ - (hz - 0.6))), INTERIOR, T(0, floor, (dashZ + hz - 0.6) / 2));
-  if (I.cage) rollCage(ctx, cab, { zB: hz - 0.38, zR: Math.max(cab.zb + 0.1, hz - 1.3), floor, col: I.cage });
-  if (!I.passenger && I.side !== 0) extinguisher(ctx, -dx, floor + 0.07, hz + 0.1);
-  return [dx, hy, hz, ds];
+/**
+ * Where the number goes on a door: as drawn, but lower or smaller if it would reach onto the shoulder of the body
+ * or under its sill, where a flat sign seen from the side is pulled long.
+ */
+function doorNumber(b: Body, [y, z, size]: [number, number, number], style: NumStyle): [number, number, number] {
+  /** half the height of the sign (see numberTexture) at the distance s from its middle, for the size 1 */
+  const half = (s: number) => (style === 'panel' ? (Math.abs(s) < 0.43 ? 0.37 : 0) : Math.sqrt(Math.max(0, 0.46 ** 2 - s * s)));
+  const n = new THREE.Vector3();
+  const p = new THREE.Vector3();
+  /** how far the flank goes up (dir 1) or down (-1) at a station before it turns away from the eye */
+  const flank = (at: number, dir: number) => {
+    let e = b.point(at, 0, p).y;
+    for (let th = 0.02; th < HALF && b.normal(at, th * dir, n).x > 0.74; th += 0.02) e = b.point(at, th * dir, p).y;
+    return e;
+  };
+  for (let k = size; ; k *= 0.96) {
+    let lo = -Infinity;
+    let hi = Infinity;
+    for (let s = -0.45; s <= 0.4501; s += 0.09) {
+      lo = Math.max(lo, flank(z + s * k, -1) + half(s) * k);
+      hi = Math.min(hi, flank(z + s * k, 1) - half(s) * k);
+    }
+    if (lo <= hi || k < size * 0.6) return [Math.max(lo, Math.min(hi, y)), z, k];
+  }
+}
+
+/**
+ * The cowl: from the lower edge of the windscreen down onto the bonnet. Dark with a lip on the glass, or part of
+ * the bodywork (`paint`) with a thin rubber seal along the glass.
+ */
+function cowl(b: Body, cab: Cabin, paint: ((g: THREE.BufferGeometry) => void) | null, dark: (g: THREE.BufferGeometry) => void) {
+  const n = segs(32, 16);
+  const nv = 5;
+  const lo = cab.sill(cab.zf) * 0.6;
+  const pos: number[] = [];
+  const idx: number[] = [];
+  const edge: THREE.Vector3[] = [];
+  for (let j = 0; j <= n; j++) {
+    const th = lo + ((PI - 2 * lo) * j) / n;
+    const p = cab.nose(th, 1);
+    if (cab.run(th) > 0.012) edge.push(p.clone().setY(p.y + 0.002));
+    const gap = Math.max(0, p.y - b.topY(p.z, p.x));
+    const len = paint ? 0.03 + gap * 3 : 0.04 + gap * 1.8;
+    for (let i = 0; i <= nv; i++) {
+      const t = i / nv;
+      const z = p.z + len * t;
+      pos.push(p.x, b.topY(z, p.x) + gap * (1 - t * t * (3 - 2 * t)) + (i === nv ? -0.001 : 0.005), z);
+      if (j < n && i < nv) {
+        const a = j * (nv + 1) + i;
+        idx.push(a, a + nv + 1, a + 1, a + 1, a + nv + 1, a + nv + 2);
+      }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  (paint ?? dark)(g);
+  if (edge.length > 2) dark(tube(edge, paint ? 0.006 : 0.011, n, 5));
+}
+
+/** windscreen wipers: one, parked upright in the middle (racing cars), or a pair lying along the foot of the glass */
+function wipers(ctx: Ctx, cab: Cabin, kind: 'one' | 'pair') {
+  const n = new THREE.Vector3();
+  const on = (k: number, th: number, off: number) => {
+    const z = THREE.MathUtils.lerp(cab.zf, cab.c.roofFront, k);
+    return cab.point(z, th).addScaledVector(cab.normal(z, th, n), off);
+  };
+  const line = (a: [number, number], b: [number, number], off: number, r: number, steps = 6) => {
+    const pts: THREE.Vector3[] = [];
+    for (let i = 0; i <= steps; i++) pts.push(on(a[0] + ((b[0] - a[0]) * i) / steps, a[1] + ((b[1] - a[1]) * i) / steps, off));
+    ctx.kit.add('matte', tube(pts, r, steps * 2, 5), '#17181b');
+  };
+  if (kind === 'one') {
+    line([0.04, HALF + 0.05], [0.46, HALF + 0.03], 0.03, 0.008, 4);
+    line([0.1, HALF + 0.03], [0.82, HALF + 0.03], 0.012, 0.007);
+  } else
+    for (const d of [0.42, -0.2]) {
+      line([0.03, HALF + d], [0.13, HALF + d - 0.34], 0.028, 0.007, 4);
+      line([0.07, HALF + d - 0.04], [0.17, HALF + d - 0.62], 0.012, 0.006);
+    }
+}
+
+/** skirt from the rear end of the glasshouse down to the body */
+function closeTail(b: Body, cab: Cabin, put: (g: THREE.BufferGeometry) => void) {
+  const z = cab.zb;
+  const nu = segs(20, 12);
+  const nv = 4;
+  const pos: number[] = [];
+  const idx: number[] = [];
+  const p = new THREE.Vector3();
+  for (let j = 0; j <= nu; j++) {
+    cab.point(z, (PI * j) / nu, p);
+    const gap = Math.max(0, p.y - b.topY(z, p.x));
+    const run = 0.02 + gap * 1.3;
+    const y1 = b.topY(z - run, p.x) - 0.01;
+    for (let i = 0; i <= nv; i++) {
+      const t = i / nv;
+      pos.push(p.x, p.y + (Math.min(p.y, y1) - p.y) * (1 - (1 - t) ** 1.6), z - run * t);
+      if (i < nv && j < nu) {
+        const a = j * (nv + 1) + i;
+        idx.push(a, a + 1, a + nv + 1, a + 1, a + nv + 2, a + nv + 1);
+      }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  put(g);
 }
 
 // ------------------------------------------------------------------------------------------ helpers
@@ -351,15 +429,26 @@ export function scoop(ctx: Ctx, y: (z: number) => number, o: { z0: number; z1: n
   return p;
 }
 
-/** exhaust pipes pointing backwards (tilted up by `tilt`) out of the deck or tail at (x, y, z) */
-export function pipes(ctx: Ctx, xs: number[], y: number, z: number, r: number, tilt = 0, len = 0.16) {
-  for (const x of xs) {
-    // local +y is the way the pipe points: backwards and up by `tilt`
-    const m = T(x, y, z, tilt - HALF, 0, 0);
-    ctx.kit.add('chrome', cyl(r * 1.08, r, len, 16, true), null, m);
-    ctx.kit.add('matte', new THREE.CircleGeometry(r * 0.9, 14), WELL, m.clone().multiply(T(0, len * 0.3, 0, -HALF, 0, 0)));
-    ctx.exhausts.push(V(x, y + Math.sin(tilt) * (len / 2 + 0.1), z - Math.cos(tilt) * (len / 2 + 0.1)));
-  }
+/** exhaust pipes with their mouths at (x, y, z), pointing backwards and up by `tilt` */
+export function pipes(ctx: Ctx, xs: number[], y: number, z: number, r: number, tilt = 0, o: PipeLook = {}) {
+  for (const x of xs) pipe(ctx, V(x, y, z), V(0, Math.sin(tilt), -Math.cos(tilt)), r, o);
+}
+
+/** a dark cut-out in the bumper round a pipe */
+function cutOut(ctx: Ctx, b: Body, pts: Pt[]) {
+  shapeOn(ctx, [b.endAt(false)], pts, 'matte', WELL, 0.007);
+}
+
+/**
+ * Outlets in both flanks: a pipe cut level with the body in a dark recess, the gas leaves outwards and
+ * `back` radians towards the tail. `out`: how far the pipe stands out, `shield`: the heat shield round it.
+ */
+export function sideExits(ctx: Ctx, b: Body, z: number, y: number, r: number, o: PipeLook & { back?: number; out?: number; shield?: [Bin, Col | null] } = {}) {
+  const back = o.back ?? 0.5;
+  const ru = r * (o.wide ?? 1) / Math.cos(back) + 0.018;
+  if (o.shield) shapeOn(ctx, sides(b), roundPoly(rect(z - ru - 0.05, y - r - 0.04, z + ru + 0.08, y + r + 0.045), 0.04), ...o.shield, 0.005);
+  shapeOn(ctx, sides(b), ellipse(z, y, ru, r + 0.018, 22), 'matte', WELL, 0.009);
+  for (const s of [-1, 1]) pipe(ctx, V(s * (b.halfWidth(z, y) + (o.out ?? 0.016)), y, z), V(s * Math.cos(back), 0, -Math.sin(back)), r, { flush: true, ...o });
 }
 
 /** engine air scoop on the roof */
@@ -429,7 +518,7 @@ SPECS.r8lms = {
   },
   wheel: { rim: 'center', color: '#1c1d22', lip: '#2b2d33', cap: '#e11d2e', tire: 'slick' },
   calipers: '#dc2626',
-  interior: { side: 1, hip: [0.38, 0.3, -0.25], wheel: 'gt', cage: '#d7d9de', belt: '#d1191c' },
+  interior: { side: 1, seat: [0.38, 0.3, -0.24], lean: 0.38, wheel: 'gt', cage: '#d7d9de', belt: '#d1191c' },
   door: [0.58, 0.2, 0.55],
   livery: (ctx) => [
     { f: F.below(0.24), col: CARBON },
@@ -461,7 +550,8 @@ SPECS.r8lms = {
     outlineOn(ctx, tail, mesh, 0.02, 'paint', GLOSS);
     lampOn(ctx, ends(b, false), roundPoly([[0.46, 0.87], [0.86, 0.89], [0.9, 0.82], [0.5, 0.82]], 0.012), 'tail', 0.01);
     lampOn(ctx, tail, [[-0.05, 0.42], [0.05, 0.42], [0.05, 0.47], [-0.05, 0.47]], 'tail', 0.008);
-    exhaustTips(ctx, b, [-0.42, 0.42], 0.4, 0.045);
+    for (const x of [-0.3, 0.3]) cutOut(ctx, b, ellipse(x, 0.61, 0.075, 0.075, 20));
+    exhaustTips(ctx, b, [-0.3, 0.3], 0.61, 0.052, { out: 0.03 });
     diffuser(ctx, b, { x: 0.78, y0: 0.17, y1: 0.36, fins: [0.2, 0.45, 0.7] });
     rearWing(ctx, {
       span: 1.86,
@@ -527,7 +617,7 @@ SPECS.clkgtr = {
   },
   wheel: { rim: 'center', color: '#c9ccd2', lip: '#9aa0a8', cap: '#1b1d22', tire: 'slick' },
   calipers: '#c8102e',
-  interior: { side: 1, hip: [0.36, 0.28, -0.15], wheel: 'gt', cage: '#c3c7cc', belt: '#1f2937' },
+  interior: { side: 1, seat: [0.36, 0.28, -0.22], lean: 0.4, wheel: 'gt', cage: '#c3c7cc', belt: '#1f2937' },
   door: [0.56, 0.15, 0.55],
   livery: (ctx) => [
     { f: F.below(0.22), col: CARBON },
@@ -559,8 +649,9 @@ SPECS.clkgtr = {
     ventOn(ctx, tail, rect(-0.8, 0.45, 0.8, 0.74), 4, 'u', '#2a2c31', { w: 0.012 });
     lampOn(ctx, ends(b, false), roundPoly([[0.52, 0.8], [0.86, 0.8], [0.88, 0.7], [0.56, 0.7]], 0.02), 'tail');
     lampOn(ctx, tail, rect(-0.05, 0.38, 0.05, 0.42), 'tail', 0.008);
-    exhaustTips(ctx, b, [-0.3, 0.3], 0.34, 0.05);
-    diffuser(ctx, b, { x: 0.74, y0: 0.15, y1: 0.3, fins: [0.22, 0.5] });
+    for (const x of [-0.55, 0.55]) cutOut(ctx, b, ellipse(x, 0.36, 0.088, 0.06, 20));
+    exhaustTips(ctx, b, [-0.55, 0.55], 0.36, 0.042, { out: 0.03, wide: 1.6 });
+    diffuser(ctx, b, { x: 0.74, y0: 0.15, y1: 0.29, fins: [0.22, 0.5] });
     rearWing(ctx, { span: 1.8, chord: 0.36, y: 1.12, z: -2.22, pitch: 0.16, mount: 'struts', strutX: 0.42, deck: (x) => b.topY(-2.2, x), col: ctx.paint, plate: { h: 0.26, len: 0.44, dy: -0.04 }, plateCol: GLOSS, strutCol: GLOSS });
     banner(ctx, c, GLOSS);
   },
@@ -611,7 +702,7 @@ SPECS.f1gtr = {
   },
   wheel: { rim: 'center', color: '#b8923a', lip: '#8f6f2a', cap: '#1b1d22', tire: 'slick' },
   calipers: '#c8102e',
-  interior: { side: 0, hip: [0, 0.27, -0.35], wheel: 'gt', cage: '#d7d9de', belt: '#1f2937' },
+  interior: { side: 0, seat: [0, 0.27, -0.3], lean: 0.42, wheel: 'gt', cage: '#d7d9de', belt: '#1f2937' },
   door: [0.5, 0.25, 0.5],
   livery: (ctx) => [
     { f: F.below(0.2), col: CARBON },
@@ -634,13 +725,14 @@ SPECS.f1gtr = {
     mirrors(ctx, c, 0.8, ctx.paint, 0.9);
     roofScoop(ctx, c, { z0: -0.85, z1: -0.05, w: 0.15, h: 0.11, col: ctx.paint });
     ventOn(ctx, [c.topAt()], rect(-0.36, -1.7, 0.36, -1.1), 6, 'u', '#2a2c31');
-    // tail: round lamps in a dark band, central exhaust, diffuser, wing
+    // tail: round lamps in a dark band, four black pipes side by side, diffuser, wing
     const tail = [b.endAt(false)];
     shapeOn(ctx, tail, roundPoly(rect(-0.8, 0.52, 0.8, 0.72), 0.03), 'paint', GLOSS, 0.005);
     for (const x of [-0.64, -0.48, 0.48, 0.64]) shapeOn(ctx, tail, ellipse(x, 0.62, 0.065, 0.065, 16), 'tail', null, 0.009);
-    ventOn(ctx, tail, rect(-0.36, 0.3, 0.36, 0.5), 3, 'u', '#2a2c31', { w: 0.012 });
-    exhaustTips(ctx, b, [0], 0.4, 0.06);
-    diffuser(ctx, b, { x: 0.7, y0: 0.15, y1: 0.28, fins: [0.25, 0.5] });
+    ventOn(ctx, tail, rect(-0.36, 0.37, 0.36, 0.5), 2, 'u', '#2a2c31', { w: 0.012 });
+    cutOut(ctx, b, roundPoly(rect(-0.25, 0.25, 0.25, 0.35), 0.03));
+    exhaustTips(ctx, b, [-0.17, -0.06, 0.06, 0.17], 0.3, 0.038, { out: 0.06, col: '#1a1a1c' });
+    diffuser(ctx, b, { x: 0.7, y0: 0.15, y1: 0.25, fins: [0.28, 0.5] });
     rearWing(ctx, { span: 1.7, chord: 0.34, y: 1.06, z: -1.95, pitch: 0.16, mount: 'struts', strutX: 0.4, deck: (x) => b.topY(-1.95, x), col: ctx.paint, plate: { h: 0.24, len: 0.42, dy: -0.04 }, plateCol: ctx.paint, strutCol: GLOSS });
     banner(ctx, c, ctx.accent);
   },
@@ -692,7 +784,7 @@ SPECS.gt1 = {
   },
   wheel: { rim: 'center', color: '#c9ccd2', lip: '#9aa0a8', cap: '#d5001c', tire: 'slick' },
   calipers: '#d5001c',
-  interior: { side: 1, hip: [0.36, 0.27, -0.2], wheel: 'gt', cage: '#d7d9de', belt: '#d5001c' },
+  interior: { side: 1, seat: [0.36, 0.27, -0.22], lean: 0.4, wheel: 'gt', cage: '#d7d9de', belt: '#d5001c' },
   door: [0.5, 0.2, 0.55],
   livery: (ctx) => [
     { f: F.below(0.2), col: CARBON },
@@ -724,8 +816,8 @@ SPECS.gt1 = {
     const tail = [b.endAt(false)];
     ventOn(ctx, tail, rect(-0.78, 0.4, 0.78, 0.7), 4, 'u', '#2a2c31', { w: 0.012 });
     lampOn(ctx, ends(b, false), roundPoly([[0.5, 0.76], [0.86, 0.76], [0.88, 0.68], [0.54, 0.68]], 0.02), 'tail');
-    exhaustTips(ctx, b, [-0.18, 0.18], 0.33, 0.05);
-    diffuser(ctx, b, { x: 0.74, y0: 0.18, y1: 0.32, fins: [0.3, 0.55] });
+    exhaustTips(ctx, b, [-0.34, 0.34], 0.38, 0.048, { out: 0.14, len: 0.4 });
+    diffuser(ctx, b, { x: 0.74, y0: 0.18, y1: 0.32, fins: [0.22, 0.5] });
     banner(ctx, c, GLOSS);
   },
 };
@@ -776,7 +868,7 @@ SPECS.gtrgt3 = {
   },
   wheel: { rim: 'center', color: '#1c1d22', lip: '#2b2d33', cap: '#c3002f', tire: 'slick' },
   calipers: '#c3002f',
-  interior: { side: 1, hip: [0.38, 0.33, -0.7], wheel: 'gt', cage: '#d7d9de', belt: '#c3002f' },
+  interior: { side: 1, seat: [0.38, 0.33, -0.66], lean: 0.36, wheel: 'gt', cage: '#d7d9de', belt: '#c3002f' },
   door: [0.6, -0.2, 0.55],
   livery: (ctx) => [
     { f: F.below(0.25), col: '#111214' },
@@ -797,7 +889,9 @@ SPECS.gtrgt3 = {
     const gill = roundPoly([[0.8, 0.45], [0.96, 0.45], [0.93, 0.74], [0.78, 0.74]], 0.02);
     ventOn(ctx, sides(b), gill, 3, 'v', ctx.paint);
     mirrors(ctx, c, 0.25, ctx.paint);
-    // tail: four round lamps, mesh, exhausts, diffuser, wing on pylons
+    // the pipes leave through the sills ahead of the rear wheels
+    sideExits(ctx, b, -0.46, 0.2, 0.042, { back: 0.5, out: 0.022, shield: ['matte', '#17181b'] });
+    // tail: four round lamps, mesh, diffuser, wing on pylons
     const tail = [b.endAt(false)];
     for (const x of [-0.76, -0.54, 0.54, 0.76]) {
       shapeOn(ctx, tail, ellipse(x, 0.8, 0.085, 0.085, 18), 'paint', GLOSS, 0.005);
@@ -805,7 +899,6 @@ SPECS.gtrgt3 = {
     }
     ventOn(ctx, tail, rect(-0.4, 0.62, 0.4, 0.86), 3, 'u', '#2a2c31', { w: 0.012 });
     lampOn(ctx, tail, rect(-0.05, 0.38, 0.05, 0.42), 'tail', 0.008);
-    exhaustTips(ctx, b, [-0.55, 0.55], 0.32, 0.05);
     diffuser(ctx, b, { x: 0.78, y0: 0.24, y1: 0.4, fins: [0.2, 0.42, 0.66] });
     rearWing(ctx, { span: 1.9, chord: 0.38, y: 1.24, z: -2.15, pitch: 0.16, mount: 'struts', strutX: 0.45, deck: (x) => b.topY(-2.15, x), col: CARBON, bin: 'carbon', plate: { h: 0.26, len: 0.46, dy: -0.04 }, plateCol: CARBON });
     banner(ctx, c, ctx.accent);
@@ -858,7 +951,7 @@ SPECS.vantage = {
   },
   wheel: { rim: 'center', color: '#1c1d22', lip: '#2b2d33', cap: '#cddc00', tire: 'slick' },
   calipers: '#cddc00',
-  interior: { side: 1, hip: [0.38, 0.32, -0.42], wheel: 'gt', cage: '#cddc00', belt: '#1f2937' },
+  interior: { side: 1, seat: [0.38, 0.32, -0.44], lean: 0.36, wheel: 'gt', cage: '#cddc00', belt: '#1f2937' },
   door: [0.58, -0.05, 0.55],
   livery: (ctx) => [
     { f: F.below(0.22), col: CARBON },
@@ -878,12 +971,13 @@ SPECS.vantage = {
     const strake = roundPoly([[0.75, 0.3], [0.92, 0.3], [0.86, 0.75], [0.72, 0.72]], 0.02);
     ventOn(ctx, sides(b), strake, 3, 'v', ctx.paint);
     mirrors(ctx, c, 0.62, ctx.paint);
-    // tail: full-width lamp, mesh, exhausts, diffuser, swan-neck wing
+    // big oval pipes in a heat shield in the sills, straight behind the front wheels
+    sideExits(ctx, b, 0.76, 0.21, 0.052, { back: 0.45, wide: 1.5, out: 0.04, col: '#d3d6da', shield: ['steel', '#8d9096'] });
+    // tail: full-width lamp, mesh, diffuser, swan-neck wing
     const tail = [b.endAt(false)];
     lampOn(ctx, tail, roundPoly(rect(-0.86, 0.83, 0.86, 0.88), 0.012), 'tail', 0.01);
     ventOn(ctx, tail, rect(-0.5, 0.5, 0.5, 0.74), 3, 'u', '#2a2c31', { w: 0.012 });
     lampOn(ctx, tail, rect(-0.05, 0.4, 0.05, 0.44), 'tail', 0.008);
-    exhaustTips(ctx, b, [-0.25, 0.25], 0.33, 0.05);
     diffuser(ctx, b, { x: 0.78, y0: 0.22, y1: 0.38, fins: [0.2, 0.45, 0.7] });
     rearWing(ctx, { span: 1.9, chord: 0.38, y: 1.2, z: -2.15, pitch: 0.18, mount: 'swan', strutX: 0.35, deck: () => c.sec(-1.75).yt, col: CARBON, bin: 'carbon', plate: { h: 0.26, len: 0.46, dy: -0.04 }, plateCol: CARBON });
     banner(ctx, c, GLOSS);
@@ -932,7 +1026,7 @@ SPECS.impreza = {
   },
   wheel: { rim: 'race', color: '#c9a227', tire: 'rally' },
   calipers: '#dc2626',
-  interior: { side: 1, hip: [0.37, 0.45, -0.32], wheel: 'round', cage: '#c9ccd2', passenger: true, belt: '#1d4ed8' },
+  interior: { side: 1, seat: [0.37, 0.42, -0.16], lean: 0.3, wheel: 'round', cage: '#c9ccd2', passenger: true, belt: '#1d4ed8' },
   door: [0.6, 0.0, 0.42],
   livery: (ctx) => [
     { f: F.below(0.26), col: '#0a2a66' },
@@ -952,7 +1046,8 @@ SPECS.impreza = {
     rallyKit(ctx, c, s, '#0a2a66', [-0.3, 0.0]);
     rearWing(ctx, { span: 1.55, chord: 0.3, y: 1.3, z: -1.95, pitch: 0.15, mount: 'struts', strutX: 0.55, deck: (x) => b.topY(-1.95, x), col: ctx.paint, plate: { h: 0.2, len: 0.34, dy: -0.03 }, plateCol: ctx.paint, strutCol: ctx.paint });
     lampOn(ctx, ends(b, false), roundPoly([[0.45, 0.93], [0.82, 0.9], [0.82, 0.78], [0.5, 0.8]], 0.03), 'tail');
-    exhaustTips(ctx, b, [-0.55], 0.33, 0.05);
+    cutOut(ctx, b, ellipse(-0.5, 0.385, 0.07, 0.065, 20));
+    exhaustTips(ctx, b, [-0.5], 0.38, 0.05, { out: 0.05 });
     banner(ctx, c, ctx.accent, 0.12);
   },
 };
@@ -998,7 +1093,7 @@ SPECS.lancer = {
   },
   wheel: { rim: 'race', color: '#e5e7eb', tire: 'rally' },
   calipers: '#dc2626',
-  interior: { side: 1, hip: [0.37, 0.45, -0.32], wheel: 'round', cage: '#c9ccd2', passenger: true, belt: '#dc2626' },
+  interior: { side: 1, seat: [0.37, 0.42, -0.16], lean: 0.3, wheel: 'round', cage: '#c9ccd2', passenger: true, belt: '#dc2626' },
   door: [0.6, 0.0, 0.42],
   livery: (ctx) => [
     { f: F.below(0.25), col: '#111214' },
@@ -1024,7 +1119,8 @@ SPECS.lancer = {
     rallyKit(ctx, c, s, '#111214', [-0.3, 0.0]);
     rearWing(ctx, { span: 1.5, chord: 0.26, y: 1.22, z: -1.92, pitch: 0.12, mount: 'struts', strutX: 0.55, deck: (x) => b.topY(-1.92, x), col: ctx.paint, flap: { chord: 0.14, dy: 0.09, dz: -0.12, pitch: 0.35 }, plate: { h: 0.22, len: 0.36, dy: 0.02 }, plateCol: ctx.paint, strutCol: ctx.paint });
     lampOn(ctx, ends(b, false), roundPoly([[0.35, 0.95], [0.82, 0.94], [0.82, 0.8], [0.4, 0.82]], 0.03), 'tail');
-    exhaustTips(ctx, b, [-0.55], 0.33, 0.055);
+    cutOut(ctx, b, roundPoly(rect(0.52, 0.33, 0.68, 0.43), 0.035));
+    exhaustTips(ctx, b, [0.6], 0.365, 0.047, { out: 0.05, col: '#5b5049' });
     banner(ctx, c, '#111214', 0.12);
   },
 };
@@ -1071,7 +1167,7 @@ SPECS.quattro = {
   },
   wheel: { rim: 'race', color: '#e5e7eb', tire: 'rally' },
   calipers: '#dc2626',
-  interior: { side: 1, hip: [0.37, 0.43, -0.2], wheel: 'round', cage: '#c9ccd2', passenger: true, belt: '#dc2626' },
+  interior: { side: 1, seat: [0.37, 0.41, -0.2], lean: 0.3, wheel: 'round', cage: '#c9ccd2', passenger: true, belt: '#dc2626', room: '#a9adb2' },
   door: [0.6, 0.0, 0.42],
   livery: (ctx) => [
     { f: F.below(0.24), col: '#111214' },
@@ -1096,7 +1192,8 @@ SPECS.quattro = {
     ventOn(ctx, tops(b), roundPoly(rect(0.12, -2.0, 0.7, -1.65), 0.02), 4, 'u', '#2a2c31');
     rearWing(ctx, { span: 1.7, chord: 0.36, y: 1.12, z: -1.88, pitch: 0.18, mount: 'struts', strutX: 0.55, deck: (x) => b.topY(-1.88, x), col: ctx.paint, flap: { chord: 0.16, dy: 0.1, dz: -0.2, pitch: 0.4 }, plate: { h: 0.3, len: 0.5, dy: 0 }, plateCol: ctx.paint, strutCol: ctx.paint });
     lampOn(ctx, ends(b, false), roundPoly(rect(0.42, 0.68, 0.84, 0.84), 0.02), 'tail');
-    exhaustTips(ctx, b, [-0.6], 0.32, 0.055);
+    // the pipe hangs under the bumper, right of the middle
+    pipe(ctx, V(-0.24, 0.25, b.z0 - 0.05), V(-0.16, -0.05, -1), 0.05, { len: 0.36 });
     banner(ctx, c, ctx.accent, 0.12);
   },
 };
@@ -1148,7 +1245,7 @@ SPECS.delta = {
   },
   wheel: { rim: 'race', color: '#e5e7eb', tire: 'rally' },
   calipers: '#dc2626',
-  interior: { side: 1, hip: [0.36, 0.43, -0.25], wheel: 'round', cage: '#c9ccd2', passenger: true, belt: '#dc2626' },
+  interior: { side: 1, seat: [0.36, 0.41, -0.14], lean: 0.3, wheel: 'round', cage: '#c9ccd2', passenger: true, belt: '#dc2626', room: '#8d9197' },
   door: [0.58, 0.05, 0.4],
   livery: (ctx) => [
     { f: F.below(0.24), col: '#111214' },
@@ -1172,7 +1269,9 @@ SPECS.delta = {
     rallyKit(ctx, c, s, '#111214', [-0.5, -0.2]);
     rearWing(ctx, { span: 1.3, chord: 0.2, y: 1.37, z: -1.68, pitch: 0.06, mount: 'none', col: ctx.paint, plate: { h: 0.1, len: 0.22, dy: -0.03 }, plateCol: ctx.paint });
     lampOn(ctx, ends(b, false), roundPoly(rect(0.5, 0.72, 0.84, 0.86), 0.02), 'tail');
-    exhaustTips(ctx, b, [-0.55], 0.33, 0.05);
+    // one pipe in a cut-out at each end of the bumper
+    for (const x of [-0.58, 0.58]) cutOut(ctx, b, roundPoly(rect(x - 0.085, 0.29, x + 0.085, 0.41), 0.035));
+    exhaustTips(ctx, b, [-0.58, 0.58], 0.35, 0.04, { out: 0.05, col: '#232326' });
     banner(ctx, c, '#111214', 0.12);
   },
 };
@@ -1221,7 +1320,7 @@ SPECS.t16 = {
   },
   wheel: { rim: 'race', color: '#e5e7eb', tire: 'rally' },
   calipers: '#dc2626',
-  interior: { side: 1, hip: [0.35, 0.43, -0.2], wheel: 'round', cage: '#c9ccd2', passenger: true, belt: '#1d4ed8' },
+  interior: { side: 1, seat: [0.35, 0.41, -0.2], lean: 0.3, wheel: 'round', cage: '#c9ccd2', passenger: true, belt: '#1d4ed8', room: '#9a9ea4' },
   door: [0.56, 0.05, 0.4],
   livery: (ctx) => [
     { f: F.below(0.24), col: '#111214' },
@@ -1246,7 +1345,8 @@ SPECS.t16 = {
     rallyKit(ctx, c, s, '#111214', [-0.45, -0.15]);
     rearWing(ctx, { span: 1.55, chord: 0.3, y: 1.3, z: -1.88, pitch: 0.14, mount: 'none', col: ctx.paint, plate: { h: 0.3, len: 0.4, dy: -0.1, dz: 0.05 }, plateCol: ctx.paint });
     lampOn(ctx, ends(b, false), roundPoly(rect(0.45, 0.64, 0.8, 0.78), 0.02), 'tail');
-    exhaustTips(ctx, b, [-0.5], 0.33, 0.05);
+    // the big pipe comes straight out of the mid engine, under the number plate
+    pipes(ctx, [0.06], 0.25, b.z0 - 0.06, 0.055, 0.06, { len: 0.36 });
     banner(ctx, c, ctx.accent, 0.12);
   },
 };
@@ -1295,7 +1395,7 @@ SPECS.polo = {
   },
   wheel: { rim: 'race', color: '#f4f4f4', tire: 'rally' },
   calipers: '#dc2626',
-  interior: { side: 1, hip: [0.37, 0.43, -0.25], wheel: 'round', cage: '#c9ccd2', passenger: true, belt: '#1d4ed8' },
+  interior: { side: 1, seat: [0.37, 0.4, -0.2], lean: 0.3, wheel: 'round', cage: '#c9ccd2', passenger: true, belt: '#1d4ed8' },
   door: [0.58, 0.0, 0.42],
   livery: (ctx) => [
     { f: F.below(0.3), col: ctx.accent },
@@ -1319,7 +1419,8 @@ SPECS.polo = {
     rearWing(ctx, { span: 1.6, chord: 0.32, y: 1.36, z: -1.86, pitch: 0.16, mount: 'none', col: ctx.paint, plate: { h: 0.34, len: 0.46, dy: -0.12, dz: 0.05 }, plateCol: ctx.paint });
     lampOn(ctx, ends(b, false), roundPoly([[0.5, 0.84], [0.84, 0.82], [0.84, 0.7], [0.55, 0.72]], 0.02), 'tail');
     diffuser(ctx, b, { x: 0.6, y0: 0.3, y1: 0.44, fins: [0.2, 0.42] });
-    exhaustTips(ctx, b, [-0.4], 0.36, 0.055);
+    // one pipe at the left end of the bumper
+    pipes(ctx, [0.56], 0.275, b.z0 - 0.04, 0.045, 0.03, { len: 0.34 });
     banner(ctx, c, ctx.accent, 0.12);
   },
 };
@@ -1370,11 +1471,12 @@ SPECS.p962c = {
     frameColor: 'paint',
     roof: 'paint',
     deck: 'paint',
+    screen: 0.16,
   },
   wheel: { rim: 'fan', color: '#d9dce1', cap: '#1b1d22', tire: 'slick' },
   calipers: '#c8102e',
-  interior: { side: -1, hip: [0.27, 0.24, -0.05], wheel: 'round', belt: '#1f2937' },
-  door: [0.5, 0.15, 0.5],
+  interior: { side: -1, seat: [0.27, 0.24, -0.12], lean: 0.5, wheel: 'round', belt: '#1f2937', room: '#6f747b' },
+  door: [0.47, 0.58, 0.46],
   livery: (ctx) => [
     { f: F.below(0.4), col: ctx.accent },
     { f: F.stripe(F.below(0.425), 0.02), col: '#c9a24a' },
@@ -1389,25 +1491,26 @@ SPECS.p962c = {
     shapeOn(ctx, nose, roundPoly(rect(-0.45, 0.13, 0.45, 0.2), 0.03), 'matte', WELL);
     plateUnder(ctx, b, { y: 0.05, z0: 1.9, z1: b.z1 - 0.04, out: 0.01, front: 0.04 });
     // NACA ducts in the doors, radiator intakes ahead of the rear wheels
-    shapeOn(ctx, sides(b), [[0.45, 0.4], [-0.15, 0.37], [-0.15, 0.47], [0.45, 0.42]], 'matte', WELL);
-    const intake = roundPoly([[-1.0, 0.26], [-0.6, 0.26], [-0.58, 0.5], [-0.95, 0.56]], 0.04);
+    shapeOn(ctx, sides(b), [[0.24, 0.44], [-0.31, 0.405], [-0.31, 0.505], [0.24, 0.46]], 'matte', WELL);
+    const intake = roundPoly([[-0.78, 0.28], [-0.42, 0.28], [-0.4, 0.5], [-0.74, 0.55]], 0.04);
     shapeOn(ctx, sides(b), intake, 'matte', WELL);
+    // each bank of the flat six blows out of the flank just ahead of the rear wheel
+    sideExits(ctx, b, -0.92, 0.27, 0.047, { back: 0.7 });
     mirrors(ctx, c, 0.75, ctx.paint, 0.9);
     ventOn(ctx, [c.topAt()], rect(-0.3, -1.7, 0.3, -0.95), 6, 'u', '#2a2c31');
-    // the long tail: wing between the fins, little round lamps, exhausts in the tail panel
+    // the long tail: wing between the fins, little round lamps
     for (const s2 of [-1, 1]) sidePlate(ctx, [[-2.5, 0.62], [-1.9, 0.8], [-2.1, 1.02], [-2.52, 1.02]], s2 * 0.96, 0.03, ctx.paint);
     rearWing(ctx, { span: 1.92, chord: 0.36, y: 0.96, z: -2.33, pitch: 0.16, mount: 'none', col: ctx.paint });
     const tail = [b.endAt(false)];
     ventOn(ctx, tail, rect(-0.7, 0.32, 0.7, 0.62), 4, 'u', '#2a2c31', { w: 0.012 });
     for (const x of [-0.82, -0.74, 0.74, 0.82]) shapeOn(ctx, tail, ellipse(x, 0.66, 0.035, 0.035, 12), 'tail', null, 0.009);
-    exhaustTips(ctx, b, [-0.25, 0.25], 0.36, 0.05);
     diffuser(ctx, b, { x: 0.8, y0: 0.2, y1: 0.3, fins: [0.35, 0.6] });
   },
 };
 
 // Ford GT40 Mk I (1968 Le Mans winner): 4140 × 1778 × 1029 mm, wheelbase 2413, 4.9 V8.
 // Forty inches tall: oval mouth, lamps under clear covers, doors cut into the roof, scoops on the
-// rear wings, Kamm tail with the bundle of exhausts.
+// rear wings, Kamm tail with the two megaphones.
 SPECS.gt40 = {
   length: 4.14,
   width: 1.78,
@@ -1451,7 +1554,7 @@ SPECS.gt40 = {
   },
   wheel: { rim: 'mag', color: '#c9ccd2', cap: '#e5e7eb', tire: 'slick' },
   calipers: false,
-  interior: { side: -1, hip: [0.3, 0.22, -0.15], wheel: 'classic', belt: '#1f2937', shell: '#2a2b30' },
+  interior: { side: -1, seat: [0.3, 0.22, -0.15], lean: 0.5, wheel: 'classic', belt: '#1f2937', shell: '#2a2b30', room: '#5d6168' },
   door: [0.48, 0.1, 0.46],
   livery: (ctx) => [
     { f: F.centre(0.14), col: ctx.accent },
@@ -1471,7 +1574,7 @@ SPECS.gt40 = {
     for (const x of [-0.7, 0.7]) scoop(ctx, (z) => b.topY(z, 0.7) - 0.01, { z0: -1.15, z1: -0.62, w: 0.1, h: 0.08, col: ctx.paint, x });
     mirrors(ctx, c, 0.7, '#e8eaee', 0.8);
     ventOn(ctx, [c.topAt()], rect(-0.3, -1.5, 0.3, -1.0), 5, 'u', '#2a2c31');
-    // Kamm tail: lip, round lamps, the four pipes
+    // Kamm tail: lip, round lamps, the two fat megaphones
     rearWing(ctx, { span: 1.4, chord: 0.08, y: 0.83, z: -2.06, pitch: -0.45, mount: 'none', col: ctx.paint });
     const tail = [b.endAt(false)];
     shapeOn(ctx, tail, roundPoly(rect(-0.55, 0.34, 0.55, 0.62), 0.04), 'matte', WELL);
@@ -1479,7 +1582,7 @@ SPECS.gt40 = {
       shapeOn(ctx, tail, ellipse(x, 0.62, 0.045, 0.045, 14), 'chrome', null, 0.007);
       shapeOn(ctx, tail, ellipse(x, 0.62, 0.035, 0.035, 14), 'tail', null, 0.01);
     }
-    exhaustTips(ctx, b, [-0.15, -0.05, 0.05, 0.15], 0.4, 0.032, 0.2);
+    exhaustTips(ctx, b, [-0.085, 0.085], 0.42, 0.06, { out: 0.16, len: 0.34, tilt: 0.06 });
   },
 };
 
@@ -1530,7 +1633,7 @@ SPECS.fxxk = {
   },
   wheel: { rim: 'center', color: '#1c1d22', lip: '#2b2d33', cap: '#ffd200', tire: 'slick' },
   calipers: '#ffd200',
-  interior: { side: 1, hip: [0.36, 0.25, -0.2], wheel: 'f1', belt: '#d40000' },
+  interior: { side: 1, seat: [0.36, 0.25, -0.2], lean: 0.45, wheel: 'f1', belt: '#d40000' },
   door: [0.5, 0.15, 0.55],
   livery: (ctx) => [
     { f: F.below(0.34), col: ctx.accent },
@@ -1555,13 +1658,15 @@ SPECS.fxxk = {
     const tail = [b.endAt(false)];
     for (const x of [-0.78, -0.6, 0.6, 0.78]) shapeOn(ctx, tail, ellipse(x, 0.8, 0.06, 0.06, 16), 'tail', null, 0.009);
     ventOn(ctx, tail, rect(-0.45, 0.46, 0.45, 0.74), 3, 'u', '#2a2c31', { w: 0.012 });
-    exhaustTips(ctx, b, [-0.12, 0.12], 0.52, 0.05);
-    diffuser(ctx, b, { x: 0.86, y0: 0.15, y1: 0.42, fins: [0.2, 0.45, 0.7] });
+    // big round pipes at the outer ends of the diffuser
+    for (const x of [-0.76, 0.76]) cutOut(ctx, b, ellipse(x, 0.5, 0.09, 0.09, 22));
+    exhaustTips(ctx, b, [-0.76, 0.76], 0.5, 0.066, { out: 0.05, col: '#c4c7cc' });
+    diffuser(ctx, b, { x: 0.86, y0: 0.15, y1: 0.4, fins: [0.2, 0.45, 0.68] });
   },
 };
 
 // McLaren Senna GTR (2019): 4744 × 2050 × 1197 mm, wheelbase 2670, 4.0 V8 twin turbo.
-// Teardrop canopy, huge intakes, the wing high on swan necks, three pipes out of the deck.
+// Teardrop canopy, huge intakes, the wing high on swan necks, one slash-cut pipe out of the deck.
 SPECS.sennagtr = {
   length: 4.74,
   width: 2.05,
@@ -1606,7 +1711,7 @@ SPECS.sennagtr = {
   },
   wheel: { rim: 'center', color: '#1c1d22', lip: '#2b2d33', cap: '#ff7a00', tire: 'slick' },
   calipers: '#ff7a00',
-  interior: { side: 1, hip: [0.36, 0.26, -0.2], wheel: 'gt', cage: '#ff7a00', belt: '#1f2937' },
+  interior: { side: 1, seat: [0.36, 0.26, -0.2], lean: 0.42, wheel: 'gt', cage: '#ff7a00', belt: '#1f2937' },
   door: [0.5, 0.15, 0.55],
   livery: (ctx) => [
     { f: F.below(0.32), col: ctx.accent },
@@ -1624,8 +1729,8 @@ SPECS.sennagtr = {
     outlineOn(ctx, sides(b), intake, 0.02, 'carbon', CARBON);
     mirrors(ctx, c, 0.72, CARBON, 0.9);
     ventOn(ctx, [c.topAt()], rect(-0.34, -1.85, 0.34, -1.15), 6, 'u', '#2a2c31');
-    // three pipes up out of the deck, the wing high on swan necks, slim tail lamps
-    pipes(ctx, [-0.1, 0, 0.1], c.sec(-1.95).yt + 0.02, -1.95, 0.045, 0.5);
+    // one slash-cut pipe up out of the deck, the wing high on swan necks, slim tail lamps
+    pipes(ctx, [0], c.sec(-1.95).yt + 0.05, -2.02, 0.07, 0.5, { wide: 1.35, cut: -0.6, len: 0.2 });
     rearWing(ctx, { span: 1.9, chord: 0.4, y: 1.42, z: -2.15, pitch: 0.24, mount: 'swan', strutX: 0.3, deck: () => c.sec(-1.6).yt, col: CARBON, bin: 'carbon', plate: { h: 0.36, len: 0.56, dy: -0.06 }, plateCol: CARBON });
     const tail = [b.endAt(false)];
     lampOn(ctx, ends(b, false), roundPoly([[0.5, 0.86], [0.88, 0.86], [0.9, 0.82], [0.52, 0.82]], 0.01), 'tail', 0.008);
@@ -1681,7 +1786,7 @@ SPECS.essenza = {
   },
   wheel: { rim: 'center', color: '#1c1d22', lip: '#2b2d33', cap: '#7ac943', tire: 'slick' },
   calipers: '#7ac943',
-  interior: { side: 1, hip: [0.36, 0.26, -0.25], wheel: 'f1', belt: '#7ac943' },
+  interior: { side: 1, seat: [0.36, 0.26, -0.24], lean: 0.45, wheel: 'f1', belt: '#7ac943' },
   door: [0.5, 0.1, 0.55],
   livery: (ctx) => [
     { f: F.below(0.3), col: CARBON },
@@ -1707,8 +1812,9 @@ SPECS.essenza = {
     rearWing(ctx, { span: 1.96, chord: 0.44, y: 1.3, z: -2.25, pitch: 0.22, mount: 'swan', strutX: 0.36, deck: () => c.sec(-1.75).yt, col: CARBON, bin: 'carbon', flap: { chord: 0.16, dy: 0.1, dz: -0.24, pitch: 0.5 }, plate: { h: 0.38, len: 0.62, dy: -0.04 }, plateCol: CARBON });
     const tail = [b.endAt(false)];
     for (const s2 of [-1, 1]) shapeOn(ctx, tail, [[s2 * 0.5, 0.86], [s2 * 0.88, 0.86], [s2 * 0.9, 0.8], [s2 * 0.72, 0.8], [s2 * 0.58, 0.72], [s2 * 0.52, 0.76]], 'tail', null, 0.009);
-    ventOn(ctx, tail, rect(-0.42, 0.5, 0.42, 0.76), 3, 'u', '#2a2c31', { w: 0.012 });
-    exhaustTips(ctx, b, [-0.14, 0.14], 0.62, 0.055);
+    ventOn(ctx, tail, rect(-0.3, 0.5, 0.3, 0.76), 3, 'u', '#2a2c31', { w: 0.012 });
+    for (const x of [-0.46, 0.46]) cutOut(ctx, b, ellipse(x, 0.58, 0.095, 0.095, 6));
+    exhaustTips(ctx, b, [-0.46, 0.46], 0.58, 0.066, { out: 0.06 });
     diffuser(ctx, b, { x: 0.88, y0: 0.18, y1: 0.46, fins: [0.2, 0.45, 0.7] });
   },
 };
@@ -1759,7 +1865,7 @@ SPECS.amgone = {
   },
   wheel: { rim: 'split5', color: '#2b2d33', tire: 'slick' },
   calipers: '#c9ccd2',
-  interior: { side: 1, hip: [0.36, 0.28, -0.25], wheel: 'f1', belt: '#1f2937', pad: '#3a3c42' },
+  interior: { side: 1, seat: [0.36, 0.28, -0.22], lean: 0.42, wheel: 'f1', belt: '#1f2937', pad: '#3a3c42' },
   door: [0.52, 0.15, 0.5],
   livery: (ctx) => [{ f: F.below(0.36), col: ctx.accent }],
   details: (ctx, b, c) => {
@@ -1780,7 +1886,10 @@ SPECS.amgone = {
     const tail = [b.endAt(false)];
     lampOn(ctx, tail, roundPoly(rect(-0.86, 0.8, 0.86, 0.84), 0.01), 'tail', 0.008);
     ventOn(ctx, tail, rect(-0.6, 0.48, 0.6, 0.74), 3, 'u', '#2a2c31', { w: 0.012 });
-    exhaustTips(ctx, b, [-0.08, 0.08], 0.42, 0.05);
-    diffuser(ctx, b, { x: 0.84, y0: 0.2, y1: 0.4, fins: [0.25, 0.5, 0.72] });
+    // the Formula 1 engine's outlet: the turbine pipe with the two wastegate pipes under it
+    cutOut(ctx, b, roundPoly([[-0.1, 0.35], [0.1, 0.35], [0.12, 0.58], [-0.12, 0.58]], 0.04));
+    exhaustTips(ctx, b, [0], 0.5, 0.06, { out: 0.07 });
+    exhaustTips(ctx, b, [-0.042, 0.042], 0.395, 0.024, { out: 0.06, len: 0.12 });
+    diffuser(ctx, b, { x: 0.84, y0: 0.2, y1: 0.34, fins: [0.25, 0.5, 0.72] });
   },
 };

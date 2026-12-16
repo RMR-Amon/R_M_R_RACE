@@ -12,6 +12,7 @@ import { gridSpot } from '../../src/game/grid';
 import { PLAYER_FIELDS } from '../../src/game/combat/view';
 import { ABILITY_IDS, type AbilityId } from '../../src/game/combat/config';
 import type { CombatEvent } from '../../src/game/combat/world';
+import { PHOTO_PIECE, photoIdOf } from '../../src/data/profileLook';
 import {
   STATE_BYTES,
   decodeSnapshot,
@@ -48,6 +49,8 @@ export class Bot {
   msgs: ServerMsg[] = [];
   /** the profile id this player joins with (tests set two bots to the same one) */
   uid = newUid();
+  /** more of the profile, as the player's game says it (level, styles, photo…) */
+  looks: Record<string, unknown> = {};
   /** the combat state put together from the host's snapshots (they only carry what changed) */
   combatRows = new Map<number, number[]>();
   pickups: number[] = [];
@@ -146,16 +149,22 @@ export class Bot {
     this.send({ t, n: ++this.n, ...extra });
   }
 
+  /** a photo in pieces, the way the game sends it */
+  photo(data: string, id = photoIdOf(data)) {
+    const of = Math.ceil(data.length / PHOTO_PIECE);
+    for (let i = 0; i < of; i++) this.cmd('photo', { id, i, of, d: data.slice(i * PHOTO_PIECE, (i + 1) * PHOTO_PIECE) });
+  }
+
   async create(settings: Partial<RoomSettings> = {}, carId = 'f2002') {
     await this.open();
-    this.send({ t: 'hello', game: GAME_ID, proto: PROTOCOL_VERSION, ver: GAME_VERSION, content: CONTENT_HASH, join: 'create', settings: { ...SETTINGS, ...settings }, profile: profile(this.name, carId, this.uid) });
+    this.send({ t: 'hello', game: GAME_ID, proto: PROTOCOL_VERSION, ver: GAME_VERSION, content: CONTENT_HASH, join: 'create', settings: { ...SETTINGS, ...settings }, profile: { ...profile(this.name, carId, this.uid), ...this.looks } });
     await this.waitFor((m) => m.t === 'welcome' || m.t === 'error');
     return this;
   }
 
   async join(roomId: string, code?: string, carId = 'f2002') {
     await this.open();
-    this.send({ t: 'hello', game: GAME_ID, proto: PROTOCOL_VERSION, ver: GAME_VERSION, content: CONTENT_HASH, join: 'join', roomId, code, profile: profile(this.name, carId, this.uid) });
+    this.send({ t: 'hello', game: GAME_ID, proto: PROTOCOL_VERSION, ver: GAME_VERSION, content: CONTENT_HASH, join: 'join', roomId, code, profile: { ...profile(this.name, carId, this.uid), ...this.looks } });
     return this.waitFor((m) => m.t === 'welcome' || m.t === 'error');
   }
 

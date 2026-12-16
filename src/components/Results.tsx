@@ -56,7 +56,7 @@ export default function Results({ result, gain = null, totalCoins, passed, onlin
 
   return (
     <ScreenShell>
-      <div className="mx-auto flex min-h-[100dvh] max-w-3xl flex-col items-center px-4 py-8 sm:px-8">
+      <div className="mx-auto flex min-h-full max-w-3xl flex-col items-center px-4 py-8 sm:px-8 [padding-top:max(2rem,env(safe-area-inset-top))] short:py-4">
         <div className="flex w-full justify-end">
           <CoinBadge coins={totalCoins} />
         </div>

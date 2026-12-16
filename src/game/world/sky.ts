@@ -5,7 +5,9 @@
  */
 import * as THREE from 'three';
 import { makeRng } from '../rng';
+import { firstUse, reflectionShaders } from '../shaders';
 import { lin } from './shared';
+import type { Making } from './steps';
 import type { WorldStyle } from './style';
 
 const VERT = /* glsl */ `
@@ -256,14 +258,19 @@ export class Sky {
     }
   }
 
-  /** paints the sky (again after the graphics chip was lost) and what the cars reflect */
-  paint(renderer: THREE.WebGLRenderer, pmrem: THREE.PMREMGenerator): THREE.Texture {
+  /** paints the sky (again after the graphics chip was lost) and what the cars reflect. `later`: the page goes on meanwhile */
+  *paint(renderer: THREE.WebGLRenderer, pmrem: THREE.PMREMGenerator, later: boolean): Making<THREE.Texture> {
     const scene = new THREE.Scene();
     const dome = new THREE.Mesh(this.box, this.painter);
     dome.frustumCulled = false;
     scene.add(dome);
     const cam = new THREE.CubeCamera(0.1, 10, this.rt);
+    if (later) {
+      yield reflectionShaders(renderer, pmrem, this.lightScene, [scene]);
+      yield* firstUse(renderer);
+    }
     cam.update(renderer, scene);
+    yield;
     this.env?.dispose();
     this.env = pmrem.fromScene(this.lightScene, 0.02, 0.1, 200);
     return this.env.texture;
