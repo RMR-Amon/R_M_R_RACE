@@ -1,18 +1,28 @@
-import { useEffect, useRef, useState, type MutableRefObject } from 'react';
-import { Modal, Page, ScreenShell, TopBar } from '../ui';
+/**
+ * The room before a race. On the left everybody who is in it, each card in the light its player chose; on
+ * the right what will be driven, the own car and the way to invite others. At the bottom: ready, or start.
+ */
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import Icon, { type IconId } from '../Icon';
+import { Modal, Page, ScreenShell, TopBar, TrackThumb } from '../ui';
 import { CarPicture } from '../CarPicture';
+import { PlacePhoto } from '../MapCard';
 import { PlayerCard, PlayerWindow } from '../PlayerCard';
 import { myPhotoSrc, photoSrc } from '../profilePhotos';
-import { ErrorModal, GarageImport, NoticeToasts, PingBadge, RoomSettingsForm, errorText, matchLabel, profileFromSave } from './common';
+import { ErrorModal, GarageImport, NoticeToasts, PingBadge, errorText, profileFromSave } from './common';
+import { MODE_ICON } from '../match';
+import { RoomForm, Seats, matchMap, matchPlace } from './rooms';
 import { CARS, getCar, paintedCar } from '../../data/cars';
+import { getMap } from '../../data/maps';
+import { seasonName } from '../../data/seasons';
 import { stockUp } from '../../game/cars/works';
 import { NET } from '../../net/config';
 import { serviceHost, shareAddress, useRooms } from '../../net/lanService';
-import { LanAddress } from './LanAddress';
+import { LanAddress, copyText } from './LanAddress';
 import { inviteLink } from '../../net/online';
 import { net, useNet } from '../../net/session';
 import { t, useLang } from '../../i18n';
-import type { PlayerInfo, RoomSettings, RoomState } from '../../net/protocol';
+import type { PlayerInfo, RoomState } from '../../net/protocol';
 import type { SaveData } from '../../store/save';
 
 interface Props {
@@ -20,23 +30,24 @@ interface Props {
   update: (fn: (s: SaveData) => SaveData) => void;
   /** left / kicked / room closed: back to the multiplayer menu */
   onExit: () => void;
+  /** the own profile; the place in the room stays */
+  onProfile: () => void;
 }
 
-/** empty places drawn in the player list; more are summed up in one line */
+/** empty places drawn in the player list; more are summed up in one card */
 const SHOWN_FREE_SLOTS = 3;
 
-export default function Lobby({ save, update, onExit }: Props) {
+export default function Lobby({ save, update, onExit, onProfile }: Props) {
   useLang();
   const view = useNet();
   const room = view.room;
   const me = room?.players.find((p) => p.id === view.you);
   const isHost = !!room && room.hostId === view.you;
-  const [confirmClose, setConfirmClose] = useState(false);
+  const [dialog, setDialog] = useState<'close' | 'settings' | 'car' | null>(null);
   /** the player whose window is open, and the card it stands beside */
   const [open, setOpen] = useState<{ id: number; card: HTMLElement } | null>(null);
-  const sendSettings = useRef(() => {});
 
-  // my car / name / driver go to the room whenever they change here or in the garage
+  // my car / name / driver go to the room whenever they change here, in the garage or in the profile
   const lastSent = useRef('');
   useEffect(() => {
     if (view.phase !== 'lobby' || !me) return;
@@ -74,20 +85,19 @@ export default function Lobby({ save, update, onExit }: Props) {
     );
   }
 
+  const leave = () => {
+    net.leave();
+    onExit();
+  };
+
   if (!room || !me || view.phase === 'connecting') {
     return (
       <ScreenShell>
         <div className="grid min-h-full place-items-center p-6 text-center">
           <div className="space-y-4">
-            <div className="mx-auto h-14 w-14 animate-spin rounded-full border-4 border-white/15 border-t-pink-400" />
+            <div className="mx-auto h-14 w-14 animate-spin rounded-full border-4 border-white/15 border-t-brand-400" />
             <div className="font-display text-2xl">{t('mp.connecting')}</div>
-            <button
-              className="btn-ghost"
-              onClick={() => {
-                net.leave();
-                onExit();
-              }}
-            >
+            <button className="btn-ghost" onClick={leave}>
               {t('mp.cancel')}
             </button>
           </div>
@@ -96,64 +106,42 @@ export default function Lobby({ save, update, onExit }: Props) {
     );
   }
 
-  const leave = () => {
-    net.leave();
-    onExit();
-  };
-  const free = Math.max(0, room.settings.maxPlayers - room.players.length);
-  const full = free === 0;
+  const { settings, players } = room;
+  const free = Math.max(0, settings.maxPlayers - players.length);
   /** free places drawn as cards (the last one sums up the rest) */
   const freeShown = Math.min(free, SHOWN_FREE_SLOTS);
   const photoOf = (p: PlayerInfo) => (p.id === view.you ? myPhotoSrc(save.photo) : photoSrc(p.photo, view.photos[p.id]));
   const canKick = (p: PlayerInfo) => isHost && p.id !== view.you;
-  const shown = open && room.players.find((p) => p.id === open.id);
+  const shown = open && players.find((p) => p.id === open.id);
 
   return (
     <ScreenShell
       bar={
         <TopBar
-          title={room.kind === 'quick' ? t('on.quick') : room.settings.name}
-          sub={matchLabel(room.settings)}
+          title={room.kind === 'quick' ? t('on.quick') : settings.name}
+          sub={room.kind ? t('on.title') : t('on.lanLink')}
           onBack={leave}
           backLabel={t('lobby.leave')}
           right={<ConnChip conn={view.conn} rtt={view.rtt} />}
         />
       }
-      foot={
-        <BottomBar
-          room={room}
-          isHost={isHost}
-          ready={me.ready}
-          onClose={() => setConfirmClose(true)}
-          onStart={() => {
-            // what was changed a moment ago counts for this race: the others confirm it first
-            sendSettings.current();
-            net.start();
-          }}
-        />
-      }
+      foot={<BottomBar room={room} isHost={isHost} ready={me.ready} onClose={() => setDialog('close')} />}
     >
-      <Page className="grid gap-5 lg:grid-cols-[1.15fr_1fr]">
-        <section className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="mr-auto font-display text-lg uppercase tracking-wider text-white/80">
-              {t('lobby.title')} · <span className="text-amber-300">{t('lobby.count', { n: room.players.length, max: room.settings.maxPlayers })}</span>
-            </h2>
-            {full && <span className="rounded-full bg-rose-500/25 px-3 py-1 text-xs font-black uppercase tracking-wide text-rose-100 ring-1 ring-rose-400/40">{t('lobby.full')}</span>}
-            {room.code && !room.kind && (
-              <span className="rounded-2xl bg-white/10 px-3 py-1 font-display text-sm ring-1 ring-white/20">
-                🔒 {t('lobby.code')}: <span className="tracking-[0.3em] text-amber-300">{room.code}</span>
-              </span>
-            )}
+      <Page className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.9fr)_minmax(21rem,1fr)] lg:gap-7">
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <h2 className="font-display text-lg uppercase tracking-wide sm:text-xl">{t('lobby.title')}</h2>
+            <Seats n={players.length} max={settings.maxPlayers} />
+            {free === 0 && <span className="rounded-md bg-brand-600 px-2 py-0.5 text-[11px] font-black uppercase tracking-wide">{t('lobby.full')}</span>}
+            <span className="ml-auto text-sm font-bold text-white/55">{t('lobby.readyCount', { n: players.filter((p) => p.ready || p.host).length, max: players.length })}</span>
           </div>
           {/* every player's car, in the order they line up at the start; big rooms get smaller cards */}
-          <div className={`grid gap-2.5 sm:gap-3 ${room.players.length + freeShown > 9 ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-2 sm:grid-cols-3'}`}>
-            {room.players.map((p, i) => (
+          <div className={`grid grid-cols-2 gap-3 sm:gap-4 ${players.length + freeShown > 9 ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}`}>
+            {players.map((p, i) => (
               <PlayerCard
                 key={p.id}
                 player={p}
                 src={photoOf(p)}
-                me={p.id === view.you}
                 dim={p.status !== 'online'}
                 onOpen={(card) => setOpen((o) => (o?.id === p.id ? null : { id: p.id, card }))}
                 corner={<CardCorner player={p} n={i + 1} me={p.id === view.you} canKick={canKick(p)} />}
@@ -166,44 +154,13 @@ export default function Lobby({ save, update, onExit }: Props) {
             ))}
             {free > SHOWN_FREE_SLOTS && <FreeCard text={t('lobby.moreFree', { n: free - (SHOWN_FREE_SLOTS - 1) })} />}
           </div>
-          {room.kind === 'private' && room.code ? <InviteCode code={room.code} /> : room.kind === 'quick' ? <QuickHint /> : <InviteHint />}
         </section>
 
-        <div className="space-y-5">
-          <section className="panel space-y-3 p-4 sm:p-5">
-            <div className="flex items-baseline justify-between gap-2">
-              <h2 className="font-display text-lg uppercase tracking-wider text-white/80">{t('lobby.yourCar')}</h2>
-              <span className="text-xs text-white/50">{t('garage.mine', { n: save.owned.length })}</span>
-            </div>
-            {/* every car the player owns, in a grid that wraps (nothing hidden behind a scroll) */}
-            <div className="grid max-h-[46vh] grid-cols-2 gap-2 overflow-y-auto pr-1 scrollbar-thin sm:grid-cols-3">
-              {CARS.filter((c) => save.owned.includes(c.id)).map((c) => {
-                const car = paintedCar(c, save.paints[c.id]);
-                const active = save.selectedCar === c.id;
-                return (
-                  <button
-                    key={c.id}
-                    onClick={() => update((s) => ({ ...s, selectedCar: c.id }))}
-                    title={car.name}
-                    className={`min-w-0 overflow-hidden rounded-2xl text-left ring-2 transition ${active ? 'bg-white/20 ring-pink-400' : 'bg-white/5 ring-white/10 hover:bg-white/10'}`}
-                  >
-                    <CarPicture car={car} className="aspect-[16/9]" />
-                    <span className="block truncate px-2 py-1.5 font-display text-xs">{car.name}</span>
-                  </button>
-                );
-              })}
-            </div>
-            {!room.kind && me.status !== 'reconnecting' && <GarageImport save={save} compact />}
-          </section>
-
-          <section className="panel space-y-3 p-4 sm:p-5">
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-lg uppercase tracking-wider text-white/80">{t('lobby.settings')}</h2>
-              {!isHost && <span className="text-xs text-white/50">{room.kind === 'quick' ? t('on.autoSettings') : t('lobby.onlyHost')}</span>}
-            </div>
-            <HostSettings key={room.id} room={room} isHost={isHost} sendNow={sendSettings} />
-          </section>
-        </div>
+        <aside className="grid gap-4 sm:grid-cols-2 lg:grid-cols-1">
+          <MatchPanel room={room} onChange={isHost ? () => setDialog('settings') : undefined} />
+          <MyCar save={save} onChange={() => setDialog('car')} onProfile={onProfile} garage={!room.kind && me.status !== 'reconnecting' && save.owned.length < CARS.length} />
+          <Invite room={room} />
+        </aside>
       </Page>
 
       {open && shown && (
@@ -216,8 +173,8 @@ export default function Lobby({ save, update, onExit }: Props) {
             <div className="flex items-center justify-between gap-2">
               <PingBadge ms={shown.ping} />
               {canKick(shown) && (
-                <button onClick={() => net.kick(shown.id)} className="rounded-xl bg-rose-500/20 px-3 py-1.5 text-xs font-black text-rose-100 ring-1 ring-rose-400/40 transition hover:bg-rose-500/40">
-                  ✕ {t('lobby.kick')}
+                <button onClick={() => net.kick(shown.id)} className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500/20 px-3 py-1.5 text-xs font-black text-rose-100 ring-1 ring-rose-400/40 transition hover:bg-rose-500/40">
+                  <Icon id="close" className="h-3.5 w-3.5" bold /> {t('lobby.kick')}
                 </button>
               )}
             </div>
@@ -228,16 +185,32 @@ export default function Lobby({ save, update, onExit }: Props) {
       {view.warn && <WarnToast code={view.warn.code} detail={view.warn.detail} id={view.warn.id} />}
       <NoticeToasts notices={view.notices} />
 
-      {confirmClose && (
-        <Modal onClose={() => setConfirmClose(false)} label={t('lobby.closeConfirm')} className="max-w-sm space-y-4 p-6 text-center">
-          <div className="text-4xl">🚪</div>
+      {dialog === 'settings' && isHost && (
+        <RoomForm
+          title={t('lobby.settings')}
+          action={t('common.save')}
+          value={settings}
+          fallbackName={settings.name}
+          minPlayers={Math.max(NET.MIN_PLAYERS, players.length)}
+          access={!room.kind ? 'lan' : room.lists ? 'online' : 'none'}
+          disabled={room.status !== 'lobby'}
+          onClose={() => setDialog(null)}
+          onSave={(s) => {
+            net.setSettings(s);
+            setDialog(null);
+          }}
+        />
+      )}
+      {dialog === 'car' && <CarPicker save={save} update={update} onClose={() => setDialog(null)} />}
+      {dialog === 'close' && (
+        <Modal onClose={() => setDialog(null)} label={t('lobby.closeConfirm')} className="max-w-sm space-y-5 p-6 text-center">
           <p className="font-display text-xl">{t('lobby.closeConfirm')}</p>
           <div className="grid grid-cols-2 gap-2">
-            <button className="btn-ghost" onClick={() => setConfirmClose(false)}>
+            <button className="btn-ghost" onClick={() => setDialog(null)}>
               {t('mp.cancel')}
             </button>
             <button
-              className="btn-primary"
+              className="btn-primary !px-3 !text-sm"
               onClick={() => {
                 net.closeRoom();
                 onExit();
@@ -252,13 +225,15 @@ export default function Lobby({ save, update, onExit }: Props) {
   );
 }
 
+// ------------------------------------------------------------------------------------------ players
+
 /** over the car on a player's card: the place in the list, the ping and (host) the way out */
 function CardCorner({ player: p, n, me, canKick }: { player: PlayerInfo; n: number; me: boolean; canKick: boolean }) {
   return (
     <>
       <span className="absolute left-1.5 top-1.5 flex items-center gap-1">
-        <span className="rounded-md bg-black/60 px-1.5 py-0.5 font-display text-[11px] tabular-nums text-white/85 ring-1 ring-white/10">#{n}</span>
-        {me && <span className="rounded-md bg-pink-500/80 px-1.5 py-0.5 text-[10px] font-black uppercase">{t('lobby.you')}</span>}
+        <span className="rounded-md bg-black/60 px-1.5 py-0.5 font-display text-[11px] tabular-nums text-white/85 ring-1 ring-white/10">{n}</span>
+        {me && <span className="rounded-md bg-brand-600 px-1.5 py-0.5 text-[10px] font-black uppercase">{t('lobby.you')}</span>}
       </span>
       <span className="absolute right-1.5 top-1.5">
         <PingBadge ms={p.ping} />
@@ -271,9 +246,9 @@ function CardCorner({ player: p, n, me, canKick }: { player: PlayerInfo; n: numb
           }}
           title={t('lobby.kick')}
           aria-label={`${t('lobby.kick')}: ${p.name}`}
-          className="absolute bottom-1.5 right-1.5 grid h-7 w-7 place-items-center rounded-lg bg-black/55 text-xs font-black text-rose-200 ring-1 ring-rose-400/40 transition hover:bg-rose-500/40"
+          className="absolute bottom-1.5 right-1.5 grid h-7 w-7 place-items-center rounded-lg bg-black/55 text-rose-200 ring-1 ring-rose-400/40 transition hover:bg-rose-500/50"
         >
-          ✕
+          <Icon id="close" className="h-3.5 w-3.5" bold />
         </button>
       )}
     </>
@@ -282,64 +257,230 @@ function CardCorner({ player: p, n, me, canKick }: { player: PlayerInfo; n: numb
 
 /** the line under a card: host, ready or not, connection lost */
 function ReadyLine({ player: p }: { player: PlayerInfo }) {
-  const state =
+  const [text, tone, icon]: [string, string, IconId | null] =
     p.status !== 'online'
-      ? { text: t('lobby.reconnecting'), tone: 'animate-pulse bg-amber-400/25 text-amber-100' }
+      ? [t('lobby.reconnecting'), 'animate-pulse bg-amber-400/25 text-amber-100', null]
       : p.host
-        ? { text: `👑 ${t('lobby.hostBadge')}`, tone: 'bg-amber-400/15 text-amber-200' }
+        ? [t('lobby.hostBadge'), 'bg-amber-400/20 text-amber-200', 'crown']
         : p.ready
-          ? { text: `✓ ${t('lobby.ready')}`, tone: 'bg-emerald-400 text-black' }
-          : { text: t('lobby.notReady'), tone: 'bg-white/[0.08] text-white/60' };
-  return <div className={`px-2 py-1 text-center text-[11px] font-black uppercase tracking-wider ${state.tone}`}>{state.text}</div>;
+          ? [t('lobby.ready'), 'bg-emerald-500 text-black', 'check']
+          : [t('lobby.notReady'), 'bg-white/[0.08] text-white/60', null];
+  return (
+    <div className={`flex h-7 shrink-0 items-center justify-center gap-1.5 px-2 text-[11px] font-black uppercase leading-none tracking-wider ${tone}`}>
+      {icon && <Icon id={icon} className="h-3.5 w-3.5" bold />}
+      {text}
+    </div>
+  );
 }
 
 /** an empty place in the room, as tall as a player's card */
 function FreeCard({ text }: { text: string }) {
   return (
-    <div className="flex flex-col overflow-hidden rounded-2xl border-2 border-dashed border-white/10 text-center text-xs text-white/30">
+    <div className="flex flex-col overflow-hidden rounded-2xl border border-dashed border-white/15 bg-white/[0.02] text-center text-xs text-white/35">
       <div className="grid aspect-[16/10] place-items-center">
-        <span className="grid h-10 w-10 place-items-center rounded-2xl bg-white/5 text-xl">＋</span>
+        <span className="grid h-11 w-11 place-items-center rounded-xl bg-white/[0.05]">
+          <Icon id="plus" className="h-6 w-6" />
+        </span>
       </div>
-      <div className="flex min-h-[4.25rem] flex-1 items-center justify-center px-2 pb-2">{text}</div>
+      <div className="flex min-h-[4.9rem] flex-1 items-start justify-center px-2">{text}</div>
     </div>
   );
 }
 
-/** host: edits go to the room a moment after the last one, or at once with `sendNow`; others: read-only */
-function HostSettings({ room, isHost, sendNow }: { room: RoomState; isHost: boolean; sendNow: MutableRefObject<() => void> }) {
-  const [draft, setDraft] = useState<RoomSettings>(room.settings);
-  const timer = useRef(0);
-  /** changed, but not sent yet */
-  const waiting = useRef<RoomSettings | null>(null);
-  useEffect(() => {
-    if (!waiting.current) setDraft(room.settings);
-  }, [room.settings]);
-  const send = () => {
-    clearTimeout(timer.current);
-    if (waiting.current) net.setSettings(waiting.current);
-    waiting.current = null;
-  };
-  const change = (s: RoomSettings) => {
-    setDraft(s);
-    waiting.current = s;
-    clearTimeout(timer.current);
-    timer.current = window.setTimeout(send, 350);
-  };
-  useEffect(() => {
-    sendNow.current = send;
-    return () => clearTimeout(timer.current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  return <RoomSettingsForm compact online={!!room.kind} value={isHost ? draft : room.settings} onChange={change} disabled={!isHost} minPlayers={Math.max(NET.MIN_PLAYERS, room.players.length)} />;
+// ------------------------------------------------------------------------------------------ the match
+
+/** what will be driven: the place, the mode and the rules; the host changes it in a window */
+function MatchPanel({ room, onChange }: { room: RoomState; onChange?: () => void }) {
+  const s = room.settings;
+  const battle = s.mode === 'battle';
+  const facts: [IconId, string, ReactNode][] = [
+    [s.season, t('setup.season'), seasonName(s.season)],
+    battle ? ['clock', t('setup.duration'), t('setup.min', { n: s.minutes })] : ['refresh', t('setup.laps'), s.laps],
+    ['star', t('setup.items'), s.items ? t('common.on') : t('common.off')],
+    ['users', t('mp.maxPlayers'), s.maxPlayers],
+  ];
+  return (
+    <section className="panel overflow-hidden" data-match>
+      <div className="relative h-44 sm:h-48">
+        <PlacePhoto id={matchPlace(s)} />
+        <span className="absolute inset-0 bg-gradient-to-t from-ink-2 via-ink/25 to-ink/30" aria-hidden />
+        {!battle && (
+          <span className="absolute right-3 top-3 grid h-20 w-24 place-items-center rounded-xl bg-black/50 p-1.5 ring-1 ring-white/20 backdrop-blur-[2px]">
+            <TrackThumb map={getMap(s.mapId)} className="h-full w-full" />
+          </span>
+        )}
+        <div className="absolute inset-x-4 bottom-3">
+          <span className="inline-flex items-center gap-1.5 rounded-md bg-brand-600 px-2 py-1 text-xs font-black uppercase tracking-wide">
+            <Icon id={MODE_ICON[s.mode]} className="h-4 w-4" /> {t(`mode.${s.mode}`)}
+          </span>
+          <div className="mt-1.5 truncate font-display text-2xl uppercase leading-tight text-shadow">{matchMap(s)}</div>
+        </div>
+      </div>
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 p-4">
+        {facts.map(([icon, label, value]) => (
+          <div key={label} className="flex min-w-0 items-center gap-2.5">
+            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-white/[0.07] text-brand-300">
+              <Icon id={icon} />
+            </span>
+            <span className="min-w-0 leading-tight">
+              <dt className="truncate text-[11px] text-white/50">{label}</dt>
+              <dd className="truncate font-display text-base">{value}</dd>
+            </span>
+          </div>
+        ))}
+      </dl>
+      <div className="border-t border-white/10 px-4 py-3">
+        {onChange ? (
+          <button onClick={onChange} disabled={room.status !== 'lobby'} data-change-match className="btn-ghost w-full !py-2 !text-sm">
+            <Icon id="settings" className="h-4 w-4" /> {t('lobby.change')}
+          </button>
+        ) : (
+          <p className="text-center text-xs text-white/50">{room.kind === 'quick' ? t('on.autoSettings') : t('lobby.onlyHost')}</p>
+        )}
+      </div>
+    </section>
+  );
 }
 
-/** why the host cannot start yet (the host server checks the same rules) */
+// ------------------------------------------------------------------------------------------ the own car
+
+function MyCar({ save, onChange, onProfile, garage }: { save: SaveData; onChange: () => void; onProfile: () => void; garage: boolean }) {
+  const car = paintedCar(getCar(save.selectedCar), save.paints[save.selectedCar]);
+  return (
+    <section className="panel space-y-3 p-4">
+      <div className="flex items-center gap-3">
+        <CarPicture
+          car={car}
+          fit="contain"
+          className="aspect-[16/10] w-36 shrink-0 rounded-xl"
+          backdrop={`radial-gradient(ellipse 60% 20% at 50% 82%, ${car.color}70, transparent 70%), linear-gradient(180deg, #2a2150, #0f0b22)`}
+        />
+        <div className="min-w-0">
+          <h2 className="kicker !tracking-[0.14em]">{t('lobby.yourCar')}</h2>
+          <div className="mt-1 font-display text-lg leading-tight">{car.name}</div>
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <button onClick={onChange} data-change-car className="btn-ghost !px-2 !py-2 !text-xs">
+          <Icon id="garage" className="h-4 w-4" /> {t('lobby.changeCar')}
+        </button>
+        <button onClick={onProfile} className="btn-ghost !px-2 !py-2 !text-xs">
+          <Icon id="user" className="h-4 w-4" /> {t('menu.profile')}
+        </button>
+      </div>
+      {garage && <GarageImport save={save} compact />}
+    </section>
+  );
+}
+
+/** every car the player owns */
+function CarPicker({ save, update, onClose }: { save: SaveData; update: Props['update']; onClose: () => void }) {
+  return (
+    <Modal onClose={onClose} label={t('lobby.changeCar')} className="max-w-4xl">
+      <header className="sticky top-0 z-10 flex items-center gap-3 border-b border-white/10 bg-ink-2/95 px-4 py-3 backdrop-blur sm:px-6">
+        <h2 className="min-w-0 flex-1 truncate font-display text-xl uppercase sm:text-2xl">{t('lobby.changeCar')}</h2>
+        <span className="text-sm text-white/50">{t('garage.mine', { n: save.owned.length })}</span>
+        <button onClick={onClose} aria-label={t('common.close')} className="icon-btn !h-9 !w-9">
+          <Icon id="close" className="h-4 w-4" />
+        </button>
+      </header>
+      <div className="grid grid-cols-2 gap-2.5 p-4 sm:grid-cols-3 sm:p-6 lg:grid-cols-4" data-car-picker>
+        {CARS.filter((c) => save.owned.includes(c.id)).map((c) => {
+          const active = save.selectedCar === c.id;
+          return (
+            <button
+              key={c.id}
+              title={c.name}
+              aria-pressed={active}
+              onClick={() => {
+                update((s) => ({ ...s, selectedCar: c.id }));
+                onClose();
+              }}
+              className={`min-w-0 overflow-hidden rounded-xl text-left ring-2 transition ${active ? 'bg-brand-600/30 ring-brand-400' : 'bg-white/5 ring-white/10 hover:bg-white/10 hover:ring-white/40'}`}
+            >
+              <CarPicture car={paintedCar(c, save.paints[c.id])} className="aspect-[16/9]" />
+              <span className="flex items-center gap-1.5 px-2.5 py-2 font-display text-xs">
+                <span className="truncate">{c.name}</span>
+                {active && <Icon id="check" className="ml-auto h-4 w-4 text-brand-300" bold />}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </Modal>
+  );
+}
+
+// ------------------------------------------------------------------------------------------ inviting
+
+/** how the others find this room: Quick Play fills itself; a code and a link online; the address in a LAN */
+function Invite({ room }: { room: RoomState }) {
+  if (room.kind === 'quick') {
+    return (
+      <section className="panel flex items-start gap-3 p-4 text-sm text-white/65">
+        <Icon id="globe" className="h-6 w-6 shrink-0 text-brand-300" /> {room.fill ? t('on.fillLobby', { n: room.settings.maxPlayers }) : t('on.quickLobby')}
+      </section>
+    );
+  }
+  return (
+    <section className="panel space-y-3 p-4 sm:col-span-2 lg:col-span-1">
+      <h2 className="font-display text-base uppercase tracking-wide">{t('lobby.inviteTitle')}</h2>
+      {room.kind ? room.code && <InviteCode code={room.code} /> : <InviteLan code={room.code} />}
+    </section>
+  );
+}
+
+/** online room: the code and a link for friends anywhere */
+function InviteCode({ code }: { code: string }) {
+  const [copied, setCopied] = useState<'code' | 'link' | 'failed' | null>(null);
+  const copy = async (what: 'code' | 'link') => {
+    setCopied((await copyText(what === 'code' ? code : inviteLink(code))) ? what : 'failed');
+    window.setTimeout(() => setCopied(null), 2000);
+  };
+  return (
+    <>
+      <p className="text-sm text-white/60">{t('on.inviteHint')}</p>
+      <code className="block select-text rounded-xl bg-black/40 px-3 py-2.5 text-center font-display text-3xl tracking-[0.28em] text-amber-300 ring-1 ring-white/15">{code}</code>
+      <div className="grid grid-cols-2 gap-2">
+        <button onClick={() => void copy('code')} className="btn-ghost !px-2 !py-2 !text-xs">
+          <Icon id="copy" className="h-4 w-4" /> {copied === 'code' ? t('mp.copied') : t('mp.copy')}
+        </button>
+        <button onClick={() => void copy('link')} className="btn-ghost !px-2 !py-2 !text-xs">
+          <Icon id="link" className="h-4 w-4" /> {copied === 'link' ? t('mp.copied') : t('on.copyLink')}
+        </button>
+      </div>
+      {copied === 'failed' && <p className="text-sm text-amber-200">{t('on.copyFailed')}</p>}
+    </>
+  );
+}
+
+function InviteLan({ code }: { code?: string }) {
+  const w = useRooms();
+  // the room may live on another computer than the one this page came from
+  const host = net.host;
+  const address = !host || host === serviceHost() ? shareAddress(w.self) : host;
+  return (
+    <>
+      {code && (
+        <p className="flex items-center gap-2 rounded-xl bg-amber-400/10 px-3 py-2 text-sm font-bold ring-1 ring-amber-300/30">
+          <Icon id="lock" className="h-4 w-4 text-amber-200" /> {t('lobby.code')}: <span className="font-display text-xl tracking-[0.3em] text-amber-300">{code}</span>
+        </p>
+      )}
+      <p className="text-sm text-white/60">{t('lobby.invite')}</p>
+      {address && <LanAddress address={address} />}
+    </>
+  );
+}
+
+// ------------------------------------------------------------------------------------------ the bar at the bottom
+
 /** "Ann, Bob, Cid, Dan +15": a full room's list would fill the bar */
 function names(list: { name: string }[], shown = 4) {
   const head = list.slice(0, shown).map((p) => p.name).join(', ');
   return list.length > shown ? `${head} +${list.length - shown}` : head;
 }
 
+/** why the host cannot start yet (the host server checks the same rules) */
 function startBlocker(room: RoomState): string | null {
   if (room.players.length < NET.MIN_PLAYERS) return t('lobby.needPlayers', { n: NET.MIN_PLAYERS });
   const offline = room.players.filter((p) => p.status !== 'online');
@@ -356,38 +497,32 @@ function startBlocker(room: RoomState): string | null {
   return null;
 }
 
-function BottomBar({ room, isHost, ready, onClose, onStart }: { room: RoomState; isHost: boolean; ready: boolean; onClose: () => void; onStart: () => void }) {
+function BottomBar({ room, isHost, ready, onClose }: { room: RoomState; isHost: boolean; ready: boolean; onClose: () => void }) {
   const blocker = isHost ? startBlocker(room) : null;
   const starting = room.status !== 'lobby';
-  const quick = room.kind === 'quick';
+  const [tone, text]: [string, ReactNode] = starting
+    ? ['animate-pulse font-bold text-amber-200', t('lobby.starting')]
+    : room.kind === 'quick'
+      ? ['', <StartCountdown key="c" startAt={room.startAt} min={room.min ?? NET.MIN_PLAYERS} fill={room.fill ? [room.players.length, room.settings.maxPlayers] : undefined} />]
+      : isHost
+        ? blocker
+          ? ['', blocker]
+          : ['font-bold text-emerald-300', t('lobby.allReady')]
+        : ['', t('lobby.waitHost')];
   return (
-    <div className="flex flex-wrap items-center justify-end gap-3">
-      <div className="mr-auto min-w-0 flex-1 text-sm text-white/65">
-        {starting ? (
-          <span className="animate-pulse font-bold text-amber-200">{t('lobby.starting')}</span>
-        ) : quick ? (
-          <StartCountdown startAt={room.startAt} min={room.min ?? NET.MIN_PLAYERS} />
-        ) : isHost ? (
-          blocker ? <span>⏳ {blocker}</span> : <span className="font-bold text-emerald-300">✓ {t('lobby.allReady')}</span>
-        ) : (
-          <span>{t('lobby.waitHost')}</span>
-        )}
-      </div>
+    <div className="flex items-center justify-end gap-2.5 sm:gap-3">
+      <div className={`mr-auto line-clamp-2 min-w-0 flex-1 text-xs leading-snug text-white/65 sm:text-base ${tone}`}>{text}</div>
       {isHost ? (
         <>
-          <button onClick={onClose} className="btn-ghost !py-2 text-sm">
-            {t('lobby.close')}
+          <button onClick={onClose} aria-label={t('lobby.close')} className="btn-ghost !px-3 !py-2.5 !text-sm sm:!px-4">
+            <Icon id="close" className="h-4 w-4" /> <span className="hidden sm:inline">{t('lobby.close')}</span>
           </button>
-          <button onClick={onStart} disabled={!!blocker || starting} className="btn-primary text-base sm:!px-8 sm:text-xl">
+          <button onClick={() => net.start()} disabled={!!blocker || starting} data-start className="btn-primary sm:!px-10 sm:!text-xl">
             {t('lobby.start')}
           </button>
         </>
       ) : (
-        <button
-          onClick={() => net.setReady(!ready)}
-          disabled={starting}
-          className={ready ? 'btn-ghost text-base sm:text-lg' : 'btn-primary text-base sm:!px-8 sm:text-xl'}
-        >
+        <button onClick={() => net.setReady(!ready)} disabled={starting} data-ready className={ready ? 'btn-ghost' : 'btn-primary sm:!px-10 sm:!text-xl'}>
           {ready ? t('lobby.unready') : t('lobby.readyBtn')}
         </button>
       )}
@@ -396,72 +531,27 @@ function BottomBar({ room, isHost, ready, onClose, onStart }: { room: RoomState;
 }
 
 /** quick play: the server starts the race by itself */
-function StartCountdown({ startAt, min }: { startAt?: number; min: number }) {
+/** `fill`: a room for a set number of players, [here, wanted] */
+function StartCountdown({ startAt, min, fill }: { startAt?: number; min: number; fill?: [number, number] }) {
   const [, tick] = useState(0);
   useEffect(() => {
     const timer = setInterval(() => tick((n) => n + 1), 250);
     return () => clearInterval(timer);
   }, []);
-  if (!startAt) return <span>⏳ {t('on.waitPlayers', { n: min })}</span>;
+  if (!startAt) return <span>{fill ? t('on.waitFill', { n: fill[0], max: fill[1] }) : t('on.waitPlayers', { n: min })}</span>;
   const sec = Math.max(0, Math.ceil((startAt - net.serverNow()) / 1000));
   return (
     <span className="font-display text-lg text-amber-200">
-      🚦 {t('on.startsIn')} <b className="tabular-nums text-white">{sec}</b>
+      {t('on.startsIn')} <b className="tabular-nums text-white">{sec}</b>
     </span>
-  );
-}
-
-function QuickHint() {
-  return <div className="rounded-2xl bg-white/[0.04] px-4 py-3 text-sm text-white/60 ring-1 ring-white/10">🌍 {t('on.quickLobby')}</div>;
-}
-
-/** private online room: the code and a link for friends anywhere */
-function InviteCode({ code }: { code: string }) {
-  const [copied, setCopied] = useState<'code' | 'link' | 'failed' | null>(null);
-  const copy = async (what: 'code' | 'link') => {
-    try {
-      await navigator.clipboard.writeText(what === 'code' ? code : inviteLink(code));
-      setCopied(what);
-    } catch {
-      setCopied('failed');
-    }
-    window.setTimeout(() => setCopied(null), 2000);
-  };
-  return (
-    <div className="space-y-3 rounded-2xl bg-white/[0.04] px-4 py-4 ring-1 ring-white/10">
-      <div className="text-sm text-white/60">🔑 {t('on.inviteHint')}</div>
-      <div className="flex flex-wrap items-center gap-3">
-        <code className="select-text rounded-2xl bg-black/30 px-4 py-2 font-display text-2xl tracking-[0.3em] text-amber-300 ring-1 ring-white/15 sm:text-3xl">{code}</code>
-        <button onClick={() => void copy('code')} className="btn-ghost !py-2 text-sm">
-          📋 {copied === 'code' ? t('mp.copied') : t('mp.copy')}
-        </button>
-        <button onClick={() => void copy('link')} className="btn-ghost !py-2 text-sm">
-          🔗 {copied === 'link' ? t('mp.copied') : t('on.copyLink')}
-        </button>
-      </div>
-      {copied === 'failed' && <p className="text-sm text-amber-200">{t('on.copyFailed')}</p>}
-    </div>
   );
 }
 
 function ConnChip({ conn, rtt }: { conn: string; rtt: number }) {
   if (conn === 'reconnecting') {
-    return <span className="animate-pulse rounded-full bg-amber-400/25 px-3 py-1 text-xs font-bold text-amber-100 ring-1 ring-amber-300/40">{t('on.connLost')}</span>;
+    return <span className="animate-pulse rounded-lg bg-amber-400/25 px-3 py-1 text-xs font-bold text-amber-100 ring-1 ring-amber-300/40">{t('on.connLost')}</span>;
   }
   return <PingBadge ms={rtt} />;
-}
-
-function InviteHint() {
-  const w = useRooms();
-  // the room may live on another computer than the one this page came from
-  const host = net.host;
-  const address = !host || host === serviceHost() ? shareAddress(w.self) : host;
-  return (
-    <div className="space-y-3 rounded-2xl bg-white/[0.04] px-4 py-3 text-sm text-white/60 ring-1 ring-white/10">
-      <div>📶 {t('lobby.invite')}</div>
-      {address && <LanAddress address={address} />}
-    </div>
-  );
 }
 
 function WarnToast({ code, detail, id }: { code: string; detail?: string; id: number }) {
@@ -477,10 +567,7 @@ function WarnToast({ code, detail, id }: { code: string; detail?: string; id: nu
   if (!show) return null;
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-24 z-50 flex justify-center px-4">
-      <div className="animate-pop rounded-2xl bg-rose-600/90 px-4 py-2 text-sm font-bold ring-1 ring-white/30">
-        {errorText(code as never, detail)}
-      </div>
+      <div className="animate-pop rounded-xl bg-rose-600/95 px-4 py-2 text-sm font-bold ring-1 ring-white/30">{errorText(code as never, detail)}</div>
     </div>
   );
 }
-

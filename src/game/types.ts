@@ -3,6 +3,7 @@ import type { AbilityId, PerkId } from './combat/config';
 import type { Scores } from './combat/world';
 import type { Bindings } from './bindings';
 import type { SeasonId } from '../data/seasons';
+import type { CoachHud } from '../data/training';
 
 /** the places: every race map is one, and the battle arena can stand in each of them */
 export type ThemeId = 'tashkent' | 'tokyo' | 'nature' | 'miami' | 'dubai' | 'alpine' | 'la' | 'desert' | 'forest' | 'coast' | 'industrial' | 'snowcity';
@@ -110,6 +111,12 @@ export interface RaceConfig {
   avatar?: string;
   /** the player's keyboard / gamepad bindings (default: DEFAULT_BINDINGS) */
   bindings?: Bindings;
+  /** the player's own best lap here (ms): a faster one is announced on the line */
+  recordLap?: number;
+  /** the training: the chapter it begins with (data/training.ts) */
+  training?: number;
+  /** its last race is driven again: the coach has already said everything */
+  briefed?: boolean;
   /** LAN multiplayer: link to the match on the host (absent in single player) */
   net?: RaceLink;
 }
@@ -193,6 +200,8 @@ export interface HudState {
   lap: number;
   laps: number;
   time: number;
+  /** the player's best lap of this race so far (ms), 0 = none yet */
+  bestLap: number;
   timeLeft: number;
   /** nitro burning: seconds left */
   boost: number;
@@ -206,6 +215,8 @@ export interface HudState {
   standings: StandingRow[];
   message: string;
   messageId: number;
+  /** the training: what the coach says (null in every other race, and when he is done) */
+  coach: CoachHud | null;
   /** LAN multiplayer status (null in single player) */
   net: { waiting: boolean; rtt: number; conn: 'connecting' | 'open' | 'reconnecting' | 'closed'; rxHz: number; txHz: number } | null;
 }
@@ -239,4 +250,8 @@ export interface RaceResult {
   finished?: boolean;
   /** a LAN / online match */
   online?: boolean;
+  /** the player's best lap (ms), 0 without one */
+  bestLap?: number;
+  /** driven by the autopilot of the tests: no results for the rating */
+  assisted?: boolean;
 }

@@ -13,10 +13,14 @@ export const INTRO_FILM = {
   blackBeforeLogo: 0.3,
   /** the last shot fades in */
   logoShot: 9.6,
-  /** the title hits */
-  logo: 9.9,
+  /** the logo flies together over it (components/logoGL.ts): the first of its parts set off… */
+  build: 9.48,
+  /** …and they land on the beats, the music hits on them: the letters from left to right, the flags, the marks */
+  lands: { r1: 10.1, m: 10.5, r2: 10.9, flags: 11.3, marks: 11.5 },
+  /** it is whole: the title hits */
+  logo: 11.7,
   /** the film is over */
-  end: 14.9,
+  end: 15.9,
   /** the titles of the parts: when, how long, whose cars they are (Formula 1 is translated) and which */
   parts: [
     { at: 2.1, len: 1.5, name: '', cars: ['rb19', 'f2004', 'w11'] },

@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { CARS } from '../../src/data/cars';
 import { DEFAULT_LOOK } from '../../src/data/cosmetics';
-import { buildDriver, seatDriver } from '../../src/game/driver';
+import { buildDriver, loadDrivers, seatDriver } from '../../src/game/driver';
 import { buildCar, disposeObject } from '../../src/game/carModel';
 
 const W = 1230;
@@ -32,6 +32,7 @@ grid.position.y = 0.002;
 scene.add(grid);
 
 let car: THREE.Object3D | null = null;
+await loadDrivers([DEFAULT_LOOK]);
 const person = buildDriver(DEFAULT_LOOK);
 person.stand();
 scene.add(person.root);
@@ -61,7 +62,7 @@ const close: [number, number, number, number, number, number][] = [
     disposeObject(car);
   }
   const m = buildCar(def, 'high');
-  const d = buildDriver(DEFAULT_LOOK);
+  const d = buildDriver(DEFAULT_LOOK, { seat: m.seat });
   seatDriver(m, d);
   car = m.root;
   scene.add(car);

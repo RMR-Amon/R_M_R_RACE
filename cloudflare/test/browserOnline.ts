@@ -95,7 +95,8 @@ function serve(dir: string) {
 }
 
 const roomOf = (p: Page) => p.eval<string>(`JSON.parse(sessionStorage.getItem('rmr-lan-session') || '{}').roomId || ''`);
-const name = (p: Page, n: string) => p.type('#mp-name', n);
+/** the code in the host's lobby */
+const CODE = `[...document.querySelectorAll('code')].map(e => e.textContent).find(x => /^[A-Z2-9]{6}$/.test(x))`;
 
 async function main() {
   // the site is built like on Netlify, only with the local backend address
@@ -130,12 +131,15 @@ async function main() {
     check('main menu and single player are unchanged', (await A.hasButton('Story')) && (await A.hasButton('Garage')) && (await A.hasButton('Multiplayer')));
     await A.lowGraphics();
     await A.click('Multiplayer');
+    await A.sayName('Alice');
     await A.waitText('Online: 1', 15000);
-    check('online menu: Quick Play, private room, join, real online counter', (await A.hasButton('Quick Play')) && (await A.hasButton('Private room')) && (await A.hasButton('Join with a code')));
+    check(
+      'online menu: create a room, Quick Play, a code, the list of rooms, real online counter',
+      (await A.hasButton('Create a room')) && (await A.hasButton('Quick Play')) && (await A.has('Join with a code')) && (await A.has('No rooms right now')),
+    );
     const text = await A.eval<string>('document.body.textContent');
     check('no IP addresses, no LAN search, no installer in the online menu', !/\d+\.\d+\.\d+\.\d+|npm start|Setup\.exe|LAN server/i.test(text));
     check('the page only talks to the online service', sockets.every((s) => s.includes(`:${PROXY}/`)), sockets.join(' '));
-    await name(A, 'Alice');
     await A.shot('o1-menu.png');
 
     console.log('\n[2] Quick Play');
@@ -151,9 +155,9 @@ async function main() {
     await B.waitText('Quick race', 20000);
     await B.lowGraphics();
     await B.click('Multiplayer');
+    await B.sayName('Bob');
     await B.waitText('Online: 2', 15000);
     check('the second player is counted', true);
-    await name(B, 'Bob');
     const t0 = Date.now();
     await B.click('Quick Play');
     await B.waitText('Starts in', 15000);
@@ -163,14 +167,15 @@ async function main() {
     await C.waitText('Quick race', 20000);
     await C.lowGraphics();
     await C.click('Multiplayer');
-    await C.waitFor(`!!document.querySelector('#mp-name')`);
-    await name(C, 'Cleo');
-    await C.waitText('Online:', 15000);
-    await C.click('Quick Play');
+    await C.sayName('Cleo');
+    // the waiting lobby is in the list of rooms: one click and the third player is in it
+    await C.waitFor(`document.querySelectorAll('[data-room-list] [data-room]').length === 1`, 15000, 'the waiting lobby in the list');
+    await C.shot('o3a-list.png');
+    await C.click('Join', `document.querySelector('[data-room]')`);
     await C.waitText('Starts in', 15000);
     await A.waitText('Cleo', 6000);
-    check('a third player joins the waiting lobby', (await roomOf(C)) === (await roomOf(A)));
-    check('lobby: ready buttons, no host rights, settings chosen by the server', (await A.hasButton("I'm ready")) && !(await A.hasButton('Start 🏁')) && !(await A.hasButton('Kick')) && (await A.has('Chosen by the server')));
+    check('a third player joins the waiting lobby from the list of rooms', (await roomOf(C)) === (await roomOf(A)));
+    check('lobby: ready buttons, no host rights, settings chosen by the server', (await A.hasButton("I'm ready")) && !(await A.hasButton('Start the race')) && !(await A.hasButton('Kick')) && (await A.has('Chosen by the server')));
     await A.shot('o3-lobby.png');
     for (const p of [A, B, C]) await p.click("I'm ready");
 
@@ -220,7 +225,7 @@ async function main() {
     for (const p of [A, B, C]) await p.eval('window.__game.autopilot = true');
     for (const p of [A, B, C]) await p.waitText('Back to lobby', 280000);
     await A.shot('o6-results.png');
-    const order = (p: Page) => p.eval<string>(`[...document.querySelectorAll('span.block.truncate')].map(e => e.textContent).filter(x => ['Alice','Bob','Cleo'].includes(x)).join(',')`);
+    const order = (p: Page) => p.eval<string>(`[...document.querySelectorAll('[data-result]')].map(e => e.dataset.result).join(',')`);
     const orders = await Promise.all([A, B, C].map(order));
     check('all three see the same server-decided results', orders[0].split(',').length === 3 && orders.every((o) => o === orders[0]), orders[0]);
     for (const p of [A, B]) await p.click('Back to lobby');
@@ -233,24 +238,36 @@ async function main() {
     check('a lonely lobby waits instead of starting', true);
     await C.click('Leave');
 
-    console.log('\n[6] Private room');
-    await A.click('Private room');
-    await A.waitText('Room name');
-    check('online rooms have no public / LAN access switch', !(await A.has('Access')));
-    await A.click('Create room 🚀');
-    await A.waitFor(`/[A-Z2-9]{6}/.test(document.querySelector('code')?.textContent || '')`, 10000, 'room code');
-    const code = await A.eval<string>(`document.querySelector('code').textContent`);
-    check('private room shows its code', /^[A-Z2-9]{6}$/.test(code), code);
+    console.log('\n[6] Rooms of players: open to everybody, or locked');
+    await A.click('Create a room');
+    await A.roomForm([['Max players', '6']]);
+    await A.waitFor(`!!${CODE}`, 10000, 'room code');
+    const aliceRoom = `document.querySelector('[data-room="Alice\\'s room"]')`;
+    await B.waitFor(`!!${aliceRoom}`, 8000, 'the open room in the list');
+    check('an open room is in the list: host, places, map, mode', await B.eval<boolean>(`/Alice/.test(${aliceRoom}.textContent) && /1\/6/.test(${aliceRoom}.textContent) && /Race/.test(${aliceRoom}.textContent)`));
+    await B.shot('o6a-rooms.png');
+    await B.click('Join', aliceRoom);
+    await B.waitText("I'm ready", 10000);
+    await A.waitText('Bob');
+    check('a stranger joins it with one click', (await roomOf(A)) === (await roomOf(B)));
+    await B.click('Leave');
+    await A.waitGone('Bob', 8000);
+    // the host locks it
+    await A.press('[data-change-match]');
+    await A.roomForm([['Access', 'Private']]);
+    await B.waitFor(`!!${aliceRoom}?.querySelector('[title=Private]')`, 8000, 'the lock in the list');
+    const code = await A.eval<string>(CODE);
+    check('a locked room stays in the list with a lock', /^[A-Z2-9]{6}$/.test(code), code);
     await A.shot('o7-private.png');
-    await B.click('Join with a code');
-    await B.waitFor(`!!document.querySelector('#room-code')`);
-    await B.type('#room-code', 'ZZZZZZ');
-    await B.click('Join', `document.querySelector('form')`);
+    await B.click('Join', aliceRoom);
+    await B.waitFor(`!!document.querySelector('[data-modal] input')`, 4000, 'the question for the code');
+    await B.type('[data-modal] input', 'ZZZZZZ');
+    await B.click('Enter', `document.querySelector('[data-modal]')`);
     await B.waitText('no room with this code', 6000);
-    check('wrong code is explained', true);
+    check('it asks for the code; a wrong one is explained', true);
     await B.click('Close');
     await B.type('#room-code', code.toLowerCase());
-    await B.click('Join', `document.querySelector('form')`);
+    await B.click('Join', `document.querySelector('#room-code').closest('form')`);
     await B.waitText("I'm ready", 10000);
     await A.waitText('Bob');
     check('friend joins with the code', (await roomOf(A)) === (await roomOf(B)));
@@ -258,18 +275,19 @@ async function main() {
     const D = await open('D', `http://localhost:${SITE}/?room=${code}`);
     await D.waitFor(`document.querySelector('#room-code')?.value === '${code}'`, 20000, 'code from the link');
     check('an invite link opens the join form with the code', !(await D.eval<string>('location.search')).includes('room='));
+    await D.sayName('Dina');
     await D.waitText('Online:', 10000);
-    await name(D, 'Dina');
-    await D.click('Join', `document.querySelector('form')`);
+    await D.click('Join', `document.querySelector('#room-code').closest('form')`);
     await D.waitText("I'm ready", 10000);
     // the host changes the mode: a private score attack in the arena (before 2.0 this mode was "Battle")
-    await A.click('Score attack', `document.querySelector('fieldset')`);
+    await A.press('[data-change-match]');
+    await A.roomForm([], 'battle');
     // (a change takes everybody's "ready" back: they confirm what they see)
-    for (const p of [B, D]) await p.waitText('⚔️ Oval Arena', 8000);
+    for (const p of [B, D]) await p.waitText('Oval Arena', 8000);
     await B.click("I'm ready");
     await D.click("I'm ready");
     await A.waitText('Everybody is ready', 8000);
-    await A.click('Start 🏁');
+    await A.press('[data-start]');
     for (const p of [A, B]) await p.waitFor(`window.__game && window.__game.phase === 'racing' && window.__game.racers.length === 3`, 60000, 'private race');
     check('the host starts a race with friends', true);
     await A.click('⏸').catch(async () => A.key('keyDown', 'Escape'));

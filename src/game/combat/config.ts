@@ -134,10 +134,10 @@ export const COMBAT_RULES = {
   NITRO: {
     /** forward: a real boost (physics.ts NITRO_TOP / NITRO_PULL) for this long */
     BOOST: 2.6,
-    /** backward: air brake, deceleration (m/s²) for this long; never reverses the car */
+    /** the air brake of builds before 2.3 (backward is a burst now: world.ts BURST): deceleration (m/s²) for this long; never reversed the car */
     BRAKE_DECEL: 24,
     BRAKE_TIME: 0.75,
-    /** the air brake never takes the car below this speed (m/s) */
+    /** it never took the car below this speed (m/s) */
     BRAKE_FLOOR: 8,
   },
 

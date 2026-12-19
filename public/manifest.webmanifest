@@ -1,6 +1,6 @@
 {
-  "name": "R_M_R RACE",
-  "short_name": "R_M_R RACE",
+  "name": "R_M_R",
+  "short_name": "R_M_R",
   "description": "Arcade 3D racing: single player, story, garage, online multiplayer.",
   "start_url": "/",
   "scope": "/",
@@ -12,6 +12,6 @@
   "icons": [
     { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
     { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
-    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]
 }

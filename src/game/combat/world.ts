@@ -239,6 +239,13 @@ export type EventType =
   | 'mineDrop' | 'mineHit' | 'shockField' | 'shockHit' | 'barge' | 'damage' | 'repair' | 'disable'
   | 'recover' | 'nitro' | 'brake' | 'expire' | 'score' | 'overtake' | 'lap' | 'finish';
 
+/**
+ * The nitro used backward: this much of the boost's time, so many times its pull; the perk that was the
+ * soft air brake (`nitroBrakeFloor`) makes it this much harder per step. (Builds before 2.3 had an air brake
+ * there: NITRO.BRAKE_* are its numbers, and stay a part of the rules that this build and those play by.)
+ */
+const BURST = { time: 0.5, pull: 1.45, perk: 0.5 };
+
 export interface CombatEvent {
   /** unique per match; clients drop events they have already seen */
   id: number;
@@ -595,19 +602,13 @@ export class CombatWorld {
         return true;
       }
       case 'nitro': {
-        if (dir > 0) {
-          const t = R.NITRO.BOOST * m.nitroTime;
-          p.boostT = t;
-          p.brakeT = 0;
-          this.emit({ type: 'nitro', src: p.id, dst: p.id, ability: 'nitro', dir, fx: { k: 'boost', t, pull: m.nitroPull } });
-        } else {
-          p.brakeT = R.NITRO.BRAKE_TIME;
-          p.boostT = 0;
-          this.emit({
-            type: 'brake', src: p.id, dst: p.id, ability: 'nitro', dir,
-            fx: { k: 'brake', t: R.NITRO.BRAKE_TIME, decel: R.NITRO.BRAKE_DECEL, floor: R.NITRO.BRAKE_FLOOR * m.nitroBrakeFloor },
-          });
-        }
+        // forward the long boost, backward a burst: shorter and much harder, out of a bend or away from a rival
+        const burst = dir < 0;
+        const t = R.NITRO.BOOST * m.nitroTime * (burst ? BURST.time : 1);
+        const pull = m.nitroPull * (burst ? BURST.pull * (1 + (m.nitroBrakeFloor - 1) * BURST.perk) : 1);
+        p.boostT = t;
+        p.brakeT = 0;
+        this.emit({ type: 'nitro', src: p.id, dst: p.id, ability: 'nitro', dir, fx: { k: 'boost', t, pull } });
         return true;
       }
       case 'shield': {

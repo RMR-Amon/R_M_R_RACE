@@ -1,14 +1,15 @@
 /**
  * Got ready while the player is still looking at the intro or the menu, so that nothing has to be
  * waited for later: the pictures of all cars and the turntable for the garage, the geometry of all cars
- * for the garage and the next race, the voice of the engine the player drives and the fine structure of
- * every ground. Everything slow runs in background threads; what the page has to do itself waits for
+ * for the garage and the next race, the driver, the voice of the engine the player drives and the fine
+ * structure of every ground. Everything slow runs in background threads; what the page has to do itself waits for
  * moments when it has nothing else to do. A race that begins stops all of it: on a weak device it needs
  * every bit of the processor to be there in time (a network match waits 25 seconds for it, no longer).
  */
 import { CARS, getCar, paintedCar } from '../data/cars';
 import { pauseStock, pocket, stockUp } from '../game/cars/works';
 import { audio } from '../game/audio';
+import { loadDrivers } from '../game/driver';
 import { loadBank } from '../game/sound/bank';
 import { prepareDetail } from '../game/world/detail';
 import type { Steps } from '../game/world/steps';
@@ -19,10 +20,10 @@ import { closeShowroom, warmShowroom } from './showroom';
 /** a race is being loaded or driven */
 let racing = false;
 
-/** runs when the page has nothing to do, but not into a race */
-const whenIdle = (run: () => void, timeout: number) => {
-  const go = () => {
-    if (!racing) run();
+/** runs when the page has nothing to do, but not into a race; `quiet`: for how many milliseconds nothing else is due */
+const whenIdle = (run: (quiet: number) => void, timeout: number) => {
+  const go = (d?: IdleDeadline) => {
+    if (!racing) run(d && !d.didTimeout ? d.timeRemaining() : 4);
   };
   if (typeof requestIdleCallback === 'undefined') setTimeout(go, 200);
   else requestIdleCallback(go, { timeout });
@@ -31,16 +32,17 @@ const whenIdle = (run: () => void, timeout: number) => {
 /** work that is not finished yet; after a race it goes on */
 const unfinished = new Set<Steps>();
 
-/** pieces of work, as many as fit into the moments when the page has nothing to do */
+/** pieces of work, as many as fit into the moments when the page has nothing to do; the next frame is never held up for long */
 function idly(steps: Steps) {
   unfinished.add(steps);
-  whenIdle(() => {
-    const end = performance.now() + 8;
-    while (performance.now() < end) {
-      if (!steps.next().done) continue;
-      unfinished.delete(steps);
-      return;
-    }
+  whenIdle((quiet) => {
+    const end = performance.now() + Math.min(8, Math.max(2, quiet - 1));
+    do {
+      if (steps.next().done) {
+        unfinished.delete(steps);
+        return;
+      }
+    } while (performance.now() < end);
     idly(steps);
   }, 3000);
 }
@@ -64,6 +66,7 @@ export function preloadGame(save: SaveData) {
   stockUp(byNeed(save), save.quality);
   whenIdle(() => void warmShowroom({ car, driver: save.driver, view: 'car', helmet: false, quality: garageQuality(save) }, () => racing).catch(() => undefined), 2500);
   whenIdle(() => void loadBank(save.selectedCar, 'full').catch(() => undefined), 4000);
+  whenIdle(() => void loadDrivers([save.driver]), 4000);
   if (once) return;
   once = true;
   idly(prepareDetail());

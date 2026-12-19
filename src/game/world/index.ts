@@ -9,13 +9,14 @@ import { damp } from '../rng';
 import type { Track } from '../track';
 import type { Quality, ThemeId } from '../types';
 import { Bake } from './bake';
-import { detailTexture, wavesTexture } from './detail';
+import { detailTexture, ringsTexture, wavesTexture } from './detail';
 import { Flora } from './flora';
 import { Sectors } from './kit';
 import { HALF, Land } from './land';
 import { Lights } from './lights';
 import { Materials } from './materials';
 import { furnish, signsOf } from './places';
+import { Rain } from './rain';
 import { RoadBuilder, type RoadParts } from './road';
 import { worldUniforms, type WorldUniforms } from './shared';
 import { Site } from './site';
@@ -54,12 +55,16 @@ export class World {
   private lights!: Lights;
   private bake!: Bake;
   private weather!: WeatherFx;
+  /** a wet season: what falls, splashes and shines (null in every other one) */
+  rain: Rain | null = null;
   private road!: RoadParts;
   private readonly textures: THREE.Texture[] = [];
   private readonly near: { mesh: THREE.Mesh; x: number; z: number; r: number }[] = [];
   private readonly solid: THREE.BufferGeometry[] = [];
   private readonly level: THREE.BufferGeometry[] = [];
   private readonly lit = { sun: 1, sky: 1, lamp: 0 };
+  /** the light of the sky without lightning */
+  private readonly ambient = new THREE.Vector3();
   private shade = 1;
 
   constructor(
@@ -84,12 +89,15 @@ export class World {
     yield;
     yield* this.land.build();
     const bakeSize = quality === 'high' && !mobile ? 4096 : 2048;
-    this.bake = new Bake(bakeSize, HALF);
+    this.bake = new Bake(bakeSize, HALF, style.weather === 'rain');
     this.u = worldUniforms(style, this.land.waterY, this.bake.area);
+    this.ambient.copy(this.u.uAmbSky.value);
     const detail = yield* detailTexture(quality === 'low' ? 2 : 8);
     yield;
-    const waves = wavesTexture();
+    const waves = yield* wavesTexture();
     yield;
+    const rings = style.weather === 'rain' ? yield* ringsTexture() : null;
+    if (rings) this.textures.push(rings);
     const depth = this.land.depthTexture();
     this.textures.push(detail, waves, depth);
     this.u.tDetail.value = detail;
@@ -119,6 +127,7 @@ export class World {
       { lap: track.length, grid: cars > 15 ? 8.5 : cars > 8 ? 9.5 : 11, jump: g ? [g.rampStart, g.rampEnd, g.gapStart, g.gapEnd] : [-999, -999, -999, -999], oval: oval ? [oval.a, oval.b] : [1, 1] },
       sides,
       !!this.land.sea,
+      rings,
     );
     this.flora = new Flora(this.mats, quality === 'high' ? 1 : 0.75);
     const site = new Site(track, this.land, kit, this.flora, this.lights, style, this.walls.signs, defs, map.seed, amount);
@@ -166,6 +175,10 @@ export class World {
       this.weather.mesh.layers.set(1);
       this.group.add(this.weather.mesh);
     }
+    if (style.weather === 'rain') {
+      this.rain = new Rain(style, this.u, this.bake.height.texture, waves, amount * (mobile ? 0.55 : 1));
+      this.group.add(this.rain.group);
+    }
 
     // ---- light for the cars
     const sun = (this.sun = new THREE.DirectionalLight(style.night ? '#e6e9ff' : style.sun, style.sunPower * Math.PI));
@@ -211,11 +224,13 @@ export class World {
       const w = windAt(this.map.seed, raceTime);
       u.uWind.value.set(w.x, w.z, 0.5 + w.force);
     } else u.uWind.value.z = style.season === 'autumn' ? 0.6 : 0.3;
-    this.sky.update(t, height);
     camera.updateMatrixWorld();
+    const flash = this.rain?.flash ?? 0;
+    this.sky.update(t, height, flash);
+    u.uFlash.value = flash;
+    u.uAmbSky.value.copy(this.ambient).multiplyScalar(1 + 2.4 * flash);
     this.flora.update(camera);
     for (const n of this.near) n.mesh.visible = Math.hypot(n.x - camera.position.x, n.z - camera.position.z) < NEAR + n.r * 0.4;
-    this.weather.move(speed.x, speed.y, speed.z);
 
     // the cars have the light of the place where the player drives
     const l = this.bake.at(player.x, player.z, this.lit);
@@ -224,7 +239,8 @@ export class World {
     this.open += (l.sky - this.open) * k;
     // at night the light of the street lamps comes from behind and above: the paint of the cars stays visible
     this.sun.intensity = style.night ? 1.3 + 1.1 * l.lamp : style.sunPower * Math.PI * (0.12 + 0.88 * this.shade);
-    this.scene.environmentIntensity = style.night ? 2 + 0.8 * l.lamp : 0.4 + 0.6 * this.open + 0.4 * l.lamp;
+    this.scene.environmentIntensity = (style.night ? 2 + 0.8 * l.lamp : 0.4 + 0.6 * this.open + 0.4 * l.lamp) * (1 + 1.4 * flash);
+    this.rain?.update(t, dt, camera, speed, height, player, this.open);
 
     const d = u.uSunDir.value;
     const s = this.sun;
@@ -247,6 +263,6 @@ export class World {
   dispose() {
     for (const t of this.textures) t.dispose();
     // (a race that was left while it was loading has only some of these)
-    for (const d of [this.sky, this.mats, this.walls, this.flora, this.bake, this.weather, this.road] as ({ dispose(): void } | undefined)[]) d?.dispose();
+    for (const d of [this.sky, this.mats, this.walls, this.flora, this.bake, this.weather, this.rain, this.road] as ({ dispose(): void } | null | undefined)[]) d?.dispose();
   }
 }

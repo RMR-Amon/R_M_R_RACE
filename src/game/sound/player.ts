@@ -3,6 +3,7 @@ import { characterOf, type Character } from './character';
 import { compressorFlutter, exhaustShot, valveHiss } from './effects';
 import { speedGains, type Voice } from './synth';
 import { voiceOf } from './voices';
+import { madeOnce, type Making, type Once, type Steps } from '../world/steps';
 
 /**
  * One running engine in an audio context: the loops of its voice (bank.ts), turned at the speed of the
@@ -42,12 +43,18 @@ interface Kit {
   flutter: AudioBuffer;
   noise: AudioBuffer;
 }
-const kits = new Map<number, Kit>();
+/** the short sounds, one set for all engines (of an audio context with this rate) */
+const kits = new Map<number, Once<Kit>>();
+function kit(rate: number) {
+  let k = kits.get(rate);
+  if (!k) kits.set(rate, (k = madeOnce(() => makeKit(rate))));
+  return k;
+}
+const kitOf = (rate: number) => kit(rate).now();
+/** made ahead a piece at a time while the player is still in the menu (audio.ts) */
+export const prepareKit = (rate: number): Steps => kit(rate).ahead();
 
-/** the short sounds, one set for all engines */
-function kitOf(rate: number): Kit {
-  const had = kits.get(rate);
-  if (had) return had;
+function* makeKit(rate: number): Making<Kit> {
   const buf = (d: Float32Array) => {
     const b = new AudioBuffer({ numberOfChannels: 1, length: d.length, sampleRate: rate });
     b.copyToChannel(d, 0);
@@ -59,14 +66,19 @@ function kitOf(rate: number): Kit {
     s = (Math.imul(s, 1103515245) + 12345) & 0x7fffffff;
     noise[i] = s / 0x3fffffff - 1;
   }
-  const kit: Kit = {
-    shots: [0.1, 0.45, 0.9].map((size, k) => [0, 1, 2].map((i) => buf(exhaustShot(rate, k * 10 + i + 1, size)))),
-    hiss: buf(valveHiss(rate, 1)),
-    flutter: buf(compressorFlutter(rate, 1)),
-    noise: buf(noise),
-  };
-  kits.set(rate, kit);
-  return kit;
+  yield;
+  const shots: AudioBuffer[][] = [];
+  for (const [k, size] of [0.1, 0.45, 0.9].entries()) {
+    const row: AudioBuffer[] = [];
+    for (let i = 0; i < 3; i++) {
+      row.push(buf(exhaustShot(rate, k * 10 + i + 1, size)));
+      yield;
+    }
+    shots.push(row);
+  }
+  const hiss = buf(valveHiss(rate, 1));
+  yield;
+  return { shots, hiss, flutter: buf(compressorFlutter(rate, 1)), noise: buf(noise) };
 }
 
 export class EngineSound {

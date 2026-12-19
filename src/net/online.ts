@@ -14,7 +14,7 @@ import { GAME_ID, GAME_VERSION, ONLINE, ONLINE_PROTOCOL, WS_PING, WS_PONG } from
 import { CONTENT_HASH } from './compat';
 import { onlineVersionFatal, type OnlineVersionFatal } from './versionCheck';
 import { lanMode } from './lanService';
-import type { ErrorCode, MmClientMsg, MmServerMsg, RoomSettings } from './protocol';
+import type { ErrorCode, LobbyInfo, MmClientMsg, MmServerMsg, QuickSize, RoomSettings } from './protocol';
 
 const RAW = ((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_MULTIPLAYER_URL ?? '').trim();
 
@@ -69,6 +69,28 @@ function playerId(): string {
   return memoryPid;
 }
 
+// ---------------------------------------------------------------------------- Quick Play size
+
+const SIZE_KEY = 'rmr-quick-size';
+
+/** how many players this browser asked Quick Play for last time (0 = any number) */
+export function quickSize(): number {
+  try {
+    const n = Number(localStorage.getItem(SIZE_KEY));
+    return Number.isInteger(n) && n >= 0 && n <= 99 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function rememberQuickSize(n: number) {
+  try {
+    localStorage.setItem(SIZE_KEY, String(n));
+  } catch {
+    /* storage blocked: asked again next time */
+  }
+}
+
 // ---------------------------------------------------------------------------- invite links
 
 export const inviteLink = (code: string) => `${location.origin}${location.pathname}?room=${code}`;
@@ -110,9 +132,17 @@ export interface OnlineView {
   error: { code: ErrorCode | 'onlineUnreachable' | OnlineVersionFatal; id: number; detail?: string } | null;
   /** a seat was found: the menu takes it with takeMatch() */
   match: { roomId: string; ticket: string } | null;
+  /** this server sends a list of all rooms */
+  lists: boolean;
+  /** the list; null = not here yet */
+  lobbies: LobbyInfo[] | null;
+  /** Quick Play can be asked for a number of players, and how many wait for each (servers before 2.3: null) */
+  sizes: QuickSize[] | null;
+  /** the number of players of the current search (0 = any) */
+  size: number;
 }
 
-const IDLE: OnlineView = { state: 'connecting', players: null, searching: 0, min: 2, max: 8, phase: 'idle', since: 0, error: null, match: null };
+const IDLE: OnlineView = { state: 'connecting', players: null, searching: 0, min: 2, max: 8, phase: 'idle', since: 0, error: null, match: null, lists: false, lobbies: null, sizes: null, size: 0 };
 const BACKOFF = [1000, 2000, 4000, 8000, 15000];
 /** these answers end the connection for good: retrying would not help */
 const FINAL: ErrorCode[] = ['version', 'badOrigin', 'replaced'];
@@ -198,7 +228,7 @@ class OnlineService {
     }, ONLINE.CONNECT_TIMEOUT_MS);
     ws.onopen = () => {
       this.heard = performance.now();
-      this.send({ t: 'hello', game: GAME_ID, proto: ONLINE_PROTOCOL, ver: GAME_VERSION, content: CONTENT_HASH, pid: playerId() });
+      this.send({ t: 'hello', game: GAME_ID, proto: ONLINE_PROTOCOL, ver: GAME_VERSION, content: CONTENT_HASH, pid: playerId(), lists: true });
     };
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return;
@@ -221,7 +251,7 @@ class OnlineService {
     if (this.v.phase === 'creating' || this.v.phase === 'joining') {
       this.set({ phase: 'idle', error: { code: 'onlineUnreachable', id: ++this.errorId } });
     }
-    if (this.v.state !== 'limit') this.set({ state: this.attempt ? 'offline' : 'connecting', players: null });
+    if (this.v.state !== 'limit') this.set({ state: this.attempt ? 'offline' : 'connecting', players: null, lobbies: null });
     void this.diagnose();
     this.retry = window.setTimeout(() => this.open(), BACKOFF[Math.min(this.attempt++, BACKOFF.length - 1)]);
   }
@@ -266,11 +296,14 @@ class OnlineService {
         clearTimeout(this.openTimer);
         this.attempt = 0;
         this.limited = false;
-        this.set({ state: 'online', players: m.online, searching: m.searching, min: m.min, max: m.max });
+        this.set({ state: 'online', players: m.online, searching: m.searching, min: m.min, max: m.max, lists: !!m.lists, sizes: m.sizes?.length ? m.sizes : null });
         // the connection broke during a search: back into the queue
-        if (first && this.v.phase === 'searching') this.send({ t: 'find' });
+        if (first && this.v.phase === 'searching') this.send(this.findMsg(this.v.size));
         return;
       }
+      case 'lobbies':
+        this.set({ lobbies: m.list });
+        return;
       case 'match':
         this.set({ phase: 'idle', match: { roomId: m.roomId, ticket: m.ticket } });
         return;
@@ -316,14 +349,26 @@ class OnlineService {
     this.set({ phase, since: performance.now(), error: null, match: null });
   }
 
-  quickPlay() {
-    this.begin('searching', { t: 'find' });
+  private findMsg(size: number): MmClientMsg {
+    return size ? { t: 'find', size } : { t: 'find' };
   }
-  createPrivate(settings: RoomSettings) {
+
+  /** `size`: players wanted in the race; 0 = any number (a server that cannot choose ignores it) */
+  quickPlay(size = 0) {
+    const n = this.v.sizes?.some((s) => s.n === size) ? size : 0;
+    if (this.v.sizes) rememberQuickSize(n);
+    this.begin('searching', this.findMsg(n));
+    if (this.v.phase === 'searching') this.set({ size: n });
+  }
+  create(settings: RoomSettings) {
     this.begin('creating', { t: 'create', settings });
   }
   joinPrivate(code: string) {
     this.begin('joining', { t: 'join', code });
+  }
+  /** a room of the list */
+  enter(room: string) {
+    this.begin('joining', { t: 'enter', room });
   }
   cancel() {
     this.send({ t: 'cancel' });

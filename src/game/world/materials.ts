@@ -93,7 +93,9 @@ void main() {
 // ------------------------------------------------------------------ plants
 
 /** layers of plant shapes: wood, leaves (frayed at their edges), feathers of a palm, plain colour of the shape */
-export const PLANT = { wood: 0, leaf: 1, feather: 2, plain: 3 } as const;
+export const PLANT = { wood: 0, leaf: 1, feather: 2, plain: 3, person: 4 } as const;
+/** people: numbers that tell the shader what it draws (they are the brightness of a plant's inside, too), and their shoulders (m) */
+export const PERSON = { clothes: 245, skin: 247, hair: 249, shoulder: 1.4 } as const;
 
 const PLANT_VERT = /* glsl */ `
 ${DECL}${HAZE}
@@ -110,7 +112,19 @@ flat varying float vLayer;
 varying float vSnow;
 void main() {
   float c = cos(iLook.x), s = sin(iLook.x);
-  vec3 p = position * iPos.w * vec3(iLook.z, 1.0, iLook.z);
+  vec3 p = position;
+  #ifndef DEPTH
+  // people: two of five stand there and watch, the others wave and jump
+  if (info.x > 3.5) {
+    float calm = step(iLook.y, 0.4);
+    float beat = uTime * (4.2 + 2.6 * iLook.y) + iLook.y * 60.0;
+    float arm = info.z / 255.0 * (p.y - ${PERSON.shoulder.toFixed(1)});
+    p.x += arm * (1.0 - calm) * (0.34 * sin(beat) + 0.12 * sign(p.x));
+    p.y += (1.0 - calm) * 0.13 * max(0.0, sin(beat * 1.5)) - calm * arm * 1.85;
+    p.x *= 1.0 - 0.16 * calm * step(0.01, arm);
+  }
+  #endif
+  p *= iPos.w * vec3(iLook.z, 1.0, iLook.z);
   p = vec3(p.x * c + p.z * s, p.y, -p.x * s + p.z * c);
   vec3 n = normalize(vec3(normal.x * c + normal.z * s, normal.y, -normal.x * s + normal.z * c));
   float h = info.w / 255.0 * ${OPEN_HEIGHT}.0 * iPos.w;
@@ -121,7 +135,7 @@ void main() {
   // the whole plant leans with the gusts, its leaves tremble
   float gust = 0.55 + 0.45 * sin(uTime * 1.3 + (w.x + w.z) * 0.045 + iLook.y * 4.0);
   w.xz += uWind.xy * uWind.z * gust * h * h * 0.006 * info.z / 255.0;
-  if (info.x > 0.5) w += n * sin(uTime * (2.2 + uWind.z * 3.0) + dot(position, vec3(2.1, 1.7, 2.6)) + iLook.y * 20.0) * 0.05 * uWind.z * iPos.w;
+  if (info.x > 0.5 && info.x < 2.5) w += n * sin(uTime * (2.2 + uWind.z * 3.0) + dot(position, vec3(2.1, 1.7, 2.6)) + iLook.y * 20.0) * 0.05 * uWind.z * iPos.w;
   // leaves: light comes around and through them, the inside of the crown stays dark
   float l = dot(n, uSunDir);
   bool leaf = info.x > 0.5 && info.x < 2.5;
@@ -139,6 +153,17 @@ void main() {
   vTint = toLinear(tint.rgb);
   if (leaf) vTint *= toLinear(iTint) * 1.9;
   else if (info.x > 2.5) vTint = mix(vTint, toLinear(iTint), tint.a);
+  if (info.x > 3.5 && info.y < ${PERSON.clothes + 1}.0 && tint.a < 0.5) {
+    // dark trousers, jeans, light ones
+    float what = fract(iLook.y * 5.17);
+    vTint = what > 0.55 ? vec3(0.05, 0.085, 0.17) : what < 0.18 ? vec3(0.24, 0.19, 0.12) : vTint;
+  } else if (info.x > 3.5 && info.y > ${PERSON.clothes + 1}.0) {
+    float who = fract(iLook.y * 7.31);
+    vec3 skin = mix(vec3(1.0), vec3(0.3, 0.22, 0.18), smoothstep(0.55, 0.95, who));
+    // dark, brown, fair hair; or a cap in the colour of the coat
+    vec3 hair = mix(vec3(0.012, 0.009, 0.007), vec3(0.16, 0.085, 0.035), smoothstep(0.3, 0.0, who));
+    vTint = info.y < ${PERSON.skin + 1}.0 ? vTint * skin : fract(iLook.y * 13.7) > 0.72 ? toLinear(iTint) : hair;
+  }
   vSnow = uSnow * smoothstep(leaf ? 0.05 : 0.45, leaf ? 0.65 : 0.8, n.y) * (info.x > 2.5 ? 0.0 : 0.92);
   vN = n;
   vRay = ray;
@@ -359,7 +384,7 @@ export class Materials {
   readonly height: THREE.ShaderMaterial;
   private readonly blank = one();
 
-  constructor(style: WorldStyle, shared: WorldUniforms, walls: THREE.Texture, waves: THREE.Texture, depthMap: THREE.Texture, marks: RoadMarks, sides: THREE.Texture | null, sea: boolean) {
+  constructor(style: WorldStyle, shared: WorldUniforms, walls: THREE.Texture, waves: THREE.Texture, depthMap: THREE.Texture, marks: RoadMarks, sides: THREE.Texture | null, sea: boolean, rings: THREE.Texture | null) {
     const night: Record<string, string> = style.night ? { NIGHT: '' } : {};
     const lit: Record<string, string> = style.lights > 0 ? { LIT: '' } : {};
     const litter = style.litter ?? ['#000000', '#000000'];
@@ -385,6 +410,7 @@ export class Materials {
     this.cover = make(GROUND_VERT, GROUND_FRAG, ground, { OPEN: '' });
     const shine: Record<string, string> = style.wet > 0 || style.snow > 0 ? { SHINE: '' } : {};
     if (sides && 'SHINE' in shine) shine.SIDES = '';
+    if (rings) shine.RAIN = '';
     this.road = make(
       ROAD_VERT,
       ROAD_FRAG,
@@ -411,6 +437,7 @@ export class Materials {
         uHeadPower: { value: 0 },
         tWaves: { value: waves },
         tSide: { value: sides },
+        tRings: { value: rings },
       },
       shine,
     );

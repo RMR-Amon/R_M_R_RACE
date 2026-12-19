@@ -32,6 +32,7 @@ import { pickupSpots } from '../../src/game/combat/view';
 import { ABILITY_IDS, type AbilityId } from '../../src/game/combat/config';
 import type { CombatEvent } from '../../src/game/combat/world';
 import { Bot, SETTINGS, check, drive, profile, results, sleep, startMatch, until } from './harness';
+import { testRatingServer } from './ratingRules';
 
 setLogLevel((process.env.RMR_LOG as 'info') ?? 'warn');
 
@@ -771,6 +772,35 @@ async function testRobustness(srv: RunningServer) {
   h.close();
 }
 
+async function testRating(srv: RunningServer) {
+  console.log('\n[6b] The rating of this network');
+  // asked by a page that another computer of this network serves
+  await testRatingServer(check, `http://127.0.0.1:${srv.port}/api/rating`, 'http://192.168.1.50:47800');
+  const website = await fetch(`http://127.0.0.1:${srv.port}/api/rating?board=all`, { headers: { origin: 'https://example.org' } });
+  check('a website gets no answer from here', website.status === 403);
+
+  // it outlives the server
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rmr-rating-'));
+  const ratingFile = path.join(dir, 'data', 'rating.json');
+  const ask = async (s: RunningServer, init?: RequestInit) => (await (await fetch(`http://127.0.0.1:${s.port}/api/rating${init ? '' : '?board=race/miami/easy'}`, init)).json()) as { rows?: { name: string; v: number }[] };
+  const open = () => startServer({ port: 47890, udpPort: 47891, host: '127.0.0.1', ratingFile });
+  try {
+    let s = await open();
+    await ask(s, { method: 'POST', body: JSON.stringify({ key: 'ab'.repeat(16), who: { name: 'Dana', level: 1, avatar: '' }, runs: [{ b: 'race/miami/easy', v: 71_000, at: Date.now() }] }) });
+    await s.close();
+    s = await open();
+    const kept = (await ask(s)).rows;
+    check('results are still there after the server was started again', kept?.length === 1 && kept[0].name === 'Dana' && kept[0].v === 71_000, JSON.stringify(kept));
+    await s.close();
+    fs.writeFileSync(ratingFile, '{ "people": [[');
+    s = await open();
+    check('a damaged file does not stop the server, and is kept aside', (await ask(s)).rows?.length === 0 && fs.readdirSync(path.dirname(ratingFile)).some((f) => f.includes('damaged')));
+    await s.close();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 async function testBrowserSession(srv: RunningServer) {
   console.log('\n[7] Browser session code (src/net) against the real host');
   const store = new Map<string, string>();
@@ -848,6 +878,7 @@ const main = async () => {
     await testCombat(srv);
     await testReconnect(srv);
     await testRobustness(srv);
+    await testRating(srv);
     await testBrowserSession(srv);
     await testBrowserFirst();
   } finally {

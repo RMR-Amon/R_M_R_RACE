@@ -41,15 +41,34 @@ export function compiled(r: THREE.WebGLRenderer, what: THREE.Object3D, camera: T
 }
 
 /**
- * The shader of the shadows in `scene`. three.js makes the material for them itself, when it draws the first
- * one; a material like it has the same shader. (It has to stay: without any user a shader is thrown away.)
+ * Makes the programs of `what` a part of it at a time: making them is work for the page too (all of a race
+ * take a weak device a sixth of a second). The chip finishes them in the background, `compiled` waits for that.
+ * `target`: what will be drawn into.
+ */
+export function* compiling(r: THREE.WebGLRenderer, what: THREE.Object3D, camera: THREE.Camera, scene: THREE.Scene, target: THREE.WebGLRenderTarget | null): Steps {
+  for (const part of [...what.children]) {
+    const before = r.getRenderTarget();
+    r.setRenderTarget(target);
+    r.compile(part, camera, scene);
+    r.setRenderTarget(before);
+    yield;
+  }
+}
+
+/**
+ * The shaders of the shadows in `scene`: of what is solid, of people (they have bones) and of their hair
+ * (see-through between the strands). three.js makes the materials for them itself, when it draws the first
+ * ones; materials like them have the same shaders. (They have to stay: without any user a shader is thrown away.)
  */
 export function shadowShader(r: THREE.WebGLRenderer, camera: THREE.Camera, scene: THREE.Scene): Promise<void> {
   const before = r.getRenderTarget();
   const plain = new THREE.WebGLRenderTarget(1, 1);
   r.setRenderTarget(plain);
-  const caster = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.BackSide }));
-  const done = compiled(r, caster, camera, scene);
+  const none = new THREE.BufferGeometry();
+  const solid = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.BackSide });
+  const hair = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide, map: new THREE.Texture(), alphaTest: 0.5 });
+  const casters = new THREE.Group().add(new THREE.Mesh(none, solid), new THREE.SkinnedMesh(none, solid), new THREE.Mesh(none, hair));
+  const done = compiled(r, casters, camera, scene);
   r.setRenderTarget(before);
   plain.dispose();
   return done;

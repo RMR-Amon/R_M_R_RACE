@@ -3,8 +3,10 @@ import { Game, type MirrorViews } from '../game/engine';
 import { COMBAT_RULES } from '../game/combat/config';
 import { ABILITY_INFO, abilityName, abilityUse } from '../game/combat/info';
 import AbilityIcon from './AbilityIcon';
-import { DEFAULT_BINDINGS, keyLabel, padLabel, type Bindings } from '../game/bindings';
+import { DEFAULT_BINDINGS, keyLabel, padLabel, type Action, type Bindings } from '../game/bindings';
 import { getCar } from '../data/cars';
+import { getMap, mapName } from '../data/maps';
+import { lapText } from '../data/rating';
 import { t, useLang } from '../i18n';
 import type { BodyType, CombatHud, FeedItem, HudState, RaceConfig, RaceResult, SlotHud, StandingRow } from '../game/types';
 import type { FireDir, Input } from '../game/input';
@@ -12,7 +14,10 @@ import type { TouchControlsMode } from '../store/save';
 import { standingsWindow } from '../game/standingsWindow';
 import { nextFrame } from '../game/frame';
 import { FullscreenButton } from './ui';
+import Icon from './Icon';
 import { RaceLoading } from './RaceLoading';
+import { CoachPraise, CoachTalk, CoachTask, LESSON_KEYS, partOf, type Device } from './Coach';
+import { EXAM } from '../data/training';
 
 interface Props {
   config: RaceConfig;
@@ -26,6 +31,9 @@ interface Props {
   /** phones / tablets: ◀ ▶ buttons or a steering wheel */
   touchControls: TouchControlsMode;
   onTouchControls: (m: TouchControlsMode) => void;
+  /** the training: a chapter is done (true: for the first time); its last chapter begins */
+  onTrained?: (chapter: number) => boolean;
+  onExam?: () => void;
 }
 
 const fmtTime = (t: number) => {
@@ -66,6 +74,8 @@ export default function RaceScreen({
   onRestart,
   touchControls,
   onTouchControls,
+  onTrained,
+  onExam,
 }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const minimap = useRef<HTMLCanvasElement>(null);
@@ -74,8 +84,6 @@ export default function RaceScreen({
   const mirrorRight = useRef<HTMLDivElement>(null);
   const toggleMirrorsRef = useRef(onToggleMirrors);
   toggleMirrorsRef.current = onToggleMirrors;
-  const mirrorsRef = useRef(mirrors);
-  mirrorsRef.current = mirrors;
   const gameRef = useRef<Game | null>(null);
   /** the loading screen: 'on' while the race is built, 'leaving' while it fades out, 'failed' when it cannot be built */
   const [loading, setLoading] = useState<'on' | 'leaving' | 'off' | 'failed'>('on');
@@ -85,9 +93,27 @@ export default function RaceScreen({
   const pausedRef = useRef(false);
   const finishRef = useRef(onFinish);
   finishRef.current = onFinish;
+  const trainedRef = useRef({ onTrained, onExam });
+  trainedRef.current = { onTrained, onExam };
+  const [prize, setPrize] = useState(false);
   const touch = useIsTouch();
+  const [fingers] = useState(() => typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches);
   const short = useShortScreen();
   useLang();
+
+  // the training: the coach talks, shows a part of the screen, or watches an exercise
+  const coach = hud?.coach ?? null;
+  const talking = !!coach && (coach.state === 'read' || coach.state === 'over');
+  const part = coach ? partOf(coach) : null;
+  /** nothing but the picture and the card of the coach */
+  const bare = talking && !part;
+  /** in the lessons the screen shows what has been explained, and no places: nobody races */
+  const lesson = coach && coach.chapter < EXAM ? coach : null;
+  const tour = lesson?.lesson === 'hud';
+  const begun = !lesson || lesson.chapter > 0 || tour;
+  const mirrorsNow = talking ? part === 'mirrors' : mirrors && begun;
+  const mirrorsRef = useRef(mirrorsNow);
+  mirrorsRef.current = mirrorsNow;
 
   useEffect(() => {
     const views: MirrorViews = { left: mirrorLeft.current!, rear: mirrorRear.current!, right: mirrorRight.current! };
@@ -110,6 +136,8 @@ export default function RaceScreen({
             setPaused(pausedRef.current);
           },
           onToggleMirrors: () => toggleMirrorsRef.current(),
+          onChapter: (n) => setPrize(trainedRef.current.onTrained?.(n) ?? false),
+          onExam: () => trainedRef.current.onExam?.(),
         },
         views,
         mirrorsRef.current,
@@ -143,8 +171,8 @@ export default function RaceScreen({
   }, [paused]);
 
   useEffect(() => {
-    gameRef.current?.setMirrors(mirrors);
-  }, [mirrors]);
+    gameRef.current?.setMirrors(mirrorsNow);
+  }, [mirrorsNow]);
 
   const battle = config.mode.kind === 'battle';
   /** combat race and score attack are decided by the score, the race by the finishing order */
@@ -155,6 +183,14 @@ export default function RaceScreen({
   const live = !!hud && hud.phase !== 'intro';
   const input = gameRef.current?.input ?? null;
   const selectSlot = (i: number) => input?.selectSlot(i);
+  const bindings = config.bindings ?? DEFAULT_BINDINGS;
+  const device: Device = { kind: input?.gamepad ? 'pad' : touch && fingers ? 'touch' : 'keys', bindings, steering: touchControls };
+  /** the buttons an exercise needs */
+  const needed = coach?.state === 'try' ? LESSON_KEYS[coach.lesson] : undefined;
+  const coachDoes = (what: 'again' | 'skip') => {
+    gameRef.current?.coach?.[what]();
+    setPaused(false);
+  };
 
   return (
     <div className="relative h-[100dvh] w-full touch-none select-none overflow-hidden bg-black">
@@ -187,8 +223,10 @@ export default function RaceScreen({
       {/* -------- top HUD */}
       <div className={`pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between gap-2 p-2 sm:p-4 [padding-top:max(0.5rem,env(safe-area-inset-top))] ${live ? '' : 'invisible'}`}>
         <div className="flex min-w-0 flex-col gap-2">
-          {hud && <PlaceBox hud={hud} battle={battle} byScore={byScore} />}
-          {c && <Feed items={c.feed} max={short ? 2 : 4} />}
+          {hud && !bare && (!lesson || tour) && <PlaceBox hud={hud} battle={battle} byScore={byScore} record={config.recordLap} />}
+          {/* (the task of a lesson stands here on a phone held upright) */}
+          {lesson && !tour && <div className="h-20 sm:hidden short:hidden" />}
+          {c && !bare && <Feed items={c.feed} max={short ? 2 : 4} />}
         </div>
 
         <div className="flex flex-col items-end gap-2">
@@ -200,12 +238,12 @@ export default function RaceScreen({
                 <button
                   onClick={onToggleMirrors}
                   title={t('hud.mirrors')}
-                  className={`hud-btn grid place-items-center rounded-xl text-base ring-1 ${mirrors ? 'bg-sky-500/40 ring-sky-300/60' : 'bg-black/45 ring-white/15'}`}
+                  className={`hud-btn grid place-items-center rounded-xl ring-1 ${mirrors ? 'bg-sky-500/40 ring-sky-300/60' : 'bg-black/45 ring-white/15'}`}
                 >
-                  🪞
+                  <Icon id="mirror" />
                 </button>
-                <button onClick={onToggleSound} className="hud-btn grid place-items-center rounded-xl bg-black/45 text-base ring-1 ring-white/15">
-                  {muted ? '🔇' : '🔊'}
+                <button onClick={onToggleSound} aria-label={t('settings.sound')} className="hud-btn grid place-items-center rounded-xl bg-black/45 ring-1 ring-white/15">
+                  <Icon id={muted ? 'muted' : 'sound'} />
                 </button>
                 <FullscreenButton className="hud-btn grid place-items-center rounded-xl bg-black/45 text-base text-white ring-1 ring-white/15" />
               </>
@@ -220,22 +258,23 @@ export default function RaceScreen({
           </div>
           {/* a phone held sideways: the list stands beside the map, below it is the thumb on the gas */}
           <div className={short && touch ? 'flex flex-row-reverse items-start gap-2' : 'flex flex-col items-end gap-2'}>
-            <div className="rounded-2xl bg-black/35 p-1 ring-1 ring-white/15 sm:p-1.5">
+            <div data-coach="map" className={`rounded-2xl bg-black/35 p-1 ring-1 ring-white/15 sm:p-1.5 ${bare || !begun ? 'invisible' : ''}`}>
               <canvas ref={minimap} className="minimap" />
             </div>
-            {hud && <Leaderboard rows={hud.standings} short={short} touch={touch} />}
+            {hud && !bare && (!lesson || tour) && <Leaderboard rows={hud.standings} short={short} touch={touch} />}
           </div>
         </div>
       </div>
 
       {/* -------- top centre: rear-view camera + side mirrors, lock-on warning */}
-      <div className="pointer-events-none absolute left-1/2 top-2 flex -translate-x-1/2 flex-col items-center gap-1.5 sm:top-3 sm:gap-2 [padding-top:env(safe-area-inset-top)]">
+      <div className="pointer-events-none absolute inset-x-0 top-2 flex flex-col items-center gap-1.5 sm:top-3 sm:gap-2 [padding-top:env(safe-area-inset-top)]">
         {/* during the intro the frames are laid out but invisible: the engine sizes and draws the mirror views before the countdown */}
-        <div className={`flex items-start gap-1.5 sm:gap-2.5 ${!mirrors ? 'hidden' : live ? '' : 'invisible'}`}>
+        <div data-coach="mirrors" className={`flex items-start gap-1.5 sm:gap-2.5 ${!mirrorsNow ? 'hidden' : live ? '' : 'invisible'}`}>
           <MirrorFrame ref={mirrorLeft} className="mirror-side mt-1" />
           <MirrorFrame ref={mirrorRear} label={t('hud.rear')} className="mirror-rear" />
           <MirrorFrame ref={mirrorRight} className="mirror-side mt-1" />
         </div>
+        {coach?.state === 'try' && <CoachTask coach={coach} device={device} onAgain={() => coachDoes('again')} onSkip={() => coachDoes('skip')} />}
         {c?.incoming && live && <LockWarning {...c.incoming} />}
         {c && c.rocket !== null && live && <OwnRocket left={c.rocket} />}
       </div>
@@ -245,13 +284,13 @@ export default function RaceScreen({
         <div
           className={`pointer-events-none absolute z-10 flex flex-col items-center gap-1.5 ${
             touch ? 'speedo-touch left-1/2 -translate-x-1/2' : 'bottom-4 left-1/2 -translate-x-1/2 sm:bottom-5'
-          } ${live ? '' : 'invisible'}`}
+          } ${live && !bare ? '' : 'invisible'}`}
         >
           {touch && <Speedo hud={hud} touch />}
-          <CombatBar c={c} touch={touch} short={short} bindings={config.bindings ?? DEFAULT_BINDINGS} pad={!!input?.gamepad} onSelect={selectSlot} />
+          {begun && <CombatBar c={c} touch={touch} short={short} bindings={bindings} pad={!!input?.gamepad} onSelect={selectSlot} hint={coach?.state === 'try' && coach.lesson === 'slots' ? 2 : -1} />}
         </div>
       )}
-      {hud && !touch && (
+      {hud && !touch && !bare && (
         <div className="pointer-events-none absolute bottom-5 right-5 text-right">
           <Speedo hud={hud} touch={false} />
         </div>
@@ -260,10 +299,10 @@ export default function RaceScreen({
       {/* -------- intro: drivers walk to their cars */}
       {hud?.phase === 'intro' && (
         <>
-          <div className="pointer-events-none absolute inset-x-0 top-[18%] flex justify-center px-4">
-            <span className="animate-pop rounded-2xl bg-black/50 px-5 py-2 text-center font-display text-2xl text-white text-outline ring-1 ring-white/20 sm:px-6 sm:py-3 sm:text-5xl short:text-3xl">
-              {t('hud.ready')}
-            </span>
+          {/* like the caption of a broadcast: below, where it hides nobody's face */}
+          <div className="pointer-events-none absolute bottom-[11.5vh] left-4 max-w-[70vw] animate-fadeIn sm:left-10">
+            <div className="kicker text-[10px] sm:text-xs">{mapName(getMap(config.mapId))}</div>
+            <div className="mt-1 border-l-4 border-brand-400 pl-3 font-display text-lg leading-tight text-white text-shadow sm:text-3xl short:text-xl">{t('hud.ready')}</div>
           </div>
           <div className="pointer-events-none absolute inset-x-0 top-0 h-[9vh] bg-black" />
           <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[9vh] bg-black" />
@@ -277,7 +316,7 @@ export default function RaceScreen({
       )}
 
       {/* -------- countdown + toasts */}
-      {hud && hud.phase === 'countdown' && hud.countdown > 0 && (
+      {hud && hud.phase === 'countdown' && hud.countdown > 0 && !talking && (
         <div className="pointer-events-none absolute inset-0 grid place-items-center">
           <span key={hud.countdown} className="animate-pop font-display text-[clamp(4.5rem,24vmin,12rem)] leading-none text-white text-outline">
             {hud.countdown}
@@ -289,26 +328,47 @@ export default function RaceScreen({
       {/* -------- multiplayer: waiting for the other players to load / connection trouble */}
       {netHud?.waiting && hud?.phase === 'countdown' && (
         <div className="pointer-events-none absolute inset-0 grid place-items-center">
-          <span className="animate-pulse rounded-2xl bg-black/55 px-5 py-3 text-center font-display text-xl text-white ring-1 ring-white/20 sm:text-3xl">
-            ⏳ {t('hud.waiting')}
+          <span className="flex animate-pulse items-center gap-3 rounded-2xl bg-black/55 px-5 py-3 text-center font-display text-xl text-white ring-1 ring-white/20 sm:text-3xl">
+            <Icon id="clock" className="h-6 w-6 sm:h-8 sm:w-8" /> {t('hud.waiting')}
           </span>
         </div>
       )}
       {netHud?.conn === 'reconnecting' && (
         <div className="pointer-events-none absolute inset-x-0 top-[38%] flex justify-center px-4">
-          <span className="animate-pulse rounded-2xl bg-amber-500/90 px-4 py-2 text-center font-display text-base text-black ring-2 ring-white/70 sm:text-xl">
-            📡 {t('hud.reconnecting')}
+          <span className="flex animate-pulse items-center gap-2.5 rounded-2xl bg-amber-500/90 px-4 py-2 text-center font-display text-base text-black ring-2 ring-white/70 sm:text-xl">
+            <Icon id="lan" bold className="h-5 w-5 sm:h-6 sm:w-6" /> {t('hud.reconnecting')}
           </span>
         </div>
       )}
 
       {/* -------- touch controls */}
-      {touch && gameRef.current && (
+      {touch && gameRef.current && !talking && (
         <TouchControls
           input={gameRef.current.input}
           mode={touchControls}
           slot={c && c.abilities ? c.slots[c.selected] ?? null : null}
+          fires={!lesson || lesson.chapter > 1}
+          hint={needed}
         />
+      )}
+
+      {/* -------- the training: the coach's card, his praise, and black while the cars are put into place */}
+      {coach && (
+        <>
+          {talking && (
+            <CoachTalk
+              coach={coach}
+              device={device}
+              prize={prize}
+              paused={paused}
+              onNext={() => gameRef.current?.coach?.next()}
+              onSkip={() => gameRef.current?.coach?.skip()}
+              onLeave={onExit}
+            />
+          )}
+          {coach.state === 'done' && <CoachPraise lesson={coach.lesson} />}
+          <div className={`pointer-events-none absolute inset-0 z-[35] bg-black transition-opacity duration-200 ${coach.dark ? '' : 'opacity-0'}`} />
+        </>
       )}
 
       {/* -------- pause */}
@@ -317,8 +377,15 @@ export default function RaceScreen({
           <div className="panel w-full max-w-sm animate-pop space-y-3 p-5 text-center sm:p-6">
             <h2 className="font-display text-4xl">{t('pause.title')}</h2>
             <button onClick={() => setPaused(false)} className="btn-primary w-full">{t('pause.resume')}</button>
-            {!online && <button onClick={onRestart} className="btn-ghost w-full">{t('pause.restart')}</button>}
-            <button onClick={onExit} className="btn-ghost w-full">{online ? t('pause.leaveMatch') : t('pause.menu')}</button>
+            {coach ? (
+              <>
+                {coach.state === 'try' && <button onClick={() => coachDoes('again')} className="btn-ghost w-full">{t('tr.retry')}</button>}
+                {coach.state !== 'over' && lesson && <button onClick={() => coachDoes('skip')} className="btn-ghost w-full">{t('tr.skip')}</button>}
+              </>
+            ) : (
+              !online && <button onClick={onRestart} className="btn-ghost w-full">{t('pause.restart')}</button>
+            )}
+            <button onClick={onExit} className="btn-ghost w-full">{online ? t('pause.leaveMatch') : t(config.training === undefined ? 'pause.menu' : 'tr.toMenu')}</button>
             {touch && (
               <div className="space-y-2 pt-1 text-left">
                 <div className="grid grid-cols-2 gap-2">
@@ -326,24 +393,24 @@ export default function RaceScreen({
                     <button
                       key={m}
                       onClick={() => onTouchControls(m)}
-                      className={`rounded-2xl px-3 py-2.5 text-center text-sm font-bold ring-2 transition ${
+                      className={`flex items-center justify-center gap-2 rounded-2xl px-3 py-2.5 text-sm font-bold ring-2 transition ${
                         touchControls === m ? 'bg-white/20 ring-pink-400' : 'bg-white/5 ring-white/10'
                       }`}
                     >
-                      {m === 'arrows' ? '◀ ▶' : '🛞'} {t(m === 'arrows' ? 'settings.touchArrows' : 'settings.touchWheel')}
+                      {m === 'arrows' ? '◀ ▶' : <Icon id="race" />} {t(m === 'arrows' ? 'settings.touchArrows' : 'settings.touchWheel')}
                     </button>
                   ))}
                 </div>
                 <div className="grid grid-cols-3 gap-2">
                   <button
                     onClick={onToggleMirrors}
-                    className={`rounded-2xl py-2.5 text-xl ring-2 ${mirrors ? 'bg-sky-500/35 ring-sky-300/60' : 'bg-white/5 ring-white/10'}`}
+                    className={`grid place-items-center rounded-2xl py-2.5 ring-2 ${mirrors ? 'bg-sky-500/35 ring-sky-300/60' : 'bg-white/5 ring-white/10'}`}
                     aria-label={t('hud.mirrors')}
                   >
-                    🪞
+                    <Icon id="mirror" className="h-6 w-6" />
                   </button>
-                  <button onClick={onToggleSound} className="rounded-2xl bg-white/5 py-2.5 text-xl ring-2 ring-white/10" aria-label="sound">
-                    {muted ? '🔇' : '🔊'}
+                  <button onClick={onToggleSound} className="grid place-items-center rounded-2xl bg-white/5 py-2.5 ring-2 ring-white/10" aria-label={t('settings.sound')}>
+                    <Icon id={muted ? 'muted' : 'sound'} className="h-6 w-6" />
                   </button>
                   <FullscreenButton className="grid place-items-center rounded-2xl bg-white/5 py-2.5 text-xl text-white ring-2 ring-white/10" />
                 </div>
@@ -375,17 +442,17 @@ function NetChip({ rtt, conn, rx, tx }: { rtt: number; conn: string; rx: number;
   const tone = bad ? 'bg-amber-500/60 ring-amber-200/70' : rtt < 0 || rtt > 150 ? 'bg-rose-500/45 ring-rose-300/50' : rtt > 60 ? 'bg-amber-400/40 ring-amber-200/50' : 'bg-emerald-500/35 ring-emerald-300/50';
   return (
     <span className={`hud-btn grid w-auto place-items-center rounded-xl px-2 font-mono text-[10px] font-bold ring-1 sm:text-xs ${tone}`} style={{ width: 'auto' }}>
-      {bad ? '📡' : `${Math.max(0, rtt)}ms`}
+      {bad ? <Icon id="lan" bold className="h-4 w-4" /> : `${Math.max(0, rtt)}ms`}
       {!bad && <span className="hidden font-normal opacity-80 sm:inline">↓{rx}/s ↑{tx}/s</span>}
     </span>
   );
 }
 
 /** place (or score), lap / time left, race time, the score and the running combo */
-function PlaceBox({ hud, battle, byScore }: { hud: HudState; battle: boolean; byScore: boolean }) {
+function PlaceBox({ hud, battle, byScore, record }: { hud: HudState; battle: boolean; byScore: boolean; record?: number }) {
   const c = hud.combat;
   return (
-    <div className="w-fit rounded-2xl bg-black/45 px-2.5 py-1.5 ring-1 ring-white/15 sm:px-4 sm:py-2 short:px-2.5 short:py-1">
+    <div data-coach="place" className="w-fit rounded-2xl bg-black/45 px-2.5 py-1.5 ring-1 ring-white/15 sm:px-4 sm:py-2 short:px-2.5 short:py-1">
       {battle ? (
         <div className="flex items-baseline gap-2">
           <span className="font-display text-2xl tabular-nums text-amber-300 sm:text-5xl short:text-3xl">{hud.points}</span>
@@ -396,14 +463,28 @@ function PlaceBox({ hud, battle, byScore }: { hud: HudState; battle: boolean; by
           <span className="font-display text-3xl leading-none text-white sm:text-6xl short:text-3xl">{hud.place}</span>
           <span className="font-display text-base text-white/60 sm:text-2xl short:text-lg">/{hud.total}</span>
           {/* in a combat race the score decides the place: show it right next to it */}
-          {byScore && <span className="ml-2 font-display text-lg tabular-nums text-amber-300 sm:text-2xl short:text-lg">⭐ {hud.points}</span>}
+          {byScore && (
+            <span className="ml-2 flex items-center gap-1 font-display text-lg tabular-nums text-amber-300 sm:text-2xl short:text-lg">
+              <Icon id="star" bold className="h-[.8em] w-[.8em]" /> {hud.points}
+            </span>
+          )}
         </div>
       )}
-      <div className="mt-0.5 text-[11px] font-bold uppercase tracking-wider text-white/70 sm:text-sm short:text-[11px]">
-        {battle ? `⏱ ${fmtTime(hud.timeLeft).slice(0, -3)}` : t('hud.lap', { lap: hud.lap, laps: hud.laps })}
+      <div className="mt-0.5 flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-white/70 sm:text-sm short:text-[11px]">
+        {battle && <Icon id="clock" className="h-[1.15em] w-[1.15em]" />}
+        {battle ? fmtTime(hud.timeLeft).slice(0, -3) : t('hud.lap', { lap: hud.lap, laps: hud.laps })}
       </div>
       {!battle && <div className="font-mono text-[11px] text-white/60 sm:text-sm short:text-[11px]">{fmtTime(hud.time)}</div>}
-      {!byScore && c.abilities && <div className="font-display text-xs tabular-nums text-amber-200/90 sm:text-sm">⭐ {hud.points}</div>}
+      {!battle && !byScore && (hud.bestLap || record) && (
+        <div className="whitespace-nowrap text-[10px] font-bold text-white/60 sm:text-xs short:text-[10px]">
+          {t(hud.bestLap ? 'hud.bestLap' : 'hud.record')} <span className="font-mono text-amber-200">{lapText(hud.bestLap || record!)}</span>
+        </div>
+      )}
+      {!byScore && c.abilities && (
+        <div className="flex items-center gap-1 font-display text-xs tabular-nums text-amber-200/90 sm:text-sm">
+          <Icon id="star" bold className="h-[.9em] w-[.9em]" /> {hud.points}
+        </div>
+      )}
       {c.combo > 0 && (
         <div key={c.combo} className="mt-1 w-fit animate-pop rounded-full bg-gradient-to-r from-amber-400 to-pink-500 px-2 py-0.5 font-display text-[11px] text-black sm:text-sm">
           {t('hud.combo', { m: c.comboMul.toFixed(1) })}
@@ -462,7 +543,7 @@ function Leaderboard({ rows, short, touch }: { rows: StandingRow[]; short: boole
   const me = rows.findIndex((r) => r.isPlayer);
   const shown = short ? standingsWindow(rows.length, me, 4, 1) : touch ? standingsWindow(rows.length, me, 6, 2) : standingsWindow(rows.length, me);
   return (
-    <div className={`overflow-hidden rounded-2xl bg-black/55 ring-1 ring-white/10 ${short ? 'w-40' : 'w-48 sm:w-60'}`}>
+    <div data-coach="list" className={`overflow-hidden rounded-2xl bg-black/55 ring-1 ring-white/10 ${short ? 'w-40' : 'w-48 sm:w-60'}`}>
       {shown.map((i, k) => {
         if (i < 0) {
           return (
@@ -487,8 +568,12 @@ function Leaderboard({ rows, short, touch }: { rows: StandingRow[]; short: boole
                 <span className="truncate" style={{ color: s.isPlayer ? undefined : `color-mix(in srgb, ${s.color} 45%, white)` }}>
                   {s.name}
                 </span>
-                {s.offline && <span title={t('hud.offline')}>📡</span>}
-                {s.finished && <span>🏁</span>}
+                {s.offline && (
+                  <span title={t('hud.offline')} className="text-amber-300">
+                    <Icon id="lan" bold className="h-3.5 w-3.5" />
+                  </span>
+                )}
+                {s.finished && <Icon id="flag" className="h-3.5 w-3.5" />}
               </span>
               {/* health, with the shield drawn over it */}
               <span className="relative mt-0.5 block h-1 w-full overflow-hidden rounded-full bg-white/15">
@@ -541,7 +626,7 @@ function OwnRocket({ left }: { left: number }) {
 function Speedo({ hud, touch }: { hud: HudState; touch: boolean }) {
   const c = hud.combat;
   return (
-    <div className={touch ? 'text-center' : 'text-right'}>
+    <div data-coach="speed" className={touch ? 'text-center' : 'text-right'}>
       <div className={`flex items-baseline gap-1 ${touch ? 'justify-center' : 'justify-end'}`}>
         <span data-speed className={`font-display tabular-nums text-outline ${touch ? 'text-3xl short:text-3xl' : 'text-4xl sm:text-6xl short:text-4xl'} ${hud.boost > 0 ? 'text-amber-300' : 'text-white'}`}>
           {hud.speedKmh}
@@ -555,7 +640,7 @@ function Speedo({ hud, touch }: { hud: HudState; touch: boolean }) {
       </div>
       {hud.difficulty === 'impossible' && (
         <div className={`mb-1 text-xs font-black uppercase tracking-wider ${hud.mistakes > 3 ? 'text-rose-400' : 'text-white/80'}`}>
-          😈 {t('hud.mistakes', { n: hud.mistakes })}
+          {t('hud.mistakes', { n: hud.mistakes })}
         </div>
       )}
       <div className={`flex flex-wrap gap-1.5 text-xs font-bold ${touch ? 'justify-center' : 'justify-end'}`}>
@@ -580,6 +665,7 @@ function CombatBar({
   bindings,
   pad,
   onSelect,
+  hint,
 }: {
   c: CombatHud;
   touch: boolean;
@@ -587,6 +673,8 @@ function CombatBar({
   bindings: Bindings;
   pad: boolean;
   onSelect: (i: number) => void;
+  /** the slot the coach asks for */
+  hint: number;
 }) {
   const hp = Math.max(0, Math.min(1, c.hp / c.hpMax));
   const sh = c.shieldMax > 0 ? Math.max(0, Math.min(1, c.shield / c.shieldMax)) : 0;
@@ -596,7 +684,7 @@ function CombatBar({
   return (
     <div className="flex flex-col items-center gap-1">
       {/* health */}
-      <div className={`${barW} rounded-full bg-black/55 p-[3px] ring-1 ring-white/20`} title={t('hud.health')}>
+      <div data-coach="health" className={`${barW} rounded-full bg-black/55 p-[3px] ring-1 ring-white/20`} title={t('hud.health')}>
         <div className="relative h-2.5 overflow-hidden rounded-full bg-white/10 sm:h-3">
           <div
             className={`absolute inset-y-0 left-0 rounded-full transition-[width] duration-200 ${
@@ -627,10 +715,10 @@ function CombatBar({
 
       {/* the three slots */}
       {c.abilities && (
-        <>
+        <div data-coach="slots" className="flex flex-col items-center gap-1">
           <div className="pointer-events-auto mt-1 flex items-end gap-1.5 sm:gap-2">
             {c.slots.map((s, i) => (
-              <Slot key={i} slot={s} index={i} selected={i === c.selected} dir={c.dir} touch={touch} onSelect={() => onSelect(i)} />
+              <Slot key={i} slot={s} index={i} selected={i === c.selected} dir={c.dir} touch={touch} onSelect={() => onSelect(i)} hint={i === hint} />
             ))}
           </div>
           {sel && !short && (
@@ -646,13 +734,13 @@ function CombatBar({
               {t('hud.keys', { prev: key('slotPrev'), next: key('slotNext'), flip: key('flip'), use: key('use') })}
             </div>
           )}
-        </>
+        </div>
       )}
     </div>
   );
 }
 
-function Slot({ slot, index, selected, dir, touch, onSelect }: { slot: SlotHud | null; index: number; selected: boolean; dir: 1 | -1; touch: boolean; onSelect: () => void }) {
+function Slot({ slot, index, selected, dir, touch, onSelect, hint }: { slot: SlotHud | null; index: number; selected: boolean; dir: 1 | -1; touch: boolean; onSelect: () => void; hint: boolean }) {
   const info = slot ? ABILITY_INFO[slot.ability] : null;
   const waiting = !!slot && slot.wait > 0.05;
   const size = touch ? 'h-12 w-12 text-2xl short:h-11 short:w-11' : 'h-14 w-14 text-3xl sm:h-16 sm:w-16 sm:text-4xl';
@@ -667,7 +755,7 @@ function Slot({ slot, index, selected, dir, touch, onSelect }: { slot: SlotHud |
       title={slot ? `${abilityName(slot.ability)} — ${abilityUse(slot.ability, dir)}${slot.oldest ? ` · ${t('hud.replaceNext')}` : ''}` : t('hud.empty')}
       className={`relative grid ${size} place-items-center rounded-2xl ring-[3px] transition ${
         selected ? 'z-10 scale-110 bg-white/25 ring-yellow-300' : slot ? 'bg-black/45 ring-white/25' : 'border-2 border-dashed border-white/25 bg-black/25 ring-transparent'
-      }`}
+      } ${hint ? 'tc-hint' : ''}`}
       style={selected && info ? { boxShadow: `0 0 22px ${info.color}` } : undefined}
     >
       {slot ? <AbilityIcon id={slot.ability} className="h-[82%] w-[82%]" dim={waiting} /> : <span className="text-base text-white/30">{index + 1}</span>}
@@ -713,24 +801,30 @@ function Slot({ slot, index, selected, dir, touch, onSelect }: { slot: SlotHud |
 }
 
 function Toast({ text, id }: { text: string; id: number }) {
+  // (a second line: the time of a lap)
+  const [head, more] = text.split('\n');
   const [visible, setVisible] = useState(false);
   useEffect(() => {
     if (!id) return;
     setVisible(true);
-    const t = setTimeout(() => setVisible(false), 1600);
+    const t = setTimeout(() => setVisible(false), more ? 2600 : 1600);
     return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
   if (!visible || !text) return null;
   return (
     <div className="pointer-events-none absolute inset-x-0 top-[26%] flex justify-center px-4">
       <span key={id} className="animate-pop rounded-2xl bg-black/50 px-4 py-1.5 text-center font-display text-xl text-white text-outline ring-1 ring-white/20 sm:px-5 sm:py-2 sm:text-4xl short:text-2xl">
-        {text}
+        {head}
+        {more && <span className="block text-base tabular-nums text-amber-300 sm:text-2xl short:text-lg">{more}</span>}
       </span>
     </div>
   );
 }
 
 type Ctl = 'left' | 'right' | 'gas' | 'brake' | 'fireFwd' | 'fireBack';
+/** the button on the screen that does it */
+const TOUCH_FOR: Partial<Record<Action, Ctl>> = { throttle: 'gas', brake: 'brake', drift: 'brake', left: 'left', right: 'right', useFwd: 'fireFwd', useBack: 'fireBack' };
 const CTL_SLOP = 12; // px around a button that still counts as pressing it (fingers are not precise)
 /** the wheel turns this far each way (degrees) for full steering lock */
 const WHEEL_LOCK = 110;
@@ -748,7 +842,8 @@ const WHEEL_DEAD_R = 0.2;
  * it is lifted), and the browser never turns a press into scrolling, zooming, a long-press menu or
  * text selection.
  */
-function TouchControls({ input, mode, slot }: { input: Input; mode: TouchControlsMode; slot: SlotHud | null }) {
+function TouchControls({ input, mode, slot, fires, hint }: { input: Input; mode: TouchControlsMode; slot: SlotHud | null; /** the two ability buttons are there */ fires: boolean; /** what an exercise needs: these buttons light up */ hint?: readonly Action[] }) {
+  const lit = new Set(hint?.map((a) => TOUCH_FOR[a]));
   const layer = useRef<HTMLDivElement>(null);
   const wheelRef = useRef<HTMLDivElement>(null);
   const [held, setHeld] = useState<ReadonlySet<Ctl>>(new Set());
@@ -926,7 +1021,7 @@ function TouchControls({ input, mode, slot }: { input: Input; mode: TouchControl
   const icon = slot ? <AbilityIcon id={slot.ability} className="h-[1.25em] w-[1.25em]" /> : <span>·</span>;
   const pad = 'grid place-items-center font-display text-white ring-2 shadow-lg transition-transform';
   const btn = (c: Ctl, cls: string, label: ReactNode) => (
-    <div data-ctl={c} className={`${pad} ${cls} ${held.has(c) ? 'scale-90 brightness-125 !ring-white/80' : ''}`}>
+    <div data-ctl={c} className={`${pad} ${cls} ${held.has(c) ? 'scale-90 brightness-125 !ring-white/80' : lit.has(c) ? 'tc-hint' : ''}`}>
       {label}
     </div>
   );
@@ -957,12 +1052,14 @@ function TouchControls({ input, mode, slot }: { input: Input; mode: TouchControl
       className="touch-controls absolute inset-x-0 bottom-0 flex touch-none select-none items-end justify-between px-3 pt-3 [gap:var(--tc-gap)] [padding-bottom:max(0.75rem,env(safe-area-inset-bottom))] [padding-left:max(0.75rem,env(safe-area-inset-left))] [padding-right:max(0.75rem,env(safe-area-inset-right))]"
     >
       <div className="flex flex-col items-center [gap:var(--tc-gap)]">
-        <div className={`flex [gap:var(--tc-gap)] ${mode === 'wheel' ? 'tc-fire-row-wheel' : ''}`}>
-          {fire('fireBack')}
-          {fire('fireFwd')}
-        </div>
+        {fires && (
+          <div className={`flex [gap:var(--tc-gap)] ${mode === 'wheel' ? 'tc-fire-row-wheel' : ''}`}>
+            {fire('fireBack')}
+            {fire('fireFwd')}
+          </div>
+        )}
         {mode === 'wheel' ? (
-          <div ref={wheelRef} data-wheel className="tc-wheel">
+          <div ref={wheelRef} data-wheel className={`tc-wheel rounded-full ${lit.has('left') && !held.size ? 'tc-hint' : ''}`}>
             <SteeringWheel />
           </div>
         ) : (

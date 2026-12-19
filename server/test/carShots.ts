@@ -43,7 +43,7 @@ async function main() {
     }
     await A.click('Back');
     await A.click('Quick race');
-    await A.click('Start 🏁');
+    await A.press('[data-start]');
     await A.waitFor(`window.__game && (window.__game.phase === 'countdown' || window.__game.phase === 'racing')`, 60000, 'race');
     await sleep(1500);
     await A.shot('race-start.png');

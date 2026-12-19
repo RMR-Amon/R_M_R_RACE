@@ -61,7 +61,7 @@ protocol.registerSchemesAsPrivileged([
 const distDir = path.join(app.getAppPath(), 'dist');
 let win: BrowserWindow | null = null;
 
-const lan = new LanController(distDir, (info) => {
+const lan = new LanController(distDir, path.join(app.getPath('userData'), 'rating.json'), (info) => {
   for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('lan:changed', info);
 });
 

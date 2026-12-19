@@ -133,6 +133,31 @@ export class Page {
       `enabled button "${text}"`,
     );
   }
+  /** presses the button with this selector as soon as it can be pressed */
+  press(selector: string) {
+    return this.waitFor(`(() => { const b = document.querySelector(${JSON.stringify(selector)}); if (!b || b.disabled) return false; b.click(); return true; })()`, 8000, `enabled ${selector}`);
+  }
+  /** Multiplayer asks a player who has no name yet: once, and it is kept in the profile */
+  async sayName(name: string) {
+    await this.waitFor(`!!document.querySelector('[data-modal] #player-name')`, 20000, 'the question for the name');
+    await this.type('#player-name', name);
+    await this.click('Save', `document.querySelector('[data-modal]')`);
+    await this.waitFor(`!document.querySelector('#player-name')`, 4000, 'the name to be saved');
+  }
+  /** the window with the settings of a match: `[heading, label]` pairs, then the button at the bottom */
+  async roomForm(picks: [string, string][] = [], mode?: 'race' | 'combat' | 'battle') {
+    await this.waitFor(`!!document.querySelector('[data-room-form]')`, 8000, 'the settings window');
+    if (mode) await this.press(`[data-room-form] [data-mode=${mode}]`);
+    for (const [title, label] of picks) {
+      // one after another: the page takes over each choice before the next (every choice is a section
+      // under its heading)
+      await this.eval(
+        `(() => { const h = [...document.querySelectorAll('[data-room-form] section :is(h2, h3)')].find(h => h.textContent.trim() === ${JSON.stringify(title)}); [...h.closest('section').querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(label)}).click(); })()`,
+      );
+      await sleep(100);
+    }
+    await this.press('[data-room-form] [type=submit]');
+  }
   type(selector: string, value: string) {
     return this.eval(
       `(() => { const el = document.querySelector(${JSON.stringify(selector)}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(value)}); el.dispatchEvent(new Event('input', { bubbles: true })); })()`,
@@ -156,7 +181,7 @@ export class Page {
   }
   /** lighter graphics: three 3D windows share one computer */
   async lowGraphics() {
-    await this.click('⚙️');
+    await this.press('[data-settings]');
     await this.click('Low');
     await this.click('Close');
   }

@@ -52,22 +52,13 @@ async function scenario(quality: 'Low' | 'High', n: number, shots: boolean): Pro
   const bots: Bot[] = [];
   try {
     await A.waitText('Multiplayer', 20000);
-    await A.click('⚙️');
+    await A.press('[data-settings]');
     await A.click(quality);
     await A.click('Close');
     await A.click('Multiplayer');
-    await A.waitFor(`!!document.querySelector('#mp-name')`, 20000);
-    await A.type('#mp-name', 'Alice');
-    await A.click('Create room');
-    await A.waitText('Room name');
-    // Max players: the largest choice; Laps: 1 (separate clicks: React applies one before the next)
-    const pick = (title: string, label: string) =>
-      A.eval(`(() => { const h = [...document.querySelectorAll('h3')].find(h => h.textContent.trim() === ${JSON.stringify(title)}); [...h.parentElement.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(label)}).click(); })()`);
-    await pick('Max players', String(NET.MAX_PLAYERS));
-    await sleep(100);
-    await pick('Laps', '1');
-    await sleep(100);
-    await A.click('Create room 🚀');
+    await A.sayName('Alice');
+    await A.click('Create a room');
+    await A.roomForm([['Max players', String(NET.MAX_PLAYERS)], ['Laps', '1']]);
     await A.waitText("Alice's room");
     // the newest room (a previous scenario's room lingers while its closed page is in the reconnect grace)
     const room = [...srvRooms()].filter((r) => r.hostName === 'Alice' && !usedRooms.has(r.id)).pop()!;
@@ -88,7 +79,7 @@ async function scenario(quality: 'Low' | 'High', n: number, shots: boolean): Pro
       await A.shot(`scale-lobby-${n}.png`);
     }
     await A.waitText('Everybody is ready', 10000);
-    await A.click('Start 🏁');
+    await A.press('[data-start]');
 
     // the scripted players load instantly
     const loads = await Promise.all(bots.map((b) => b.waitFor((m) => m.t === 'load', 15000)));

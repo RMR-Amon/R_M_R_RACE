@@ -4,7 +4,7 @@
  */
 import * as THREE from 'three';
 import { Brush, Mesher, type P3 } from './kit';
-import { PLANT, type Materials } from './materials';
+import { PERSON, PLANT, type Materials } from './materials';
 
 export type Species = 'tree' | 'poplar' | 'bare' | 'pine' | 'palm' | 'cypress' | 'bush' | 'cactus' | 'tuft' | 'person';
 
@@ -131,12 +131,32 @@ const SHAPES: Record<Species, Draw> = {
     }
   },
   person: (b, fine) => {
-    b.seed(245).paint('#2c3040', PLANT.plain).box(0, 0, 0, 0.42, 0.85, 0.26, { top: false });
+    const sides = [-1, 1];
+    b.seed(PERSON.clothes).paint('#2c3040', PLANT.person);
+    if (fine) {
+      for (const s of sides) b.cyl(s * 0.1, 0.04, 0, 0.07, 0.105, 0.86, 6, { top: false });
+      b.paint('#16181d', PLANT.person);
+      for (const s of sides) b.box(s * 0.105, 0, 0.05, 0.11, 0.09, 0.27);
+    } else b.box(0, 0, 0, 0.33, 0.88, 0.2, { top: false });
     // (the coat takes the colour of the person)
-    b.paint('#ffffff', PLANT.plain, 1).box(0, 0.85, 0, 0.56, 0.68, 0.32);
-    if (fine) for (const s of [-1, 1]) b.beam([s * 0.3, 1.4, 0], [s * 0.45, 1.95, 0.12], 0.15);
-    b.paint('#d8a47e', PLANT.plain).box(0, 1.56, 0, 0.26, 0.3, 0.26);
-    b.paint('#3a2a20', PLANT.plain).box(0, 1.78, -0.03, 0.3, 0.14, 0.3);
+    b.paint('#ffffff', PLANT.person, 1);
+    if (fine) b.ball(0, 0.95, 0, 0.185, 0.17, 0.135, 7, 3).ball(0, 1.23, -0.005, 0.225, 0.31, 0.15, 7, 5);
+    else b.ball(0, 1.15, 0, 0.23, 0.42, 0.15, 5, 4);
+    // arms up in the air; the shader lets some of them hang and waves the others
+    const [shoulder, elbow, hand] = [PERSON.shoulder, 1.56, 1.86];
+    b.paint('#ffffff', PLANT.person, 1, 1);
+    for (const s of sides) {
+      if (fine) b.beam([s * 0.2, shoulder, 0], [s * 0.335, elbow, 0.05], 0.095).beam([s * 0.335, elbow - 0.02, 0.05], [s * 0.3, hand, 0.1], 0.075);
+      else b.beam([s * 0.21, shoulder, 0], [s * 0.33, hand, 0.08], 0.09);
+    }
+    b.seed(PERSON.skin);
+    if (fine) {
+      b.paint('#d8a47e', PLANT.person, 0, 1);
+      for (const s of sides) b.ball(s * 0.297, hand + 0.05, 0.11, 0.035, 0.075, 0.045, 4, 3);
+      b.paint('#d8a47e', PLANT.person).cyl(0, 1.46, 0.005, 0.06, 0.055, 0.12, 5, { top: false });
+    }
+    b.paint('#d8a47e', PLANT.person).ball(0, 1.665, 0.015, 0.093, 0.125, 0.11, fine ? 7 : 5, fine ? 5 : 3);
+    b.seed(PERSON.hair).paint('#ffffff', PLANT.person).ball(0, 1.705, -0.018, 0.104, 0.108, 0.117, fine ? 7 : 5, fine ? 5 : 3);
   },
 };
 

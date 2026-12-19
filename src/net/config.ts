@@ -16,7 +16,7 @@ export const PROTOCOL_VERSION = 5;
  */
 export const ONLINE_PROTOCOL = 6;
 /** shown in the room list and in version errors */
-export const GAME_VERSION = '2.2.0';
+export const GAME_VERSION = '2.3.0';
 
 /** the desktop app (LAN host for Windows) is published as a GitHub release */
 export const RELEASES_REPO = 'RMR-Amon/R_M_R_RACE';

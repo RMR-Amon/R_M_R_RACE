@@ -56,11 +56,11 @@ export function windAt(seed: number, time: number): { x: number; z: number; forc
 
 export const isSeason = (v: unknown): v is SeasonId => typeof v === 'string' && (SEASON_IDS as readonly string[]).includes(v);
 
-export const SEASON_INFO: Record<SeasonId, { emoji: string; gradient: string; accent: string }> = {
-  summer: { emoji: '☀️', gradient: 'from-amber-300 via-orange-400 to-emerald-500', accent: '#fbbf24' },
-  autumn: { emoji: '🍂', gradient: 'from-amber-500 via-orange-700 to-slate-700', accent: '#f97316' },
-  winter: { emoji: '❄️', gradient: 'from-sky-100 via-sky-400 to-indigo-600', accent: '#7dd3fc' },
-  spring: { emoji: '🌸', gradient: 'from-pink-200 via-pink-400 to-lime-400', accent: '#f9a8d4' },
+export const SEASON_INFO: Record<SeasonId, { gradient: string; accent: string }> = {
+  summer: { gradient: 'from-amber-300 via-orange-400 to-emerald-500', accent: '#fbbf24' },
+  autumn: { gradient: 'from-amber-500 via-orange-700 to-slate-700', accent: '#f97316' },
+  winter: { gradient: 'from-sky-100 via-sky-400 to-indigo-600', accent: '#7dd3fc' },
+  spring: { gradient: 'from-pink-200 via-pink-400 to-lime-400', accent: '#f9a8d4' },
 };
 
 export const seasonName = (id: SeasonId) => t(`season.${id}` as TKey);

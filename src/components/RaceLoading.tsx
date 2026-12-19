@@ -1,7 +1,9 @@
 import type { ReactNode, RefObject } from 'react';
+import Icon from './Icon';
 import { PlacePhoto } from './MapCard';
 import { getMap, mapDesc, mapName, seasonFor } from '../data/maps';
-import { SEASON_INFO, seasonName } from '../data/seasons';
+import { seasonName } from '../data/seasons';
+import { CHAPTERS } from '../data/training';
 import { t } from '../i18n';
 import type { RaceConfig } from '../game/types';
 
@@ -14,16 +16,17 @@ export function RaceLoading({ config, bar, leaving, children }: { config: RaceCo
   const map = getMap(config.mapId);
   const place = map.arena ? config.theme : map.theme;
   const season = seasonFor(map.id, place, config.season);
+  const chapter = config.training === undefined ? null : CHAPTERS[config.training].id;
   return (
     <div data-race-loading className={`absolute inset-0 z-30 overflow-hidden bg-black transition-opacity duration-300 ${leaving ? 'pointer-events-none opacity-0' : ''}`}>
       <PlacePhoto id={map.arena ? 'arena' : place} className="scale-105 animate-fadeIn" />
       <div className="absolute inset-0 bg-gradient-to-t from-black via-black/45 to-black/30" />
       <div className="absolute inset-x-0 bottom-0 mx-auto max-w-5xl px-6 pb-[max(2rem,env(safe-area-inset-bottom))] sm:px-10 sm:pb-14 short:pb-6">
-        <div className="text-sm font-bold text-white/80 sm:text-base">
-          {SEASON_INFO[season].emoji} {seasonName(season)}
+        <div className="mb-1.5 flex items-center gap-2 text-sm font-bold text-white/80 sm:mb-2.5 sm:text-base">
+          <Icon id={chapter ? 'training' : season} className="h-5 w-5 sm:h-6 sm:w-6" /> {chapter ? t('tr.title') : seasonName(season)}
         </div>
-        <div className="font-display text-4xl uppercase leading-none text-shadow sm:text-7xl short:text-4xl">{mapName(map)}</div>
-        <p className="mt-2 line-clamp-2 max-w-2xl text-sm text-white/75 sm:mt-3 sm:text-base short:line-clamp-1">{mapDesc(map)}</p>
+        <div className="font-display text-4xl uppercase leading-none text-shadow sm:text-7xl short:text-4xl">{chapter ? t(`tr.${chapter}`) : mapName(map)}</div>
+        <p className="mt-2 line-clamp-2 max-w-2xl text-sm text-white/75 sm:mt-3 sm:text-base short:line-clamp-1">{chapter ? t(`tr.${chapter}Sub`) : mapDesc(map)}</p>
         {children ? (
           <div className="mt-4 sm:mt-6">{children}</div>
         ) : (

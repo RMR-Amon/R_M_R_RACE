@@ -8,7 +8,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { DEFAULT_LOOK } from '../../data/cosmetics';
 import { buildCar, disposeObject } from '../carModel';
-import { buildDriver, seatDriver } from '../driver';
+import { buildDriver, loadDrivers, seatDriver } from '../driver';
 import { makeCanvas } from '../textures';
 import type { CarDef } from '../types';
 
@@ -44,7 +44,8 @@ function makeStage(): Stage {
 }
 
 /** draws the car; the canvas is used again for the next one. `times`: so many times larger than the picture */
-export function drawCar(def: CarDef, times = 1): HTMLCanvasElement {
+export async function drawCar(def: CarDef, times = 1): Promise<HTMLCanvasElement> {
+  await loadDrivers();
   if (stage && times !== fine) closeStage();
   fine = times;
   stage ??= makeStage();
@@ -67,8 +68,8 @@ export function drawCar(def: CarDef, times = 1): HTMLCanvasElement {
 }
 
 /** the picture as a file */
-export function pictureOf(def: CarDef): Promise<Blob | null> {
-  const c = drawCar(def) as HTMLCanvasElement | OffscreenCanvas;
+export async function pictureOf(def: CarDef): Promise<Blob | null> {
+  const c = (await drawCar(def)) as HTMLCanvasElement | OffscreenCanvas;
   if ('convertToBlob' in c) return c.convertToBlob({ type: 'image/webp', quality: 0.86 });
   return new Promise((ok) => c.toBlob(ok, 'image/webp', 0.86));
 }

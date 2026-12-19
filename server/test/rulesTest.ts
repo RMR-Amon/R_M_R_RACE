@@ -18,6 +18,8 @@ import { PROTOCOL_VERSION } from '../../src/net/config';
 import { check, results } from './harness';
 import { testCombat } from './combatRules';
 import { testCars } from './carRules';
+import { testSaves } from './saveRules';
+import { testRatingRules } from './ratingRules';
 
 const near = (a: number, b: number, tol: number) => Math.abs(a - b) <= tol;
 const pct = (a: number, b: number) => (Math.abs(a - b) / Math.max(1e-9, Math.abs(b))) * 100;
@@ -220,6 +222,8 @@ testCompat();
 testCombat();
 testGrid();
 testCars();
+testSaves();
+testRatingRules(check);
 
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} rule checks passed`);

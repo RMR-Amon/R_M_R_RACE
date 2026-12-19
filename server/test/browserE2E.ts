@@ -54,6 +54,7 @@ async function main() {
     check('bundled fonts load without internet', await A.eval<boolean>(`Promise.all([document.fonts.load('16px "Russo One"'), document.fonts.load('900 16px Nunito')]).then(r => r.every(x => x.length > 0))`));
     await A.lowGraphics();
     await A.click('Multiplayer');
+    await A.sayName('Alice');
     await A.waitText(`http://${ip}:${P1}`);
     const aText = await A.eval<string>('document.body.textContent');
     check('organizer sees the real LAN address (not localhost), status and counters', aText.includes('LAN server: running') && aText.includes('players: 0') && !aText.includes('http://localhost'));
@@ -68,6 +69,8 @@ async function main() {
     pages.push(B);
     await B.waitText('No LAN rooms found', 20000);
     check('player opening the LAN IP lands on the room list', true);
+    await B.sayName('Bob');
+    check('the name is asked once and kept in the profile', await B.eval<boolean>(`[...document.querySelectorAll('[data-player-bar]')].some(e => e.textContent.includes('Bob'))`));
     const secure = await B.eval<boolean>('window.isSecureContext');
     await B.click('QR code');
     await B.click('Copy');
@@ -78,21 +81,19 @@ async function main() {
     check('single player stays available on the LAN page', (await B.hasButton('Story')) && (await B.hasButton('Garage')));
     await B.lowGraphics();
     await B.click('Multiplayer');
-    await B.type('#mp-name', 'Bob');
     const C = await Page.open('C', `http://${ip}:${P2}/?debug`);
     pages.push(C);
     await C.waitText('No LAN rooms found', 20000);
+    await C.sayName('Cleo');
     await C.click('Back');
     await C.lowGraphics();
     await C.click('Multiplayer');
-    await C.type('#mp-name', 'Cleo');
+    await C.waitText('No LAN rooms found');
+    check('…and not asked again', !(await C.eval<boolean>(`!!document.querySelector('#player-name')`)));
 
     console.log('\n[2] Rooms: automatic list, two servers, private room');
-    await A.type('#mp-name', 'Alice');
-    await A.click('Create room');
-    await A.waitText('Room name');
-    await A.eval(`(() => { const h = [...document.querySelectorAll('h3')].find(h => h.textContent.trim() === 'Laps'); [...h.parentElement.querySelectorAll('button')].find(b => b.textContent.trim() === '1').click(); })()`);
-    await A.click('Create room 🚀');
+    await A.click('Create a room');
+    await A.roomForm([['Laps', '1']]);
     await A.waitText("Alice's room");
     const t0 = Date.now();
     await B.waitText("Alice's room", 6000);
@@ -106,16 +107,14 @@ async function main() {
     // a second room on the other server, private
     const D = await Page.open('D', `http://${ip}:${P2}/`);
     pages.push(D);
-    await D.waitFor(`!!document.querySelector('#mp-name')`, 20000);
-    await D.type('#mp-name', 'Dan');
-    await D.click('Create room');
-    await D.click('Private');
-    await D.click('Create room 🚀');
+    await D.sayName('Dan');
+    await D.click('Create a room');
+    await D.roomForm([['Access', 'Private']]);
     await D.waitText("Dan's room");
     const code = await D.eval<string>(`(document.body.textContent.match(/Code: ?(\\d{4})/) || [])[1] || ''`);
     await B.waitText("Dan's room", 6000);
     check('several rooms from several servers are listed together', (await B.has("Alice's room")) && (await B.has("Dan's room")) && (await B.has('LAN rooms (2)')));
-    const pickDan = `[...document.querySelectorAll('.group.flex')].find(e => e.textContent.includes("Dan's room"))`;
+    const pickDan = `[...document.querySelectorAll('[data-room]')].find(e => e.textContent.includes("Dan's room"))`;
     await B.click('Join', pickDan);
     await B.waitText('Room code');
     await B.type('input[inputmode=numeric]', code === '0000' ? '1111' : '0000');
@@ -147,28 +146,31 @@ async function main() {
     await C.waitText("I'm ready");
     await A.waitText('Cleo');
     check('both players joined; the second one across servers', (await A.has('Bob')) && sockets.some((s) => s === `C ws://${ip}:${P1}/play`));
-    check('players do not see the Start button', !(await B.hasButton('Start 🏁')) && !(await C.hasButton('Start 🏁')));
-    check('organizer cannot start before everybody is ready', await A.eval<boolean>(`[...document.querySelectorAll('button')].find(b => b.textContent.includes('Start 🏁')).disabled`));
+    check('players do not see the Start button', !(await B.hasButton('Start the race')) && !(await C.hasButton('Start the race')));
+    check('organizer cannot start before everybody is ready', await A.eval<boolean>(`document.querySelector('[data-start]').disabled`));
     await B.click("I'm ready");
     await C.click("I'm ready");
     await A.waitText('Everybody is ready', 10000);
     check('start unlocks when everybody is ready', true);
     await A.shot('02-lobby.png');
     // another mode and Start in the same moment: nobody drives a race they have not agreed to
+    await A.press('[data-change-match]');
+    await A.press('[data-room-form] [data-mode=battle]');
     const pressed = await A.eval<boolean>(
-      `(() => { const b = (t) => [...document.querySelectorAll('button')].find((x) => x.textContent.includes(t) && !x.disabled); const go = b('Start 🏁'); b('Score attack').click(); go.click(); return !!go; })()`,
+      `(() => { const go = document.querySelector('[data-start]'), free = !go.disabled; document.querySelector('[data-room-form] [type=submit]').click(); go.click(); return free; })()`,
     );
-    for (const p of [B, C]) await p.waitText('⚔️ Oval Arena', 6000);
+    for (const p of [B, C]) await p.waitText('Oval Arena', 6000);
     await sleep(600);
     check('a change right before Start goes out first, and the others confirm it', pressed && (await B.hasButton("I'm ready")) && (await C.hasButton("I'm ready")) && !(await A.eval<boolean>('!!window.__game')));
-    await A.click('🏁 Race', `document.querySelector('fieldset')`);
-    for (const p of [B, C]) await p.waitGone('⚔️ Oval Arena', 6000);
+    await A.press('[data-change-match]');
+    await A.roomForm([], 'race');
+    for (const p of [B, C]) await p.waitGone('Oval Arena', 6000);
     await B.click("I'm ready");
     await C.click("I'm ready");
     await A.waitText('Everybody is ready', 10000);
 
     console.log('\n[4] Race');
-    await A.click('Start 🏁');
+    await A.press('[data-start]');
     for (const p of [A, B, C]) await p.waitFor(`window.__game && window.__game.phase === 'racing'`, 45000, 'green light');
     const times = await Promise.all([A, B, C].map((p) => p.eval<number>('window.__game.raceTime')));
     check('shared countdown and race clock on all three', Math.max(...times) - Math.min(...times) < 0.4, times.map((x) => x.toFixed(2)).join(' / '));
@@ -227,7 +229,7 @@ async function main() {
     for (const p of [A, B, C]) await p.eval('window.__game.autopilot = true');
     for (const p of [A, B, C]) await p.waitText('Back to lobby', 200000);
     await A.shot('04-results.png');
-    const order = (p: Page) => p.eval<string>(`[...document.querySelectorAll('span.block.truncate')].map(e => e.textContent).filter(x => ['Alice','Bob','Cleo'].includes(x)).join(',')`);
+    const order = (p: Page) => p.eval<string>(`[...document.querySelectorAll('[data-result]')].map(e => e.dataset.result).join(',')`);
     const orders = await Promise.all([A, B, C].map(order));
     check('all three see the same host-decided order', orders[0].split(',').length === 3 && orders.every((o) => o === orders[0]), orders[0]);
     for (const p of [A, B, C]) await p.click('Back to lobby');
@@ -243,8 +245,8 @@ async function main() {
     await B.waitText('The host closed the room', 6000);
     check('players are told when the room is closed', true);
     await B.click('Close');
-    await A.click('Create room');
-    await A.click('Create room 🚀');
+    await A.click('Create a room');
+    await A.roomForm();
     await B.waitText("Alice's room", 6000);
     await B.click('Join');
     await B.waitText("I'm ready");
@@ -287,6 +289,7 @@ async function main() {
     pages.push(W);
     await W.waitText('Multiplayer', 20000);
     await W.click('Multiplayer');
+    await W.sayName('Will');
     await W.waitText("Organizer's address");
     const wt = await W.eval<string>('document.body.textContent');
     check('HTTPS site without a backend address says so', wt.includes('not connected to this site yet'));

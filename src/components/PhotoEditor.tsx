@@ -5,6 +5,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Modal } from './ui';
+import Icon from './Icon';
 import { PHOTO_MAX, PHOTO_PX, isPhotoData } from '../data/profileLook';
 import { t } from '../i18n';
 
@@ -187,7 +188,9 @@ export default function PhotoEditor({ file, onSave, onClose }: { file: File; onS
           </div>
           <p className="text-xs text-white/60">{t('profile.cropHint')}</p>
           <div className="flex items-center gap-3">
-            <span aria-hidden>🔍</span>
+            <span className="text-white/70">
+              <Icon id="zoom" />
+            </span>
             <input
               type="range"
               min={1}

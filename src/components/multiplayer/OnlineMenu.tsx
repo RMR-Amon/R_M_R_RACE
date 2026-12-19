@@ -1,29 +1,31 @@
+/** Players from anywhere: the rooms of all players to join, an own room, Quick Play, a friend's code. */
 import { useEffect, useState } from 'react';
+import Icon from '../Icon';
 import { Page, ScreenShell, TopBar } from '../ui';
-import { DEFAULT_SETTINGS, ErrorModal, NameField, RejoinBar, RoomSettingsForm, playerName, profileFromSave } from './common';
-import { CODE_LENGTH, cleanCode } from '../../net/protocol';
+import { ActionButton, Banner, ErrorModal, PlayerBar, RejoinBar, playerName, profileFromSave } from './common';
+import { MODES, MODE_ICON } from '../match';
+import { CodePrompt, DEFAULT_SETTINGS, NoRooms, RoomCard, RoomForm } from './rooms';
+import { CODE_LENGTH, cleanCode, type LobbyInfo, type MatchMode } from '../../net/protocol';
 import { net, useNet } from '../../net/session';
-import { forgetInviteCode, inviteCode, online, onlineRoomUrl, useOnline, type OnlineView } from '../../net/online';
+import { forgetInviteCode, inviteCode, online, onlineRoomUrl, quickSize, useOnline, type OnlineView } from '../../net/online';
 import { t, useLang } from '../../i18n';
 import type { SaveData } from '../../store/save';
 
 interface Props {
   save: SaveData;
-  update: (fn: (s: SaveData) => SaveData) => void;
   onBack: () => void;
   onLobby: () => void;
+  onProfile: () => void;
   /** local network play (secondary) */
   onLan: () => void;
 }
 
-/** players from anywhere: Quick Play, private rooms with an invite code */
-export default function OnlineMenu({ save, update, onBack, onLobby, onLan }: Props) {
+export default function OnlineMenu({ save, onBack, onLobby, onProfile, onLan }: Props) {
   useLang();
   const o = useOnline();
   const view = useNet();
-  const [invite] = useState(inviteCode);
-  const [tab, setTab] = useState<'create' | 'join' | null>(invite ? 'join' : null);
-  const [code, setCode] = useState(invite ?? '');
+  const [code, setCode] = useState(() => inviteCode() ?? '');
+  const [create, setCreate] = useState(false);
   const ready = o.state === 'online' && o.phase === 'idle';
   useEffect(() => forgetInviteCode, []);
 
@@ -40,81 +42,42 @@ export default function OnlineMenu({ save, update, onBack, onLobby, onLan }: Pro
     if (o.phase !== 'idle') online.cancel();
     onBack();
   };
+  const roomName = t('mp.roomOf', { name: playerName(save) });
 
   return (
     <ScreenShell bar={<TopBar title={t('on.title')} onBack={back} right={<OnlineBadge o={o} />} />}>
-      <Page width="max-w-6xl" className="space-y-5">
+      <Page className="space-y-5">
         <RejoinBar onLobby={onLobby} />
-        <NameField save={save} update={update} />
-
         {(o.state === 'offline' || o.state === 'limit') && (
-          <div className="flex animate-slideUp flex-wrap items-center gap-3 rounded-3xl bg-rose-500/10 p-5 ring-1 ring-rose-400/40">
-            <div className="min-w-0 flex-1">
-              <div className="font-display text-xl">⚠️ {o.state === 'limit' ? t('on.limitTitle') : t('on.offlineTitle')}</div>
-              <p className="mt-1 text-sm text-white/75">{o.state === 'limit' ? t('err.serviceLimit') : t('on.offlineHint')}</p>
-            </div>
-            <button className="btn-ghost !py-2 text-sm" onClick={() => online.reconnect()}>
-              🔄 {t('on.retry')}
+          <Banner title={o.state === 'limit' ? t('on.limitTitle') : t('on.offlineTitle')} text={o.state === 'limit' ? t('err.serviceLimit') : t('on.offlineHint')}>
+            <button className="btn-ghost !px-4 !py-2 !text-sm" onClick={() => online.reconnect()}>
+              <Icon id="refresh" className="h-4 w-4" /> {t('on.retry')}
             </button>
-          </div>
+          </Banner>
         )}
 
         {o.phase === 'searching' ? (
           <Searching o={o} />
         ) : (
-          <>
-            <button
-              onClick={() => online.quickPlay()}
-              disabled={!ready}
-              className="group w-full rounded-3xl bg-gradient-to-br from-orange-500/40 to-rose-600/40 p-6 text-left ring-2 ring-orange-300 transition hover:brightness-125 disabled:opacity-50 sm:p-8"
-            >
-              <div className="flex items-center gap-4">
-                <div className="text-5xl transition group-hover:scale-110 sm:text-6xl">🏁</div>
-                <div className="min-w-0">
-                  <div className="font-display text-2xl uppercase sm:text-4xl">{t('on.quick')}</div>
-                  <div className="text-sm text-white/70 sm:text-base">{t('on.quickSub')}</div>
-                </div>
-              </div>
-            </button>
-
-            <div className="grid grid-cols-2 gap-3">
-              {(
-                [
-                  ['create', '🔒', t('on.create'), t('on.createSub')],
-                  ['join', '🔑', t('on.join'), t('on.joinSub')],
-                ] as const
-              ).map(([id, icon, title, sub]) => (
-                <button
-                  key={id}
-                  onClick={() => setTab(tab === id ? null : id)}
-                  className={`group rounded-3xl p-4 text-left ring-2 transition sm:p-6 ${
-                    tab === id ? 'bg-gradient-to-br from-sky-500/30 to-violet-600/30 ring-sky-300' : 'bg-white/5 ring-white/10 hover:bg-white/10'
-                  }`}
-                >
-                  <div className="text-3xl transition group-hover:scale-110 sm:text-4xl">{icon}</div>
-                  <div className="mt-1 font-display text-lg uppercase sm:text-2xl">{title}</div>
-                  <div className="text-xs text-white/60 sm:text-sm">{sub}</div>
-                </button>
-              ))}
-            </div>
-
-            {tab === 'create' && <CreatePrivate save={save} disabled={!ready} busy={o.phase === 'creating'} />}
-            {tab === 'join' && (
+          <div className="grid items-start gap-5 lg:grid-cols-[22rem_minmax(0,1fr)] lg:gap-x-7">
+            <div className="space-y-3">
+              <PlayerBar save={save} onProfile={onProfile} />
+              <ActionButton main icon="plus" title={t('mp.create')} sub={t('mp.startHint')} disabled={!ready} onClick={() => setCreate(true)} />
+              <QuickPlay o={o} ready={ready} />
               <form
-                className="panel animate-slideUp space-y-4 p-4 sm:p-6"
+                className="rounded-2xl bg-ink-2 p-3.5 ring-1 ring-white/10"
                 onSubmit={(e) => {
                   e.preventDefault();
                   const c = cleanCode(code);
                   if (c && ready) online.joinPrivate(c);
                 }}
               >
-                <label htmlFor="room-code" className="text-xs font-bold uppercase tracking-wider text-white/60">
-                  {t('on.code')}
+                <label htmlFor="room-code" className="flex items-center gap-2 font-display text-base uppercase leading-tight">
+                  <Icon id="key" className="h-5 w-5 text-brand-300" /> {t('on.join')}
                 </label>
-                <div className="flex flex-col gap-3 sm:flex-row">
+                <div className="mt-2.5 flex gap-2">
                   <input
                     id="room-code"
-                    autoFocus
                     value={code}
                     onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, CODE_LENGTH))}
                     autoCapitalize="characters"
@@ -122,24 +85,35 @@ export default function OnlineMenu({ save, update, onBack, onLobby, onLan }: Pro
                     autoComplete="off"
                     spellCheck={false}
                     placeholder={'•'.repeat(CODE_LENGTH)}
-                    className="min-w-0 flex-1 rounded-2xl bg-white/10 py-3 text-center font-display text-2xl tracking-[0.35em] outline-none ring-1 ring-white/20 placeholder:text-white/25 focus:ring-2 focus:ring-sky-400 sm:text-3xl"
+                    className="min-w-0 flex-1 rounded-xl bg-white/10 px-2 py-2 text-center font-display text-xl tracking-[0.28em] outline-none ring-1 ring-white/20 placeholder:text-white/25 focus:ring-2 focus:ring-brand-400"
                   />
-                  <button type="submit" className="btn-primary text-lg" disabled={!ready || !cleanCode(code)}>
-                    {o.phase === 'joining' ? t('mp.connecting') : t('on.joinBtn')}
+                  <button type="submit" className="btn-primary !px-4 !py-2 !text-sm" disabled={!ready || !cleanCode(code)}>
+                    {t('on.joinBtn')}
                   </button>
                 </div>
+                <p className="mt-2 text-xs text-white/50">{t('on.joinSub')}</p>
               </form>
-            )}
-          </>
+              <button onClick={onLan} className="flex w-full items-center justify-center gap-2 rounded-xl py-2 text-sm font-bold text-white/55 transition hover:bg-white/[0.06] hover:text-white">
+                <Icon id="lan" className="h-4 w-4" /> {t('on.lanLink')}
+              </button>
+            </div>
+            <Rooms o={o} ready={ready} />
+          </div>
         )}
-
-        <p className="text-center">
-          <button onClick={onLan} className="text-xs text-white/45 underline-offset-4 hover:text-white/80 hover:underline">
-            📶 {t('on.lanLink')}
-          </button>
-        </p>
       </Page>
 
+      {create && (
+        <RoomForm
+          title={t('mp.create')}
+          action={o.phase === 'creating' ? t('mp.connecting') : t('mp.createBtn')}
+          value={{ ...DEFAULT_SETTINGS, maxPlayers: Math.min(DEFAULT_SETTINGS.maxPlayers, o.max), private: !o.lists, name: roomName }}
+          fallbackName={roomName}
+          access={o.lists ? 'online' : 'none'}
+          disabled={!ready}
+          onClose={() => setCreate(false)}
+          onSave={(s) => online.create(s)}
+        />
+      )}
       {view.phase === 'ended' && view.fatal ? (
         <ErrorModal code={view.fatal.code} detail={view.fatal.detail} onClose={() => net.dismiss()} />
       ) : (
@@ -149,12 +123,125 @@ export default function OnlineMenu({ save, update, onBack, onLobby, onLan }: Pro
   );
 }
 
+/** players in a race of `n` (0 = any number) */
+const sizeLabel = (n: number) => (n === 0 ? t('on.sizeAny') : n === 2 ? '1×1' : String(n));
+const sizeHint = (n: number) => (n === 0 ? t('on.quickSub') : n === 2 ? t('on.quickDuel') : t('on.quickFor', { n }));
+
+/** Quick Play; a server that can choose also asks for how many players (and shows who waits for which) */
+function QuickPlay({ o, ready }: { o: OnlineView; ready: boolean }) {
+  const [size, setSize] = useState(quickSize);
+  const sizes = o.sizes;
+  const pick = sizes?.some((s) => s.n === size) ? size : 0;
+  const everybody = sizes?.reduce((a, s) => a + s.wait, 0) ?? 0;
+  return (
+    <div className="overflow-hidden rounded-2xl bg-ink-2 ring-1 ring-white/10" data-quick>
+      <ActionButton flat icon="race" title={t('on.quick')} sub={sizes ? sizeHint(pick) : t('on.quickSub')} disabled={!ready} onClick={() => online.quickPlay(pick)} />
+      {sizes && (
+        <div className="border-t border-white/10 px-3.5 pb-3.5 pt-2.5">
+          <div id="quick-size" className="mb-2 flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-white/50">
+            <Icon id="users" className="h-3.5 w-3.5" /> {t('on.size')}
+          </div>
+          <div role="radiogroup" aria-labelledby="quick-size" className="flex gap-1.5">
+            {sizes.map(({ n, wait }) => {
+              // somebody who does not mind can go with any of them
+              const k = n ? wait : everybody;
+              return (
+                <button
+                  key={n}
+                  role="radio"
+                  aria-checked={pick === n}
+                  data-size={n}
+                  title={k ? t('on.sizeWait', { n: k }) : undefined}
+                  onClick={() => setSize(n)}
+                  className={`relative min-w-0 rounded-lg py-2 font-display text-sm uppercase leading-none transition ${n ? 'flex-1' : 'flex-none px-3'} ${
+                    pick === n ? 'bg-brand-600 text-white ring-1 ring-brand-300/60' : 'bg-white/[0.07] text-white/65 hover:bg-white/15 hover:text-white'
+                  }`}
+                >
+                  <span className="block truncate">{sizeLabel(n)}</span>
+                  {k > 0 && (
+                    <span className="absolute -right-1 -top-1.5 min-w-[1.05rem] rounded-full bg-emerald-400 px-1 font-body text-[10px] font-black leading-[1.05rem] text-ink ring-2 ring-ink-2" aria-hidden>
+                      {k}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** rooms that can be entered come first, the fullest of them at the top */
+const order = (r: LobbyInfo) => (r.status !== 'lobby' ? 2 : r.players >= r.max ? 1 : 0);
+
+/** every room of the service */
+function Rooms({ o, ready }: { o: OnlineView; ready: boolean }) {
+  const [mode, setMode] = useState<MatchMode | 'all'>('all');
+  const [askCode, setAskCode] = useState(false);
+  const all = o.lobbies ?? [];
+  const list = all.filter((r) => mode === 'all' || r.mode === mode).sort((a, b) => order(a) - order(b) || b.players - a.players);
+  const chip = (id: MatchMode | 'all') => {
+    const n = id === 'all' ? all.length : all.filter((r) => r.mode === id).length;
+    return (
+      <button
+        key={id}
+        aria-pressed={mode === id}
+        onClick={() => setMode(id)}
+        className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-black uppercase tracking-wide transition ${mode === id ? 'bg-brand-600 text-white' : 'bg-white/[0.07] text-white/60 hover:bg-white/15 hover:text-white'}`}
+      >
+        {id !== 'all' && <Icon id={MODE_ICON[id]} className="h-4 w-4" />}
+        {id === 'all' ? t('on.all') : t(`mode.${id}`)}
+        <span className="opacity-60">{n}</span>
+      </button>
+    );
+  };
+  return (
+    <section className="min-w-0 space-y-4" data-room-list>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5">
+        <h2 className="mr-auto font-display text-lg uppercase tracking-wide sm:text-xl">
+          {t('on.lobbies')} <span className="text-white/45">({all.length})</span>
+        </h2>
+        {o.lists && <div className="flex max-w-full gap-1.5 overflow-x-auto scrollbar-none">{(['all', ...MODES] as const).map(chip)}</div>}
+      </div>
+      {o.state === 'online' && !o.lists ? (
+        <Banner tone="info" title={t('on.lobbies')} text={t('on.listLater')} />
+      ) : list.length ? (
+        <div className="grid gap-3">
+          {list.map((r, i) => (
+            <RoomCard key={r.id} room={r} quick={r.quick} index={i} blocked={!ready} onJoin={() => (r.private ? setAskCode(true) : online.enter(r.id))} />
+          ))}
+        </div>
+      ) : o.lobbies ? (
+        <NoRooms title={t('on.noLobbies')} hint={t('on.noLobbiesHint')} />
+      ) : (
+        <div className="space-y-3" aria-hidden>
+          {[0, 1, 2].map((i) => (
+            <div key={i} className={`h-[6.75rem] rounded-2xl bg-white/[0.04] ${o.state === 'connecting' ? 'animate-pulse' : ''}`} style={{ opacity: 1 - i * 0.3 }} />
+          ))}
+        </div>
+      )}
+      {askCode && (
+        <CodePrompt
+          kind="online"
+          onCancel={() => setAskCode(false)}
+          onEnter={(c) => {
+            setAskCode(false);
+            online.joinPrivate(c);
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
 function OnlineBadge({ o }: { o: OnlineView }) {
   const ok = o.state === 'online';
   const bad = o.state === 'offline' || o.state === 'limit';
-  const cls = ok ? 'bg-emerald-400/20 text-emerald-200 ring-emerald-400/40' : bad ? 'bg-rose-500/20 text-rose-200 ring-rose-400/40' : 'bg-white/10 text-white/70 ring-white/20';
+  const cls = ok ? 'bg-emerald-400/15 text-emerald-200 ring-emerald-400/40' : bad ? 'bg-rose-500/20 text-rose-200 ring-rose-400/40' : 'bg-white/10 text-white/70 ring-white/20';
   return (
-    <span className={`flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1 text-xs font-bold ring-1 ${cls}`}>
+    <span className={`flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-bold ring-1 ${cls}`}>
       <span className={`h-2 w-2 rounded-full ${ok ? 'animate-pulse bg-emerald-400' : bad ? 'bg-rose-400' : 'animate-pulse bg-amber-300'}`} />
       {ok && o.players !== null ? t('on.players', { n: o.players }) : t(`on.state.${o.state}`)}
     </span>
@@ -168,53 +255,34 @@ function Searching({ o }: { o: OnlineView }) {
     return () => clearInterval(timer);
   }, []);
   const sec = Math.max(0, Math.floor((now - o.since) / 1000));
+  // those who can share a room with this player: the same number, or any
+  const wait = (n: number) => o.sizes?.find((s) => s.n === n)?.wait ?? 0;
+  const found = o.sizes && o.size ? wait(o.size) + wait(0) : o.searching;
   return (
-    <section className="panel animate-slideUp space-y-4 p-6 text-center sm:p-10">
-      <div className="relative mx-auto grid h-24 w-24 place-items-center">
-        <span className="absolute inset-0 animate-ping rounded-full bg-orange-400/20" />
-        <span className="absolute inset-4 animate-ping rounded-full bg-orange-400/20 [animation-delay:400ms]" />
-        <span className="relative text-5xl">🏎️</span>
-      </div>
-      <div className="font-display text-2xl uppercase sm:text-3xl">{t('on.searching')}</div>
+    <section className="panel mx-auto grid max-w-2xl animate-slideUp place-items-center gap-4 p-6 text-center sm:p-12">
+      <span className="relative grid h-24 w-24 place-items-center text-brand-300">
+        <span className="absolute inset-0 animate-ping rounded-full bg-brand-500/20" aria-hidden />
+        <span className="absolute inset-4 animate-ping rounded-full bg-brand-500/20 [animation-delay:400ms]" aria-hidden />
+        <Icon id="search" className="relative h-10 w-10" />
+      </span>
+      <h2 className="font-display text-2xl uppercase sm:text-3xl">{t('on.searching')}</h2>
       <div className="flex flex-wrap justify-center gap-2 text-sm font-bold">
-        <span className="rounded-full bg-white/10 px-3 py-1">
-          👥 {t('on.found', { n: Math.max(1, o.searching), min: o.min })}
+        <span className="flex items-center gap-2 rounded-lg bg-white/10 px-3 py-1.5">
+          <Icon id="users" className="h-4 w-4" /> {t('on.found', { n: Math.max(1, found), min: o.size || o.min })}
         </span>
-        <span className="rounded-full bg-white/10 px-3 py-1 tabular-nums">
-          ⏱ {Math.floor(sec / 60)}:{String(sec % 60).padStart(2, '0')}
+        {o.size > 0 && (
+          <span className="flex items-center gap-2 rounded-lg bg-brand-600/30 px-3 py-1.5 ring-1 ring-brand-300/40">
+            <Icon id="flag" className="h-4 w-4" /> {o.size === 2 ? t('on.quickDuelShort') : t('on.raceFor', { n: o.size })}
+          </span>
+        )}
+        <span className="flex items-center gap-2 rounded-lg bg-white/10 px-3 py-1.5 tabular-nums">
+          <Icon id="clock" className="h-4 w-4" /> {Math.floor(sec / 60)}:{String(sec % 60).padStart(2, '0')}
         </span>
       </div>
       {o.state !== 'online' && <p className="text-sm text-amber-200">{t('on.state.connecting')}</p>}
-      <p className="mx-auto max-w-md text-sm text-white/60">{t('on.searchHint')}</p>
+      <p className="max-w-md text-sm text-white/60">{o.size > 2 ? t('on.searchHintFill') : t('on.searchHint')}</p>
       <button onClick={() => online.cancel()} className="btn-ghost">
-        ✕ {t('on.cancelSearch')}
-      </button>
-    </section>
-  );
-}
-
-function CreatePrivate({ save, disabled, busy }: { save: SaveData; disabled: boolean; busy: boolean }) {
-  const [settings, setSettings] = useState(() => ({ ...DEFAULT_SETTINGS, private: true, name: t('mp.roomOf', { name: playerName(save) }) }));
-  const [touched, setTouched] = useState(false);
-  useEffect(() => {
-    if (!touched) setSettings((s) => ({ ...s, name: t('mp.roomOf', { name: playerName(save) }) }));
-  }, [save.netName, touched, save]);
-  return (
-    <section className="panel animate-slideUp space-y-5 p-4 sm:p-6">
-      <RoomSettingsForm
-        online
-        value={settings}
-        onChange={(s) => {
-          if (s.name !== settings.name) setTouched(true);
-          setSettings(s);
-        }}
-      />
-      <button
-        onClick={() => online.createPrivate({ ...settings, name: settings.name.trim() || t('mp.roomOf', { name: playerName(save) }) })}
-        disabled={disabled}
-        className="btn-primary w-full text-lg"
-      >
-        {busy ? t('mp.connecting') : t('mp.createBtn')}
+        <Icon id="close" className="h-4 w-4" /> {t('on.cancelSearch')}
       </button>
     </section>
   );
@@ -224,11 +292,7 @@ function CreatePrivate({ save, disabled, busy }: { save: SaveData; disabled: boo
 export function OnlineNotConfigured() {
   return (
     <div className="mx-auto max-w-3xl px-4 pt-5 sm:px-8 sm:pt-7">
-      <section className="panel animate-slideUp space-y-2 p-6 text-center">
-        <div className="text-5xl">🌐</div>
-        <h2 className="font-display text-2xl uppercase">{t('on.title')}</h2>
-        <p className="text-white/75">{t('on.notConfigured')}</p>
-      </section>
+      <Banner tone="info" title={t('on.title')} text={t('on.notConfigured')} />
     </div>
   );
 }

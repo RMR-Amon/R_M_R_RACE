@@ -11,7 +11,8 @@ import { trackFor } from '../../server/gameData';
 import { GAME_ID, GAME_VERSION, ONLINE_PROTOCOL } from '../../src/net/config';
 import { CONTENT_HASH } from '../../src/net/compat';
 import { gridSpot } from '../../src/game/grid';
-import { decodeSnapshot, encodeBatch, newCarState, type MatchInfo, type MmServerMsg, type Profile, type RoomSettings, type ServerMsg, type StandingInfo } from '../../src/net/protocol';
+import { decodeSnapshot, encodeBatch, newCarState, type MatchInfo, type MmClientMsg, type MmServerMsg, type Profile, type RoomSettings, type ServerMsg, type StandingInfo } from '../../src/net/protocol';
+import { testRatingServer } from '../../server/test/ratingRules';
 import { startWorker, type LocalWorker } from './worker';
 
 const PORT = 8797;
@@ -98,11 +99,15 @@ class Menu extends Sock<MmServerMsg> {
   constructor(readonly pid = hex(16)) {
     super();
   }
-  async start(proto = ONLINE_PROTOCOL, content = CONTENT_HASH) {
+  /** `lists`: a page that shows the list of rooms (games before 2.3 do not ask for it) */
+  async start(proto = ONLINE_PROTOCOL, content = CONTENT_HASH, lists = false) {
     await this.open(`${base}/matchmaking`);
-    this.send({ t: 'hello', game: GAME_ID, proto, ver: GAME_VERSION, content, pid: this.pid });
+    this.send({ t: 'hello', game: GAME_ID, proto, ver: GAME_VERSION, content, pid: this.pid, ...(lists ? { lists } : {}) });
     await until(() => this.msgs.length > 0, 4000);
     return this;
+  }
+  listed(id: string) {
+    return this.last('lobbies')?.list.find((r) => r.id === id);
   }
 }
 
@@ -153,9 +158,10 @@ class Bot extends Sock<ServerMsg> {
     }
     return !!w;
   }
-  async quick() {
+  /** `size`: players wanted in the race (none = any number, like games before 2.3) */
+  async quick(size?: number) {
     await this.menu.start();
-    this.menu.send({ t: 'find' });
+    this.menu.send(size === undefined ? { t: 'find' } : { t: 'find', size });
   }
   async quickEnter(ms = 8000) {
     const m = await this.menu.wait('match', ms);
@@ -173,10 +179,17 @@ class Bot extends Sock<ServerMsg> {
     this.menu.ws.close();
     return ok;
   }
-  async join(code: string): Promise<string> {
+  join(code: string) {
+    return this.ask({ t: 'join', code });
+  }
+  /** a room of the list */
+  pick(room: string) {
+    return this.ask({ t: 'enter', room });
+  }
+  private async ask(msg: MmClientMsg): Promise<string> {
     if (!this.menu.ws || this.menu.closed) await this.menu.start();
     const from = this.menu.msgs.length;
-    this.menu.send({ t: 'join', code });
+    this.menu.send(msg);
     await until(() => this.menu.msgs.slice(from).some((m) => m.t === 'match' || m.t === 'error'), 6000);
     const r = this.menu.msgs.slice(from).find((m) => m.t === 'match' || m.t === 'error');
     if (r?.t === 'match') return (await this.enter(r)) ? 'ok' : `room: ${this.last('error')?.code}`;
@@ -373,6 +386,80 @@ async function testQueue() {
   g.menu.ws.close();
 }
 
+async function testSizes() {
+  console.log('\n[2b] Quick Play for a set number of players');
+  const menu = await new Menu().start();
+  const st = await menu.wait('status', 2000);
+  const sizes = st?.sizes?.map((s) => s.n) ?? [];
+  check('the service offers numbers of players and "any"', sizes[0] === 0 && sizes.includes(2) && sizes.includes(4) && sizes.every((n) => n <= (st?.max ?? 0)), JSON.stringify(st?.sizes));
+  menu.ws.close();
+  // two who want three share a room, and it waits for the third
+  const a = new Bot('Tri1');
+  const b = new Bot('Tri2');
+  await a.quick(3);
+  await b.quick(3);
+  check('two players who want three share a room', (await Promise.all([a.quickEnter(), b.quickEnter()])).every(Boolean) && a.roomId === b.roomId);
+  await sleep(1500);
+  check('the room is for three and waits for the third', a.room?.settings.maxPlayers === 3 && a.room?.fill === true && !a.room?.startAt, JSON.stringify({ max: a.room?.settings.maxPlayers, fill: a.room?.fill, startAt: a.room?.startAt }));
+  // somebody who wants a duel does not go into it
+  const d = new Bot('Duo1');
+  await d.quick(2);
+  check('a player who wants a duel is not put into it', !(await d.menu.wait('match', 1500)));
+  check(
+    'the status tells how many wait for which number',
+    await until(() => {
+      const s = d.menu.last('status')?.sizes;
+      return s?.find((x) => x.n === 2)?.wait === 1 && s?.find((x) => x.n === 3)?.wait === 2;
+    }, 3000),
+    JSON.stringify(d.menu.last('status')?.sizes),
+  );
+  // somebody who does not mind fills it, and the full room plans its start
+  const e = new Bot('Any1');
+  await e.quick();
+  check('a player who does not mind fills the waiting room', (await e.quickEnter()) && e.roomId === a.roomId);
+  check('the full room starts by itself', await until(() => a.room?.players.length === 3 && !!a.room?.startAt, 3000));
+  // the duel player gets a partner
+  const f = new Bot('Duo2');
+  await f.quick(2);
+  check('two players who want a duel get a room for two', (await Promise.all([d.quickEnter(), f.quickEnter()])).every(Boolean) && d.roomId === f.roomId && d.roomId !== a.roomId && d.room?.settings.maxPlayers === 2);
+  check('a full duel starts by itself', await until(() => !!d.room?.startAt && !!f.room?.startAt, 3000));
+  for (const x of [a, b, e, d, f]) x.leave();
+  await sleep(800);
+  // a room for four with two players: it waits, unless both are ready
+  const g = new Bot('Four1');
+  const h = new Bot('Four2');
+  await g.quick(4);
+  await h.quick(4);
+  check('two players who want four share a room', (await Promise.all([g.quickEnter(), h.quickEnter()])).every(Boolean) && g.roomId === h.roomId && g.room?.settings.maxPlayers === 4);
+  // somebody who does not mind goes where players are missing
+  const x = new Bot('AnyX');
+  const y = new Bot('AnyY');
+  await x.quick();
+  check('a lone player who does not mind fills a waiting room first', (await x.quickEnter()) && x.roomId === g.roomId);
+  x.leave();
+  await sleep(600);
+  check('a room that is not full does not start by itself', !g.room?.startAt && g.room?.players.length === 2, JSON.stringify({ startAt: g.room?.startAt, n: g.room?.players.length }));
+  g.cmd('ready', { v: true });
+  h.cmd('ready', { v: true });
+  check('everybody who is there is ready: it starts without the others', await until(() => !!g.room?.startAt, 3000));
+  h.cmd('ready', { v: false });
+  check('one of them changes their mind: it waits again', await until(() => !g.room?.startAt, 3000));
+  const from = g.msgs.length;
+  h.cmd('ready', { v: true });
+  check('it starts with the players who are there', !!(await g.wait('load', 8000, from)), g.room?.status);
+  g.leave();
+  h.leave();
+  // a number the service does not offer counts as any number; such rooms work as before
+  const z = new Bot('AnyZ');
+  await y.quick(5);
+  await z.quick();
+  check('an unknown number counts as any', (await Promise.all([y.quickEnter(), z.quickEnter()])).every(Boolean) && y.roomId === z.roomId && y.room?.settings.maxPlayers === st?.max && !y.room?.fill);
+  check('a room for any number counts down as before', await until(() => !!y.room?.startAt, 3000));
+  y.leave();
+  z.leave();
+  await sleep(600);
+}
+
 async function testRace() {
   console.log('\n[3] Quick Play race: 4 players, start, sync, cheating, finish, results, rematch');
   const bots = ['R1', 'R2', 'R3', 'R4'].map((n) => new Bot(n));
@@ -535,8 +622,75 @@ async function testPrivate() {
   check('code of a closed room is dead', (await new Bot('Ghost').join(code)) === 'badCode');
 }
 
+async function testLists() {
+  console.log('\n[5] The list of all rooms');
+  const w = new Menu();
+  await w.start(ONLINE_PROTOCOL, CONTENT_HASH, true);
+  check('the service says that it has a list, and sends it', w.last('status')?.lists === true && !!(await w.wait('lobbies', 2000)));
+  const old = new Menu();
+  await old.start();
+  const h = new Bot('Olga');
+  check('an open room is created', (await h.create({ private: false, name: 'Open house', maxPlayers: 3, laps: 2 })) && h.room?.settings.private === false && h.room.lists === true);
+  const id = h.roomId;
+  check('it appears in the list without asking again', await until(() => !!w.listed(id), 3000));
+  const r = w.listed(id);
+  check(
+    'the list tells what a player wants to know',
+    r?.name === 'Open house' && r.hostName === 'Olga' && r.players === 1 && r.max === 3 && r.status === 'lobby' && r.mode === 'race' && r.mapId === 'tashkent' && r.laps === 2 && r.private === false && !r.quick,
+    JSON.stringify(r),
+  );
+  const late = new Menu();
+  await late.start(ONLINE_PROTOCOL, CONTENT_HASH, true);
+  check('somebody who opens the page later sees it at once', !!(await late.wait('lobbies', 2000)) && !!late.listed(id));
+  late.ws.close();
+  const a = new Bot('Amir');
+  const b = new Bot('Bela');
+  check('strangers enter from the list, without a code', (await a.pick(id)) === 'ok' && (await b.pick(id)) === 'ok' && a.roomId === id && b.roomId === id);
+  check('more than two play: all three are in one lobby', await until(() => [h, a, b].every((x) => x.room?.players.length === 3), 3000));
+  check('the list counts the players', await until(() => w.listed(id)?.players === 3, 3000));
+  const c = new Bot('Caro');
+  check('a full room says so', (await c.pick(id)) === 'roomFull');
+  check('a room that does not exist', (await c.pick(hex(16))) === 'roomNotFound');
+  check('a malformed room id', (await c.pick('../x')) === 'badMessage');
+  b.leave();
+  await until(() => w.listed(id)?.players === 2, 3000);
+
+  // the host locks the room: still in the list, but only with the code
+  h.cmd('settings', { s: { ...h.room!.settings, private: true, mode: 'combat', mapId: 'coast', theme: 'coast', season: 'summer' } });
+  check('a locked room stays in the list, with a lock and its new settings', await until(() => w.listed(id)?.private === true && w.listed(id)?.mode === 'combat' && w.listed(id)?.mapId === 'coast', 3000));
+  check('a locked room needs its code', (await c.pick(id)) === 'wrongCode');
+  check('…and opens with it', (await c.join(h.room!.code!)) === 'ok');
+  h.cmd('kick', { id: c.id });
+  await until(() => c.msgs.some((m) => m.t === 'kicked'), 2000);
+  h.cmd('settings', { s: { ...h.room!.settings, private: false } });
+  await until(() => w.listed(id)?.private === false, 3000);
+  check('a kicked player does not come back through the list', (await c.pick(id)) === 'kicked');
+
+  a.cmd('ready', { v: true });
+  await sleep(200);
+  h.cmd('start');
+  await loadAll([h, a]);
+  check('a running race is in the list as such', await until(() => ['loading', 'racing'].includes(w.listed(id)?.status ?? ''), 3000), w.listed(id)?.status);
+  check('nobody enters a running race', (await new Bot('Dora').pick(id)) === 'inProgress');
+  h.cmd('close');
+  check('a closed room leaves the list', await until(() => !!w.last('lobbies') && !w.listed(id), 4000));
+
+  // Quick Play rooms are in it too
+  const q = [new Bot('Q1'), new Bot('Q2')];
+  for (const x of q) await x.quick();
+  await Promise.all(q.map((x) => x.quickEnter()));
+  check('a Quick Play room is in the list', await until(() => w.listed(q[0].roomId)?.quick === true && w.listed(q[0].roomId)?.players === 2, 3000));
+  const e = new Bot('Emil');
+  check('…and can be entered from there', (await e.pick(q[0].roomId)) === 'ok' && (await until(() => q[0].room?.players.length === 3, 2000)));
+  for (const x of [...q, e]) x.leave();
+  check('an empty room leaves the list', await until(() => !w.listed(q[0].roomId), 4000));
+  check('a page that does not know the list is not sent one', !old.msgs.some((m) => m.t === 'lobbies'));
+  w.ws.close();
+  old.ws.close();
+}
+
 async function testReconnect() {
-  console.log('\n[5] Disconnect, reconnect, restart of the server object');
+  console.log('\n[6] Disconnect, reconnect, restart of the server object');
   const h = new Bot('Hana');
   await h.create({ laps: 2 });
   const f = new Bot('Finn');
@@ -655,7 +809,7 @@ async function testReconnect() {
 }
 
 async function testLateResults() {
-  console.log('\n[6] Reconnecting right after the finish');
+  console.log('\n[7] Reconnecting right after the finish');
   const h = new Bot('Hal');
   await h.create({ laps: 1, mode: 'battle', minutes: 1 });
   const f = new Bot('Flo');
@@ -683,7 +837,7 @@ async function testLateResults() {
 }
 
 async function testParallel() {
-  console.log('\n[7] Several rooms and races at the same time, 8 players in one race');
+  console.log('\n[8] Several rooms and races at the same time, 8 players in one race');
   const rooms: Bot[][] = [];
   for (let r = 0; r < 3; r++) {
     const n = r === 0 ? 8 : 2;
@@ -728,7 +882,7 @@ async function testParallel() {
 }
 
 async function testAbuse() {
-  console.log('\n[8] Invalid traffic');
+  console.log('\n[9] Invalid traffic');
   const h = new Bot('Hugo');
   await h.create();
   const f = new Bot('Fred');
@@ -768,7 +922,7 @@ async function testAbuse() {
 }
 
 async function testHibernation() {
-  console.log('\n[9] Idle lobby: hibernation, slow loader, room timeout');
+  console.log('\n[10] Idle lobby: hibernation, slow loader, room timeout');
   const h = new Bot('Hib');
   await h.create();
   const f = new Bot('Fib');
@@ -803,7 +957,7 @@ async function testHibernation() {
 }
 
 async function testGuessing() {
-  console.log('\n[10] Guessing room codes');
+  console.log('\n[11] Guessing room codes');
   const g = new Bot('Guesser');
   let limited = false;
   for (let i = 0; i < 12 && !limited; i++) {
@@ -813,8 +967,15 @@ async function testGuessing() {
   check('guessing codes is rate limited', limited);
 }
 
+async function testRating() {
+  console.log('\n[12] The world rating');
+  await testRatingServer(check, `${http()}/rating`, ORIGIN);
+  const other = await fetch(`${http()}/rating?board=all`, { headers: { origin: 'https://example.org' } });
+  check('a foreign website may not ask', other.status === 403);
+}
+
 async function testLimits() {
-  console.log('\n[11] Own limits: rooms per day, idle rooms');
+  console.log('\n[13] Own limits: rooms per day, idle rooms');
   const h = new Bot('L1');
   check('first room of the day works', await h.create());
   const b = new Bot('L2');
@@ -831,8 +992,9 @@ async function testLimits() {
 
 async function main() {
   const tests: [string, () => Promise<void>][] = [
-    ['entry', testEntry], ['queue', testQueue], ['race', testRace], ['private', testPrivate], ['reconnect', testReconnect],
+    ['entry', testEntry], ['queue', testQueue], ['sizes', testSizes], ['race', testRace], ['private', testPrivate], ['lists', testLists], ['reconnect', testReconnect],
     ['late', testLateResults], ['parallel', testParallel], ['abuse', testAbuse], ['hibernation', testHibernation], ['guessing', testGuessing],
+    ['rating', testRating],
   ];
   let w: LocalWorker | null = null;
   try {

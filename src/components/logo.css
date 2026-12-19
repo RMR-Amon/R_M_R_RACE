@@ -1,0 +1,2 @@
+/* The box of the logo: its picture is 1640 × 712 pixels of its stage (logoStage.ts), drawn into a canvas (Logo.tsx, logoGL.ts). */
+.lg { position: relative; display: block; width: 100%; pointer-events: none; }

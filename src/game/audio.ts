@@ -1,6 +1,6 @@
-import { openAir } from './sound/effects';
+import { openAir, rainLoop, thunder } from './sound/effects';
 import { atOnce, type Steps } from './world/steps';
-import { EngineSound, QUIET, type EngineState } from './sound/player';
+import { EngineSound, QUIET, prepareKit, type EngineState } from './sound/player';
 
 export { Gearbox, ExhaustPops, characterOf } from './sound/character';
 
@@ -40,6 +40,10 @@ class AudioEngine {
   private others = new Map<number, { s: EngineSound; gone: number }>();
   private tyre: { g: GainNode; f: BiquadFilterNode; src: AudioBufferSourceNode } | null = null;
   private wind: { g: GainNode; src: AudioBufferSourceNode } | null = null;
+  /** rain: the drops, dull inside a tunnel, and the tyres on the wet road */
+  private rain: { g: GainNode; f: BiquadFilterNode; src: AudioBufferSourceNode; wet: { g: GainNode; f: BiquadFilterNode; src: AudioBufferSourceNode } } | null = null;
+  private rainBuf: AudioBuffer | null = null;
+  private readonly thunders: AudioBuffer[] = [];
   private inTunnel = 0;
   muted = false;
   /** a race has been started: from then on the sound follows the window */
@@ -101,8 +105,7 @@ class AudioEngine {
     low.connect(comp);
     // the surroundings
     this.send = c.createGain();
-    const echo = (tunnel: boolean) => {
-      const ir = openAir(c.sampleRate, tunnel);
+    const echo = (ir: Float32Array[], tunnel: boolean) => {
       const b = c.createBuffer(2, ir[0].length, c.sampleRate);
       ir.forEach((d, i) => b.copyToChannel(d, i));
       const conv = c.createConvolver();
@@ -115,14 +118,17 @@ class AudioEngine {
       conv.connect(comp);
       return g;
     };
-    this.road = echo(false);
+    this.road = echo(yield* openAir(c.sampleRate, false), false);
     yield;
-    this.tube = echo(true);
+    this.tube = echo(yield* openAir(c.sampleRate, true), true);
     yield;
     const len = c.sampleRate;
     this.noiseBuf = c.createBuffer(1, len, c.sampleRate);
     const d = this.noiseBuf.getChannelData(0);
     for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    yield;
+    // the shots of the exhausts and the like, for the first engine of the race
+    yield* prepareKit(c.sampleRate);
     // sound only plays while the game window is open and focused
     document.addEventListener('visibilitychange', this.syncFocus);
     window.addEventListener('blur', this.syncFocus);
@@ -236,8 +242,67 @@ class AudioEngine {
     this.tube.gain.setTargetAtTime(0.85 * k, this.ctx.currentTime, 0.12);
   }
 
+  /** a race in the rain begins: its sounds are worked out at the first one */
+  *startRain(): Steps {
+    const c = this.ctx;
+    if (!c || !this.bus || this.rain) return;
+    if (!this.rainBuf) {
+      const b = c.createBuffer(2, Math.floor(c.sampleRate * 3.6), c.sampleRate);
+      for (const ch of [0, 1]) b.copyToChannel(yield* rainLoop(c.sampleRate, b.length / c.sampleRate, ch), ch);
+      for (const [seed, close] of [[1, 0.9], [2, 0.35], [3, 0.1]]) {
+        const d = yield* thunder(c.sampleRate, seed, close);
+        const x = c.createBuffer(1, d.length, c.sampleRate);
+        x.copyToChannel(d, 0);
+        this.thunders.push(x);
+      }
+      this.rainBuf = b;
+    }
+    const src = c.createBufferSource();
+    src.buffer = this.rainBuf;
+    src.loop = true;
+    const f = c.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.value = 14000;
+    f.Q.value = 0.4;
+    const g = c.createGain();
+    g.gain.value = 0;
+    src.connect(f);
+    f.connect(g);
+    g.connect(this.bus!);
+    src.start();
+    this.rain = { g, f, src, wet: this.hush('bandpass', 2400, 0.45) };
+  }
+
+  /** `open`: how much of the sky is open above the car; `speed` 0..1; `air`: the tyres do not touch the road */
+  updateRain(open: number, speed: number, air: boolean) {
+    if (!this.ctx || !this.rain) return;
+    const t = this.ctx.currentTime;
+    const { g, f, wet } = this.rain;
+    g.gain.setTargetAtTime(0.05 + 0.5 * open, t, 0.2);
+    f.frequency.setTargetAtTime(700 + 13000 * open * open, t, 0.15);
+    wet.g.gain.setTargetAtTime(air ? 0 : 0.16 * speed ** 1.3 * (0.3 + 0.7 * open), t, 0.12);
+    wet.f.frequency.setTargetAtTime(1500 + 1900 * speed, t, 0.2);
+  }
+
+  /** lightning struck `km` away */
+  thunder(km: number) {
+    if (!this.ctx || !this.bus || !this.thunders.length) return;
+    const c = this.ctx;
+    const src = c.createBufferSource();
+    src.buffer = this.thunders[km < 0.8 ? 0 : km < 1.2 ? 1 : 2];
+    src.playbackRate.value = 0.85 + Math.random() * 0.25;
+    const g = c.createGain();
+    g.gain.value = 0.75 / (0.5 + km);
+    src.connect(g);
+    g.connect(this.bus);
+    if (this.send) g.connect(this.send);
+    src.onended = () => g.disconnect();
+    src.start(c.currentTime + km * 2.1);
+  }
+
   /** silence all continuous sounds (pause / race end) */
   quiet() {
+    if (this.ctx && this.rain) for (const x of [this.rain.g, this.rain.wet.g]) x.gain.setTargetAtTime(0, this.ctx.currentTime, 0.1);
     this.player?.set({ ...QUIET });
     this.others.forEach((x) => x.s.set({ ...QUIET }));
     this.updateTyres(0, 0);
@@ -248,7 +313,7 @@ class AudioEngine {
     this.others.forEach((x) => x.s.stop());
     this.others.clear();
     this.player = null;
-    for (const x of [this.tyre, this.wind]) {
+    for (const x of [this.tyre, this.wind, this.rain, this.rain?.wet]) {
       try {
         x?.src.stop();
       } catch {
@@ -256,7 +321,7 @@ class AudioEngine {
       }
       x?.g.disconnect();
     }
-    this.tyre = this.wind = null;
+    this.tyre = this.wind = this.rain = null;
   }
 
   private tone(freq: number, dur: number, type: OscillatorType = 'square', vol = 0.15, slideTo?: number, delay = 0) {

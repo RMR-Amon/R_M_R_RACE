@@ -5,16 +5,20 @@ import { getMap, mapName, seasonFor } from '../data/maps';
 import { SEASON_RULES, onSeason, windAt, type SeasonId, type SeasonRules } from '../data/seasons';
 import { randomLook } from '../data/cosmetics';
 import { raceCoins } from '../data/progress';
+import { EXAM } from '../data/training';
+import { lapText } from '../data/rating';
 import { t, type TKey } from '../i18n';
 import { EARSHOT, ExhaustPops, Gearbox, OTHERS, audio, characterOf } from './audio';
 import { buildCar, setDetail, type CarModel } from './carModel';
-import { buildDriver, helmetPoint, seatDriver, type DriverModel } from './driver';
+import { buildDriver, freeDrivers, helmetPoint, loadDrivers, seatDriver, type DriverModel } from './driver';
+import { STRIDE } from './figure/moves';
 import { PostFX, sceneTarget } from './post';
-import { compiled, firstUse, shadowShader } from './shaders';
+import { compiled, compiling, firstUse, shadowShader } from './shaders';
 import { nextFrame } from './frame';
 import { Governor } from './governor';
 import { SkidMarks } from './skids';
 import { World } from './world';
+import type { Rain } from './world/rain';
 import { atOnce, type Steps } from './world/steps';
 import { prepareCar } from './cars/works';
 import { Input } from './input';
@@ -24,6 +28,7 @@ import { CombatWorld, replaceSlot, type CombatEvent, type CombatPlayer, type Eff
 import { CombatMirror, type CombatState } from './combat/view';
 import { CombatFx } from './combat/render';
 import { aiChoose } from './combat/ai';
+import { Coach } from './coach';
 import { ABILITY_INFO, abilityName } from './combat/info';
 import { COMBAT_RULES as R, COMBO, MODE_RULES, PERKS, cleanPerks, type AbilityId, type CombatMode, type PerkId } from './combat/config';
 import { Particles } from './particles';
@@ -37,7 +42,7 @@ import { AVATARS, F2_INVULN, F2_SPIN, F2_TELEPORT, F_AIR, F_BOOST, F_BRAKE, F_DR
 import type { CarDef, CarParams, Difficulty, DriverLook, FeedItem, HudState, RaceConfig, RaceResult, ResultRow, SlotHud, StandingRow } from './types';
 
 /** what the last race measured for the profile (read when the results arrive, also from a LAN / online host) */
-export const lastRun = { distance: 0 };
+export const lastRun: { distance: number; bestLap: number; assisted: boolean } = { distance: 0, bestLap: 0, assisted: false };
 
 const GRAV = PHYSICS.GRAVITY;
 /** the chase camera moves back only part of CAR_SCALE, so the bigger car also looks bigger on screen */
@@ -109,6 +114,8 @@ const MIRROR_TINY_M = 14;
 /** what casts the cars' shadows: seen only while the shadows are drawn */
 const SHADOW_LAYER = 3;
 
+const { lerp } = THREE.MathUtils;
+
 /**
  * Intro timeline (seconds). The drivers wave and walk to their cars (the last one sets off INTRO_SPREAD
  * after the first); then a cut: the player's driver in the cockpit, hands on the wheel; another cut, and the
@@ -117,17 +124,23 @@ const SHADOW_LAYER = 3;
 const INTRO_WAVE = 1.3;
 const INTRO_WALK = 1.9;
 const INTRO_SPREAD = 0.45;
+/** metres from where they wave to the door of the car, the drivers' size beside the cars */
+const INTRO_STEPS = 4.2;
+const INTRO_SIZE = 0.97 * CAR_SCALE;
 const INTRO_COCKPIT = 1.9;
 const INTRO_CAR = 1.6;
 const INTRO_SEATED = INTRO_WAVE + INTRO_WALK + INTRO_SPREAD + 0.1;
 const INTRO_LEN = INTRO_SEATED + INTRO_COCKPIT + INTRO_CAR;
 
-interface Controls {
+export interface Controls {
   throttle: number;
   brake: number;
   steer: number;
   drift: boolean;
 }
+
+/** nobody drives */
+const HANDS_OFF: Readonly<Controls> = { throttle: 0, brake: 0, steer: 0, drift: false };
 
 interface AiState {
   lane: number;
@@ -154,7 +167,7 @@ interface AiState {
   scTake: number;
 }
 
-interface Racer {
+export interface Racer {
   id: number;
   name: string;
   isPlayer: boolean;
@@ -240,6 +253,7 @@ interface Racer {
   driftAmt: number;
   lastBrake: number;
   driver: DriverModel;
+  look: DriverLook;
   /** driver is sitting in the car (false while walking to it in the intro) */
   seated: boolean;
   /** how the main view shows the car: 0 in full, 1 and 2 as its simple shapes */
@@ -259,6 +273,8 @@ interface Racer {
   teleported: boolean;
   /** LAN: the player's connection dropped */
   offline: boolean;
+  /** the training has taken the car off the road */
+  out: boolean;
 }
 
 interface Debris {
@@ -292,6 +308,10 @@ export interface GameCallbacks {
   onFinish(r: RaceResult): void;
   onPauseRequest(): void;
   onToggleMirrors?(): void;
+  /** a chapter of the training is done */
+  onChapter?(chapter: number): void;
+  /** the training goes on with its last chapter: a race of its own */
+  onExam?(): void;
 }
 
 /** loading: after so much work in one go (ms) the page gets time for a frame */
@@ -441,6 +461,14 @@ export class Game {
   private readonly net: RaceLink | null;
   private readonly netState = newCarState();
   private netStandingsVer = -1;
+  private readonly run = lastRun;
+  /** the training: who explains everything (null in every other race) */
+  coach: Coach | null = null;
+  /**
+   * The player's laps by the clock of the simulation (it stands still when the game does). `lap`: the line
+   * was crossed this often, `since`: when for the last time, null before the first time; ms for the laps.
+   */
+  private readonly laptimes: { lap: number | null; since: number | null; last: number; best: number; fair: boolean } = { lap: null, since: null, last: 0, best: 0, fair: true };
 
   /**
    * Builds the race and starts it. With `inPieces` nothing is built yet: the caller shows a loading screen
@@ -470,7 +498,7 @@ export class Game {
     this.duration = cfg.mode.kind === 'battle' ? cfg.mode.duration : 0;
     this.mode = cfg.mode.kind === 'battle' ? 'score' : cfg.mode.kind === 'combat' ? 'combat' : 'race';
     this.abilities = this.net ? this.net.info.items : cfg.items;
-    lastRun.distance = 0;
+    Object.assign(this.run, { distance: 0, bestLap: 0, assisted: false });
     const place = map.arena ? cfg.theme : map.theme;
     const season = (this.season = seasonFor(map.id, place, cfg.season));
     this.road = SEASON_RULES[season];
@@ -495,6 +523,9 @@ export class Game {
     this.renderer.domElement.style.height = '100%';
     // asking the driver for its messages makes the page wait for every shader: only when somebody reads them
     this.renderer.debug.checkShaderErrors = location.search.includes('debug');
+    // three.js asks this when it first sets up a sharp texture (the light of the ground); asked while the chip
+    // compiles a pile of shaders, the answer waits for all of them (a quarter of a second): now it is idle
+    this.renderer.capabilities.getMaxAnisotropy();
     container.appendChild(this.renderer.domElement);
 
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -548,7 +579,7 @@ export class Game {
     const q = cfg.quality;
     const cast = this.pickCars();
     // the cars come out of the works while the world is built (most are finished already, see components/preload.ts)
-    const cars = live ? Promise.all(cast.map((def) => prepareCar(def, q, true))) : null;
+    const cars = live ? Promise.all([loadDrivers([cfg.driver]), ...cast.map((def) => prepareCar(def, q, true))]) : null;
 
     // ---------- world
     this.track = new Track(map);
@@ -582,6 +613,9 @@ export class Game {
     for (const cam of [this.mirrorCams.rear, this.mirrorCams.left, this.mirrorCams.right]) this.mirrorTargets.set(cam, sceneTarget(q === 'low' ? 2 : 4));
     this.particles = new Particles(2500, true);
     this.smoke = new Particles(1200, false);
+    // (smoke hides the marks of the tyres, not the other way round)
+    this.smoke.points.renderOrder = 5;
+    this.particles.points.renderOrder = 6;
     this.scene.add(this.particles.points, this.smoke.points);
 
     this.barrierScale = this.track.barriers.map(() => 1);
@@ -591,10 +625,12 @@ export class Game {
     this.share = 0.75;
     for (const s of this.spawnRacers(cast)) {
       const last = this.racers[this.racers.length - 1];
-      if (live && last) this.upload(last.model.root);
+      if (live && last) yield* this.upload(last.model.root);
       this.share += 0.15 / cast.length;
       yield s;
     }
+    this.plain?.dispose();
+    this.plain = null;
     this.setupCombat();
     this.buildMinimap();
     yield;
@@ -628,17 +664,23 @@ export class Game {
     // the drivers belong to the picture: without them their shaders would be missing below.
     // Online, everybody starts together on the host's countdown: no walk-in intro
     const intro = cfg.intro && !this.net;
-    if (intro) this.startIntro();
-    else {
+    if (intro) {
+      // (the faces of the others are known only now)
+      if (live) yield loadDrivers(this.racers.filter((r) => !r.isPlayer).map((r) => r.look), true);
+      this.startIntro();
+    } else {
       this.phase = 'countdown';
       this.racers.forEach((r) => this.seatDriver(r));
     }
+    if (cfg.training !== undefined && !cfg.briefed) this.startTraining(cfg.training);
     this.share = 0.92;
     if (live) {
+      yield* compiling(this.renderer, this.scene, this.camera, this.scene, this.post.target);
       yield Promise.all([this.warmShaders(), this.post.warm()]);
       yield this.scenery.litUp;
       this.share = 0.95;
       yield* firstUse(this.renderer);
+      yield* this.uploadTextures();
     } else this.warmShaders();
     this.warmMirrors();
     this.share = 1;
@@ -652,6 +694,10 @@ export class Game {
 
     audio.init();
     audio.startEngine(this.player.def.id);
+    if (this.scenery.rain) {
+      yield* audio.startRain();
+      this.scenery.rain.onFlash = (km) => audio.thunder(km);
+    }
     this.sounding = true;
     if (intro) audio.crowd();
     yield;
@@ -682,13 +728,50 @@ export class Game {
   }
 
   /**
-   * Hands the shapes of a car to the graphics chip: the first picture would otherwise bring those of all
-   * cars at once. They are drawn plainly into a tiny picture nobody sees.
+   * Hands every picture the scene uses to the graphics chip, one per step: the first frames would bring them
+   * otherwise (a tenth of a second on integrated graphics, with the race already on the screen).
    */
-  private upload(root: THREE.Object3D) {
+  private *uploadTextures(): Steps {
+    const r = this.renderer;
+    const all = new Set<THREE.Texture>();
+    const add = (v: unknown) => {
+      if (Array.isArray(v)) v.forEach(add);
+      const t = v as THREE.Texture | null;
+      if (!t?.isTexture || t.isRenderTargetTexture || t.version === 0) return;
+      // (a picture that is still loading comes when it is there)
+      if (typeof HTMLImageElement !== 'undefined' && t.image instanceof HTMLImageElement && !t.image.complete) return;
+      all.add(t);
+    };
+    this.scene.traverse((o) => {
+      const m = (o as THREE.Mesh).material;
+      if (!m) return;
+      for (const mat of Array.isArray(m) ? m : [m]) {
+        for (const v of Object.values(mat)) add(v);
+        // the uniforms the shaders really got, those added on the way included
+        const u = (r.properties.get(mat) as { uniforms?: Record<string, THREE.IUniform> }).uniforms;
+        if (u) for (const x of Object.values(u)) add(x?.value);
+      }
+    });
+    for (const t of all) {
+      r.initTexture(t);
+      // a big one per frame: the way to the chip holds only a few of them, the next one would wait for it to empty
+      const im = t.image as { width?: number; height?: number; depth?: number } | null;
+      yield (im?.width ?? 0) * (im?.height ?? 0) * (im?.depth ?? 1) >= 1 << 19 ? Promise.resolve() : undefined;
+    }
+  }
+
+  /** what hands the shapes of the cars to the chip while the race is built */
+  private plain: THREE.MeshBasicMaterial | null = null;
+
+  /**
+   * Hands the shapes of a car to the graphics chip: the first picture would otherwise bring those of all
+   * cars at once. They are drawn plainly into a tiny picture nobody sees, once the program for it is
+   * finished: drawn at once, the page would wait for it and for every shader the chip is still compiling.
+   */
+  private *upload(root: THREE.Object3D): Steps {
     const r = this.renderer;
     const scene = new THREE.Scene();
-    const plain = new THREE.MeshBasicMaterial();
+    const plain = (this.plain ??= new THREE.MeshBasicMaterial());
     const seen = new Set<THREE.BufferGeometry>();
     root.traverse((o) => {
       const m = o as THREE.Mesh;
@@ -701,10 +784,15 @@ export class Game {
     const tiny = new THREE.WebGLRenderTarget(2, 2, { depthBuffer: false });
     const prev = r.getRenderTarget();
     r.setRenderTarget(tiny);
-    r.render(scene, this.camera);
+    const ready = compiled(r, scene, this.camera);
     r.setRenderTarget(prev);
+    yield ready;
+    if (!this.gone) {
+      r.setRenderTarget(tiny);
+      r.render(scene, this.camera);
+      r.setRenderTarget(prev);
+    }
     tiny.dispose();
-    plain.dispose();
   }
 
   /**
@@ -869,8 +957,7 @@ export class Game {
     warnLabel.sprite.position.y = 3.6;
     warnLabel.sprite.visible = false;
     model.root.add(warnLabel.sprite);
-    const driver = buildDriver(look);
-    driver.root.scale.setScalar(model.seat.scale * CAR_SCALE);
+    const driver = buildDriver(look, { low: !isPlayer, seat: model.seat });
     // a tag over every other car (the player's own car is in the middle of the screen anyway)
     let tag: NameTag | null = null;
     if (!isPlayer) {
@@ -946,6 +1033,7 @@ export class Game {
       driftAmt: 0,
       lastBrake: 0,
       driver,
+      look,
       seated: false,
       detail: 0,
       gearbox: new Gearbox(def.id),
@@ -975,6 +1063,7 @@ export class Game {
       remote: false,
       teleported: false,
       offline: false,
+      out: false,
     };
     this.racers.push(r);
     if (isPlayer) this.player = r;
@@ -1051,6 +1140,67 @@ export class Game {
     return [t.ox + x * t.s, t.oy + z * t.s];
   }
 
+  // ======================================================================== training
+
+  /** the coach gets in: he moves the cars, stops the time and hears what happens */
+  private startTraining(chapter: number) {
+    const me = this.player;
+    // the last chapter is a race with a countdown, the others begin on the road
+    if (chapter !== EXAM) this.phase = 'racing';
+    this.coach = new Coach(
+      {
+        track: this.track,
+        world: this.world!,
+        scene: this.scene,
+        me,
+        helpers: this.racers.filter((r) => r !== me),
+        place: (r, d, lat, speed) => {
+          this.respawnAt(r, d, lat);
+          r.speed = speed;
+          r.vx = Math.sin(r.heading) * speed;
+          r.vz = Math.cos(r.heading) * speed;
+          r.boostT = r.brakeT = r.shockT = r.disabledT = r.wobbleT = r.swayT = r.arcT = r.spinT = r.invulnT = 0;
+          r.spinVis = r.driftT = r.driftAmt = r.steer = r.padCooldown = 0;
+          this.syncModel(r, 0);
+        },
+        ready: () => {
+          this.mend();
+          this.syncViews(this.world!);
+        },
+        behind: () => {
+          this.shake = 0;
+          this.updateCamera(10);
+        },
+        aim: () => ({ slot: this.selSlot, dir: this.selDir }),
+        setAim: (slot, dir) => {
+          this.selSlot = slot;
+          this.selDir = dir;
+        },
+        onStop: () => audio.quiet(),
+        show: () => this.pushHud(),
+        praise: () => audio.pickup(),
+        exam: () => this.cb.onExam?.(),
+      },
+      chapter,
+      (c) => this.cb.onChapter?.(c),
+    );
+  }
+
+  /** everything that was driven into stands again */
+  private mend() {
+    const all: [{ brokenT: number }, THREE.Object3D, number[], number][] = [
+      ...this.track.barriers.map((b, i): [{ brokenT: number }, THREE.Object3D, number[], number] => [b, this.scenery.barriers[i], this.barrierScale, i]),
+      ...this.track.shortcuts.map((s, i): [{ brokenT: number }, THREE.Object3D, number[], number] => [s.gate, this.scenery.gates[i], this.gateScale, i]),
+    ];
+    for (const [b, shape, scales, i] of all) {
+      if (b.brokenT <= 0) continue;
+      b.brokenT = 0;
+      shape.visible = true;
+      shape.scale.setScalar(1);
+      scales[i] = 1;
+    }
+  }
+
   // ======================================================================== public API
 
   setMirrors(on: boolean) {
@@ -1106,8 +1256,8 @@ export class Game {
     this.gov.dispose();
     (this.post as PostFX | undefined)?.dispose();
     for (const t of this.mirrorTargets.values()) t.dispose();
-    // drivers still walking in the intro are not inside a car
-    for (const r of this.racers) if (!r.seated) r.driver.dispose();
+    for (const r of this.racers) r.driver.dispose();
+    freeDrivers();
     (this.scenery as World | undefined)?.dispose();
     this.pmrem.dispose();
     disposeTextureCache();
@@ -1216,12 +1366,14 @@ export class Game {
     const raw = now - this.last;
     this.last = now;
     if (raw <= 0) return;
-    const dt = Math.min(raw / 1000, PHYSICS.MAX_FRAME);
+    const real = Math.min(raw / 1000, PHYSICS.MAX_FRAME);
     const t0 = performance.now();
     // the gamepad is read even while paused (its Start button resumes)
     this.input.pollGamepad();
     if (this.paused) this.input.consumeCommands();
     else {
+      // the coach can stop the time
+      const dt = this.coach ? this.coach.time(real) : real;
       if (this.net) this.handleNetEvents(this.net.drain());
       if (this.mirror) this.netCombat(dt);
       this.handleCommands();
@@ -1230,7 +1382,7 @@ export class Game {
       const h = dt / steps;
       for (let i = 0; i < steps; i++) this.step(h);
       if (this.net && this.phase !== 'intro') this.sendNetState();
-      this.updateVisuals(dt);
+      this.updateVisuals(dt, real);
     }
     const mirrors = this.mirrorsOn && this.mirrorViews && this.phase !== 'intro' && this.mirrorRects.length > 0;
     // where every part stands is worked out once for the mirrors and the main view
@@ -1361,18 +1513,20 @@ export class Game {
     }
 
     const racing = this.phase !== 'countdown';
+    const before = this.player.progress;
 
     for (const r of this.racers) {
+      if (r.out) continue;
       if (r.remote) {
         this.applyRemote(r);
         this.interact(r, dt);
         continue;
       }
-      let ctl: Controls;
-      if (!racing) ctl = { throttle: 0, brake: 0, steer: 0, drift: false };
+      let ctl: Readonly<Controls>;
+      if (!racing || (r.isPlayer && this.coach?.talking)) ctl = HANDS_OFF;
       else if (r.isPlayer && !r.finished && !this.autopilot) {
         ctl = { throttle: this.input.throttle, brake: this.input.brake, steer: this.input.steer, drift: this.input.drift };
-      } else ctl = this.aiControl(r, dt);
+      } else ctl = (r.isPlayer ? null : this.coach?.drive(r)) ?? this.aiControl(r, dt);
       r.lastThrottle = ctl.throttle;
       r.lastBrake = ctl.brake;
       this.physics(r, ctl, dt);
@@ -1382,9 +1536,41 @@ export class Game {
     this.updateBarriers(dt);
     this.updateGates(dt);
     if (this.world && racing) this.stepWorld(dt);
+    if (racing && !this.battle) this.timeLap(before, dt);
     this.rank();
     this.checkEnd(dt);
-    lastRun.distance = this.player.dist;
+    this.run.distance = this.player.dist;
+    this.run.assisted ||= this.autopilot && this.phase === 'racing';
+    this.coach?.step(dt);
+  }
+
+  /** `before`: how far the player had come before this step */
+  private timeLap(before: number, dt: number) {
+    const c = this.laptimes;
+    const L = this.track.length;
+    const now = this.player.progress;
+    c.lap ??= Math.floor(before / L);
+    if (this.autopilot) c.fair = false;
+    const lap = Math.floor(now / L);
+    if (lap <= c.lap || lap > this.laps) return;
+    // the line lies somewhere between the last two places of the car
+    const at = this.time - dt * clamp((now - lap * L) / Math.max(1e-6, now - before), 0, 1);
+    if (c.since !== null) {
+      c.last = Math.round((at - c.since) * 1000);
+      if (c.fair && (!c.best || c.last < c.best)) this.run.bestLap = c.best = c.last;
+    }
+    c.lap = lap;
+    c.since = at;
+    c.fair = true;
+  }
+
+  /** what is said on the line: the lap that begins and the time of the one that ends */
+  private lapMessage(lap: number) {
+    const c = this.laptimes;
+    const next = lap === this.laps ? t('msg.lastLap') : t('msg.lap', { lap, laps: this.laps });
+    if (!c.last) return next;
+    const record = this.cfg.recordLap && c.last === c.best && c.last < this.cfg.recordLap;
+    return `${next}\n${record ? `${t('msg.record')} ` : ''}${lapText(c.last)}`;
   }
 
   // ======================================================================== physics
@@ -1556,7 +1742,7 @@ export class Game {
     this.vertical(r, pr, dt);
 
     // AI stuck detection
-    if (!r.isPlayer || r.finished) {
+    if ((!r.isPlayer || r.finished) && !this.coach?.active) {
       if (this.phase !== 'countdown' && absS < 2.5 && r.disabledT <= 0 && r.spinT <= 0) r.ai.stuckT += dt;
       else r.ai.stuckT = Math.max(0, r.ai.stuckT - dt * 2);
       if (r.ai.stuckT > 4) this.respawnAt(r, r.lastD, 0);
@@ -1646,6 +1832,7 @@ export class Game {
       this.reportImpact(r, 'fall', Math.hypot(r.vx, r.vz));
       if (r.isPlayer) {
         this.flash(t('msg.fell'));
+        this.coach?.road('fall');
         audio.fall();
         this.addMistake();
       }
@@ -1778,9 +1965,10 @@ export class Game {
       const door = m.root.localToWorld(m.door.clone());
       // from the driver's side of the car, a few metres off: nobody walks through a car
       lookOut.set(Math.cos(r.heading), 0, -Math.sin(r.heading)).multiplyScalar(Math.sign(m.door.x) || 1);
-      const start = door.clone().addScaledVector(lookOut, 3.8);
+      const start = door.clone().addScaledVector(lookOut, INTRO_STEPS);
       const d = r.driver;
-      d.setHelmet(false);
+      d.root.scale.setScalar(INTRO_SIZE);
+      d.helmet('hand');
       d.stand();
       d.root.position.copy(start);
       d.root.rotation.set(0, Math.atan2(lookOut.x, lookOut.z), 0);
@@ -1799,21 +1987,27 @@ export class Game {
       const u = d.root.userData as { start: THREE.Vector3; door: THREE.Vector3; delay: number };
       const tt = Math.max(0, this.introT - u.delay);
       const faceOut = Math.atan2(u.start.x - u.door.x, u.start.z - u.door.z);
+      const part = (from: number, to: number) => {
+        const x = clamp((tt - from) / (to - from), 0, 1);
+        return x * x * (3 - 2 * x);
+      };
       if (tt < INTRO_WAVE) {
-        // wave to the crowd with one hand, then the other
-        d.stand();
+        // a wave to the crowd, the helmet in the other hand
         d.root.position.copy(u.start);
         d.root.rotation.y = faceOut;
-        d.wave(tt + r.id, tt < INTRO_WAVE * 0.55 ? -1 : 1);
+        if (r.isPlayer) d.look(clamp(wrapAngle(Math.atan2(this.camera.position.x - u.start.x, this.camera.position.z - u.start.z) - faceOut), -0.8, 0.8));
+        d.stand(tt + r.id * 1.9, part(0, 0.3) * (1 - part(INTRO_WAVE - 0.35, INTRO_WAVE)));
         continue;
       }
-      // to the car, putting the helmet on
+      // a turn, and to the car, putting the helmet on
       const k = Math.min(1, (tt - INTRO_WAVE) / INTRO_WALK);
       d.root.position.lerpVectors(u.start, u.door, k);
-      d.root.rotation.y = faceOut + Math.PI;
-      if (k < 1) d.walk(tt * 9);
-      else d.stand();
-      if (k > 0.7) d.setHelmet(true);
+      d.root.rotation.y = faceOut + Math.PI * part(INTRO_WAVE, INTRO_WAVE + 0.4);
+      if (k < 1) d.walk((k * INTRO_STEPS * 2 * Math.PI) / (STRIDE * INTRO_SIZE), clamp((k - 0.12) / 0.8, 0, 1));
+      else {
+        d.helmet('head');
+        d.stand(tt);
+      }
     }
   }
 
@@ -1925,6 +2119,7 @@ export class Game {
           if (r.isPlayer) {
             audio.boost();
             this.shake = Math.max(this.shake, 0.15);
+            this.coach?.road('pad');
           }
           break;
         }
@@ -1992,6 +2187,7 @@ export class Game {
         this.particles.burst(r.x, r.y + 1.2, r.z, 24, 9, ['#7dd3fc', '#ffffff'], 0.6, 0.45);
       } else {
         this.flash(t('msg.barrier'));
+        this.coach?.road('barrier');
         this.addMistake();
       }
     } else if (this.near(r, 70)) audio.smash();
@@ -2114,6 +2310,7 @@ export class Game {
       for (let j = i + 1; j < rs.length; j++) {
         const a = rs[i];
         const b = rs[j];
+        if (a.out || b.out) continue;
         // online every game only moves its own car; the other player's game pushes theirs
         if (a.remote && b.remote) continue;
         if (a.fallingT > 0 || b.fallingT > 0) continue;
@@ -2188,6 +2385,11 @@ export class Game {
   private handleCommands() {
     const cmds = this.input.consumeCommands();
     if (!cmds.length) return;
+    if (this.coach?.talking) {
+      // the button that fires turns the page
+      if (cmds.some((c) => c.k === 'use')) this.coach.next();
+      return;
+    }
     if (this.phase === 'intro') {
       // any "use" skips the intro
       if (cmds.some((c) => c.k === 'use')) this.endIntro();
@@ -2260,10 +2462,7 @@ export class Game {
   /** single player: the combat world sees the cars as they are now, runs, and shows what happened */
   private stepWorld(dt: number) {
     const w = this.world!;
-    for (const r of this.racers) {
-      const p = w.players.get(r.cid);
-      if (p) this.syncView(r, p);
-    }
+    this.syncViews(w);
     w.tick(dt);
     const ev = w.drain();
     for (let i = 0; i < ev.length; i++) this.onCombatEvent(ev[i]);
@@ -2273,6 +2472,13 @@ export class Game {
         r.points = p.score.total;
         r.hits = p.hits;
       }
+    }
+  }
+
+  private syncViews(w: CombatWorld) {
+    for (const r of this.racers) {
+      const p = w.players.get(r.cid);
+      if (p) this.syncView(r, p);
     }
   }
 
@@ -2296,7 +2502,7 @@ export class Game {
     v.air = r.airborne;
     v.falling = r.fallingT > 0;
     v.finished = r.finished;
-    v.active = true;
+    v.active = !r.out;
     v.drift = r.driftAmt;
   }
 
@@ -2416,6 +2622,7 @@ export class Game {
     const mine = !!src && src === me;
     const atMe = !!dst && dst === me;
     if (e.fx && dst && this.drives(dst)) this.applyFx(dst, e.fx);
+    this.coach?.fight(e);
     if (e.fx?.k === 'push' && dst) {
       // every screen shows the car swaying and the wave's arcs over it
       dst.swayT = dst.swayFor = Math.max(0.1, e.fx.sway);
@@ -2716,7 +2923,7 @@ export class Game {
     r.tag?.dispose();
     r.rig.dispose();
     (r.warn.material as THREE.SpriteMaterial).map?.dispose();
-    if (!r.seated) r.driver.dispose();
+    r.driver.dispose();
     this.scene.remove(r.model.root);
     r.model.root.traverse((o) => {
       const m = o as THREE.Mesh;
@@ -2756,7 +2963,7 @@ export class Game {
     if (lap > p.lapShown && lap <= this.laps) {
       p.lapShown = lap;
       audio.lap();
-      this.flash(lap === this.laps ? t('msg.lastLap') : t('msg.lap', { lap, laps: this.laps }));
+      this.flash(this.lapMessage(lap));
     }
   }
 
@@ -3249,7 +3456,7 @@ export class Game {
     }
     // combat race and score attack: the total score decides (ties: race distance, hits)
     const byScore = MODE_RULES[this.mode].rankBy === 'score';
-    const sorted = [...this.racers].sort((a, b) => {
+    const sorted = this.racers.filter((r) => !r.out).sort((a, b) => {
       if (byScore) return b.points - a.points || (this.battle ? 0 : b.progress - a.progress) || b.hits - a.hits || a.id - b.id;
       if (a.finished && b.finished) return a.finishTime - b.finishTime;
       if (a.finished) return -1;
@@ -3274,8 +3481,9 @@ export class Game {
         }
       } else if (r.isPlayer && lap > r.lapShown) {
         r.lapShown = lap;
+        if (this.coach?.active) continue;
         audio.lap();
-        this.flash(lap === this.laps ? t('msg.lastLap') : t('msg.lap', { lap, laps: this.laps }));
+        this.flash(this.lapMessage(lap));
       }
     }
   }
@@ -3334,6 +3542,8 @@ export class Game {
       storyLevel: this.cfg.storyLevel,
       distance: Math.round(this.player.dist),
       finished: this.player.finished || this.battle,
+      bestLap: this.run.bestLap,
+      assisted: this.run.assisted,
     });
   }
 
@@ -3353,7 +3563,9 @@ export class Game {
     const p = this.player;
     const L = this.track.length;
     const cs = this.combat;
-    const standings: StandingRow[] = [...this.racers]
+    const coach = this.coach?.hud ?? null;
+    const standings: StandingRow[] = this.racers
+      .filter((r) => !r.out)
       .sort((a, b) => a.place - b.place)
       .map((r) => {
         const st = cs?.players.get(r.cid);
@@ -3395,10 +3607,11 @@ export class Game {
       speedKmh: Math.round(kmh(groundSpeed(p))),
       gear: p.gearbox.gear,
       place: p.place,
-      total: this.racers.length,
+      total: standings.length,
       lap: clamp(Math.floor(p.progress / L) + 1, 1, Math.max(1, this.laps)),
       laps: this.laps,
       time: this.raceTime,
+      bestLap: this.laptimes.best,
       timeLeft: Math.max(0, this.duration - this.raceTime),
       boost: p.boostT,
       drift: p.driftAmt,
@@ -3410,7 +3623,7 @@ export class Game {
         shield: me && me.shieldT > 0 ? Math.round(me.shield) : 0,
         shieldMax: me ? Math.round(me.shieldMax) : 0,
         shieldRear: !!me?.shieldRear,
-        abilities: this.abilities,
+        abilities: this.abilities && (!coach || this.coach!.abilities),
         slots,
         selected: this.selSlot,
         dir: this.selDir,
@@ -3429,6 +3642,7 @@ export class Game {
       standings,
       message: this.message,
       messageId: this.messageId,
+      coach,
       net: this.net ? { waiting: this.net.goAt === null, rtt: this.net.rtt, conn: this.net.connState, rxHz: this.net.rxHz, txHz: this.net.txHz } : null,
     });
   }
@@ -3487,14 +3701,22 @@ export class Game {
     m.root.visible = !inv || Math.sin(this.time * 25) > -0.3;
   }
 
-  private updateVisuals(dt: number) {
+  /** `real`: the seconds since the last picture, also while the coach has stopped the time (then dt is 0) */
+  private updateVisuals(dt: number, real: number) {
     const t = this.time;
     if (this.phase === 'intro') this.animateIntro();
+    // (the coach slows the time down: there are fewer sparks and less smoke in a picture then)
+    const pace = real > 0 ? dt / real : 1;
+    const chance = (p: number) => Math.random() < p * pace;
+    const rain = this.scenery.rain;
+    rain?.lampsOut();
 
     for (const r of this.racers) {
+      if (r.out) continue;
       this.syncModel(r, dt);
       const m = r.model;
       this.updateSkids(r);
+      if (rain) this.wetRoad(rain, r, dt);
       const cp = this.combat.players.get(r.cid);
       if (r.tag) {
         r.tag.place(Math.sqrt(this.camera.position.distanceToSquared(m.root.position)));
@@ -3504,19 +3726,19 @@ export class Game {
       if (r.fallingT <= 0 && (r.boostT > 0 || r.pop > 0.25)) {
         const look = r.rig.config.flame;
         for (const e of m.exhausts) {
-          if (Math.random() < 0.35) continue;
+          if (!chance(0.65)) continue;
           this.tmpV.copy(e.at).addScaledVector(e.dir, 0.3 + Math.random() * look.length * 0.5).applyMatrix4(m.body.matrixWorld);
           const s = this.tmpDir.copy(e.dir).transformDirection(m.body.matrixWorld).multiplyScalar(6 + Math.random() * 10);
           this.particles.emit(this.tmpV.x, this.tmpV.y, this.tmpV.z, r.vx * 0.85 + s.x + (Math.random() - 0.5) * 3, s.y + Math.random() * 2, r.vz * 0.85 + s.z + (Math.random() - 0.5) * 3, Math.random() > 0.5 ? look.mid : look.tip, 0.08 + Math.random() * 0.09, 0.25);
         }
       }
-      // drift / spin smoke
+      // drift / spin smoke (wet tyres throw up water instead)
       const right = r.vx * Math.cos(r.heading) - r.vz * Math.sin(r.heading);
-      if (!r.airborne && r.fallingT <= 0 && (Math.abs(right) > 5 || r.spinT > 0) && Math.random() < 0.6) {
+      if (!r.airborne && r.fallingT <= 0 && (Math.abs(right) > 5 || r.spinT > 0) && !(rain && this.scenery.open > 0.35) && chance(0.6)) {
         this.smoke.emit(r.x + (Math.random() - 0.5) * 2, r.y + 0.3, r.z + (Math.random() - 0.5) * 2, 0, 0.8, 0, '#d4d4d8', 1.6, 0.8, -0.5, 1.5);
       }
       // sparks from the rear tyres show a drift good enough to shake off a homing shunt
-      if (r.driftAmt >= GOOD_DRIFT && Math.random() < 0.7) {
+      if (r.driftAmt >= GOOD_DRIFT && chance(0.7)) {
         const bx = r.x - Math.sin(r.heading) * 1.8;
         const bz = r.z - Math.cos(r.heading) * 1.8;
         this.particles.emit(bx + (Math.random() - 0.5) * 2, r.y + 0.3, bz, (Math.random() - 0.5) * 4, 2 + Math.random() * 2, (Math.random() - 0.5) * 4, Math.random() > 0.5 ? '#fbbf24' : '#60a5fa', 0.45, 0.3);
@@ -3525,13 +3747,13 @@ export class Game {
       r.warn.visible = !r.isPlayer && this.lockDist(r) < 250 && Math.sin(t * 14) > -0.3;
       if (cp) {
         // shocked: sparks crawl over the car
-        if (cp.shockT > 0 && Math.random() < 0.5) {
+        if (cp.shockT > 0 && chance(0.5)) {
           this.particles.emit(r.x + (Math.random() - 0.5) * 3, r.y + 0.5 + Math.random() * 1.5, r.z + (Math.random() - 0.5) * 4, 0, 1.2, 0, Math.random() > 0.5 ? '#a5f3fc' : '#ffffff', 0.35, 0.3);
         }
         // damage: smoke from the engine, darker and thicker the worse it gets; a disabled car burns
         const hp = cp.hp / R.HEALTH.MAX;
         const disabled = cp.disabledT > 0;
-        if ((hp < 0.5 || disabled) && r.fallingT <= 0 && Math.random() < (disabled ? 0.9 : hp <= R.HEALTH.CRITICAL / R.HEALTH.MAX ? 0.55 : 0.25)) {
+        if ((hp < 0.5 || disabled) && r.fallingT <= 0 && chance(disabled ? 0.9 : hp <= R.HEALTH.CRITICAL / R.HEALTH.MAX ? 0.55 : 0.25)) {
           this.tmpV.copy(r.rig.config.engineAt);
           m.body.localToWorld(this.tmpV);
           const dark = disabled || hp <= R.HEALTH.CRITICAL / R.HEALTH.MAX;
@@ -3542,7 +3764,8 @@ export class Game {
     }
 
     // the combat: pickups, rockets, bolts, mines, shock fields, shock waves
-    this.combatFx.update(this.combat, t, dt, this.camera.position);
+    // (new blocks grow also while the coach talks)
+    this.combatFx.update(this.combat, t, this.coach?.talking ? real : dt, this.camera.position);
 
     // barricade wreckage
     for (let i = this.debris.length - 1; i >= 0; i--) {
@@ -3613,7 +3836,8 @@ export class Game {
     this.particles.update(dt);
     this.smoke.update(dt);
     this.updateCamera(dt);
-    this.camSpeed.copy(this.camera.position).sub(this.camWas).divideScalar(Math.max(dt, 1e-3));
+    this.coach?.view(this.camera, this.camLook, real);
+    this.camSpeed.copy(this.camera.position).sub(this.camWas).divideScalar(Math.max(real, 1e-3));
     this.camWas.copy(this.camera.position);
     this.scenery.update(t, dt, this.camera, this.player, Math.max(0, this.raceTime), this.camSpeed, this.post.size.y);
     const fast = clamp((Math.abs(this.player.speed) - 26) / 34, 0, 1);
@@ -3624,17 +3848,47 @@ export class Game {
     this.post.setRush(this.phase === 'racing' ? fast * 0.55 + (this.player.boostT > 0 ? 0.45 : 0) : 0);
     this.fixSelection();
 
-    this.updateAudio(dt);
+    if (dt > 0) this.updateAudio(dt);
 
-    this.hudTimer -= dt;
+    this.hudTimer -= real;
     if (this.hudTimer <= 0) {
       this.hudTimer = 0.1;
       this.pushHud();
     }
-    this.minimapT -= dt;
+    this.minimapT -= real;
     if (this.minimapT <= 0) {
       this.minimapT = 0.05;
       this.drawMinimap();
+    }
+  }
+
+  /** what a car does to a wet road: the spray behind its tyres and its lamps in the water */
+  private wetRoad(rain: Rain, r: Racer, dt: number) {
+    const m = r.model;
+    const eye = this.camera.position;
+    const dx = eye.x - r.x;
+    const dz = eye.z - r.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > 140 || r.fallingT > 0 || r.airborne || !m.root.visible) return;
+    const s = Math.sin(r.heading);
+    const c = Math.cos(r.heading);
+    const tyre = m.rearWheels[0];
+    // (in a tunnel the road is only damp)
+    if (tyre && this.scenery.open > 0.35) {
+      const back = tyre.z * CAR_SCALE;
+      const slip = Math.abs(r.vx * c - r.vz * s);
+      rain.wheels(r.x + s * back, r.y, r.z + c * back, r.vx, r.vz, r.heading, Math.abs(tyre.x) * CAR_SCALE, r.spinT > 0 ? 1 : clamp((slip - 3) / 9, 0, 1), dt, r.isPlayer);
+    }
+    // 1: the camera sees the front of the car, -1: its back
+    const front = (dx * s + dz * c) / Math.max(dist, 0.1);
+    const half = m.width * CAR_SCALE * 0.36;
+    const long = m.length * CAR_SCALE * 0.48;
+    const night = this.scenery.style.night;
+    const ahead = front > 0;
+    const power = Math.sqrt(Math.abs(front)) * (ahead ? (night ? 1.5 : 0.5) : (night ? 0.9 : 0.4) + Math.min(1, m.surf.brake.value / 3) * 1.1);
+    for (const side of [-1, 1]) {
+      const along = ahead ? long : -long;
+      rain.lamp(r.x + s * along + c * half * side, r.y + 0.9, r.z + c * along - s * half * side, r.y, ahead ? '#fff0d2' : '#ff2410', power);
     }
   }
 
@@ -3660,6 +3914,7 @@ export class Game {
   /** the engines through their gearboxes: the player's and the nearest others'; tyres, wind, echo */
   private updateAudio(dt: number) {
     const p = this.player;
+    if (this.scenery.rain) audio.updateRain(this.scenery.open, clamp(Math.abs(p.speed) / 70, 0, 1), p.airborne);
     const waiting = this.phase === 'intro' || this.phase === 'countdown';
     const ear = this.camera.position;
     const right = this.tmpV.setFromMatrixColumn(this.camera.matrixWorld, 0);
@@ -3721,7 +3976,7 @@ export class Game {
     audio.setTunnel(this.sheltered(p) ? 1 : 0);
   }
 
-  /** three shots: the walk to the cars, the driver in the cockpit, round the car to the chase view */
+  /** three shots: the player's driver waves and walks to the car, sits in the cockpit; round the car to the chase view */
   private introCamera(cam: THREE.PerspectiveCamera, r: Racer) {
     const { seat, door } = r.model;
     const side = Math.sign(door.x) || 1;
@@ -3739,8 +3994,18 @@ export class Game {
       this.camLook.set(r.x + Math.sin(r.heading) * on, r.y + 1.2, r.z + Math.cos(r.heading) * on);
     };
     if (t < INTRO_SEATED) {
-      const e = ease(0, INTRO_SEATED);
-      orbit(Math.PI * (0.3 + 0.16 * e), (15 - 4 * e) * CHASE, 5.2 - 2.4 * e, 0);
+      // near enough to see the face; as the driver turns to the car the camera goes back and up, and the grid comes into view
+      const { start, door: to } = r.driver.root.userData as { start: THREE.Vector3; door: THREE.Vector3 };
+      const e = ease(INTRO_WAVE - 0.3, INTRO_SEATED - INTRO_WAVE);
+      const out = this.tmpV.subVectors(start, to).setY(0).normalize();
+      const off = lerp(3.5 + 0.3 * t, 8.6, e);
+      const on = lerp(-1.3, 4.2, e);
+      this.camPos.copy(start).addScaledVector(out, off);
+      this.camPos.x += Math.sin(r.heading) * on;
+      this.camPos.z += Math.cos(r.heading) * on;
+      this.camPos.y += lerp(2, 3.7, e);
+      this.camLook.copy(start).setY(start.y + 1.72).lerp(this.tmpDir.set(r.x, r.y + 0.9, r.z), e * 0.75);
+      fov = portrait ? lerp(52, 74, e) : lerp(38, 58, e);
     } else if (t < INTRO_SEATED + INTRO_COCKPIT) {
       const k = (t - INTRO_SEATED) / INTRO_COCKPIT;
       const h = helmetPoint(seat);
@@ -3871,6 +4136,7 @@ export class Game {
       ctx.fill();
     }
     for (const r of [...this.racers].sort((a) => (a.isPlayer ? 1 : -1))) {
+      if (r.out) continue;
       const [x, y] = this.mm(r.x, r.z);
       ctx.beginPath();
       ctx.arc(x, y, r.isPlayer ? 7 : 5, 0, Math.PI * 2);

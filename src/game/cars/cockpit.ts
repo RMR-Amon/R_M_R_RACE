@@ -108,9 +108,10 @@ export function recline(o: Plan): SeatPose {
   const sh = backPoint({ at, scale: ds, lean }, FIGURE.shoulder);
   // the wheel: elbows bent a little more than square, hands just below the shoulders
   const tilt = 0.12 + lean * 0.35;
-  const wheel = V(o.x, sh.y - 0.085 * ds, sh.z + 0.515 * ds);
-  // the feet: knees bent, heels on the floor; the wheel arches push the pedals towards the middle of the car
-  const fz = at.z + 0.7 * ds;
+  // (a round wheel is taller than the others, and the thighs have to fit under it)
+  const wheel = V(o.x, sh.y - (o.wheel === 'f1' || o.wheel === 'gt' ? 0.085 : 0.055) * ds, sh.z + 0.515 * ds);
+  // the feet: knees a little bent, heels on the floor; the wheel arches push the pedals towards the middle of the car
+  const fz = at.z + 0.75 * ds;
   const feet = V(o.x * 0.74, Math.max(o.floor(fz) + FIGURE.heel * ds + 0.012, o.hip - 0.06), fz);
   return { at, scale: ds, lean, wheel, tilt, grip: GRIP[o.wheel], feet, belt: o.belt, hans: o.year >= 2003, roof: o.roof, narrow: !o.roof };
 }

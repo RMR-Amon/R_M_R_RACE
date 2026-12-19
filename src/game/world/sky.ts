@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { makeRng } from '../rng';
 import { firstUse, reflectionShaders } from '../shaders';
 import { lin } from './shared';
-import type { Making } from './steps';
+import type { Making, Steps } from './steps';
 import type { WorldStyle } from './style';
 
 const VERT = /* glsl */ `
@@ -110,8 +110,12 @@ void main() {
 const SHOW_FRAG = /* glsl */ `
 varying vec3 vDir;
 uniform samplerCube tSky;
+uniform float uFlash;
 void main() {
-  gl_FragColor = vec4(texture(tSky, vDir).rgb, 1.0);
+  vec3 c = texture(tSky, vDir).rgb;
+  // lightning shines through the clouds
+  c += (c * 1.5 + vec3(0.1, 0.12, 0.2)) * uFlash;
+  gl_FragColor = vec4(c, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
@@ -135,6 +139,44 @@ void main() {
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
+
+/** rows of a face of the sky painted at once: a face of 1024 × 1024 is 25 to 40 ms of work for an integrated chip */
+const PAINT_ROWS = 512;
+
+/**
+ * CubeCamera.update of three.js, a piece at a time: with `later` a frame goes by after every piece (all
+ * six faces at once held up the loading screen for some 150 ms on an integrated chip).
+ */
+function* faces(renderer: THREE.WebGLRenderer, cam: THREE.CubeCamera, scene: THREE.Scene, later: boolean): Steps {
+  if (cam.parent === null) cam.updateMatrixWorld();
+  if (cam.coordinateSystem !== renderer.coordinateSystem) {
+    cam.coordinateSystem = renderer.coordinateSystem;
+    cam.updateCoordinateSystem();
+  }
+  const rt = cam.renderTarget;
+  const size = rt.width;
+  const mipmaps = rt.texture.generateMipmaps;
+  const rows = later ? Math.min(size, PAINT_ROWS) : size;
+  for (let face = 0; face < 6; face++)
+    for (let y = 0; y < size; y += rows) {
+      const before = renderer.getRenderTarget();
+      const xr = renderer.xr.enabled;
+      renderer.xr.enabled = false;
+      // (the mipmaps are made after the last piece, when every face is there)
+      rt.texture.generateMipmaps = mipmaps && face === 5 && y + rows >= size;
+      rt.scissor.set(0, y, size, Math.min(rows, size - y));
+      rt.scissorTest = rows < size;
+      renderer.setRenderTarget(rt, face, cam.activeMipmapLevel);
+      renderer.render(scene, cam.children[face] as THREE.Camera);
+      renderer.setRenderTarget(before);
+      renderer.xr.enabled = xr;
+      if (later) yield Promise.resolve();
+    }
+  rt.scissor.set(0, 0, size, size);
+  rt.scissorTest = false;
+  rt.texture.generateMipmaps = mipmaps;
+  rt.texture.needsPMREMUpdate = true;
+}
 
 export class Sky {
   readonly group = new THREE.Group();
@@ -179,7 +221,7 @@ export class Sky {
         uSeed: { value: (seed % 37) * 1.73 },
       },
     });
-    this.show = new THREE.ShaderMaterial({ vertexShader: SHOW_VERT, fragmentShader: SHOW_FRAG, side: THREE.BackSide, depthWrite: false, depthFunc: THREE.LessEqualDepth, uniforms: { tSky: { value: this.rt.texture } } });
+    this.show = new THREE.ShaderMaterial({ vertexShader: SHOW_VERT, fragmentShader: SHOW_FRAG, side: THREE.BackSide, depthWrite: false, depthFunc: THREE.LessEqualDepth, uniforms: { tSky: { value: this.rt.texture }, uFlash: { value: 0 } } });
     const dome = new THREE.Mesh(this.box, this.show);
     dome.frustumCulled = false;
     dome.renderOrder = 9;
@@ -269,14 +311,16 @@ export class Sky {
       yield reflectionShaders(renderer, pmrem, this.lightScene, [scene]);
       yield* firstUse(renderer);
     }
-    cam.update(renderer, scene);
+    yield* faces(renderer, cam, scene, later);
     yield;
     this.env?.dispose();
     this.env = pmrem.fromScene(this.lightScene, 0.02, 0.1, 200);
     return this.env.texture;
   }
 
-  update(t: number, height: number) {
+  /** `flash`: how bright the lightning is right now */
+  update(t: number, height: number, flash = 0) {
+    this.show.uniforms.uFlash.value = flash;
     if (!this.stars) return;
     this.stars.uniforms.uTime.value = t;
     this.stars.uniforms.uSize.value = Math.max(1.6, height / 420);

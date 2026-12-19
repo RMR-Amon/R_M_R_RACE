@@ -3,6 +3,8 @@
  * leaving a turbo, the open air behind a car. Pure maths, repeatable.
  */
 
+import type { Making } from '../world/steps';
+
 /** repeatable noise -1 … 1 */
 function noise(seed: number) {
   let s = seed >>> 0 || 1;
@@ -92,9 +94,10 @@ export function compressorFlutter(rate: number, seed: number): Float32Array {
  * The road behind the car: a few early reflections (ground, walls, trees) and a short soft tail; with
  * `tunnel` the long hard one of a concrete tube. Two channels.
  */
-export function openAir(rate: number, tunnel: boolean): Float32Array[] {
+export function* openAir(rate: number, tunnel: boolean): Making<Float32Array[]> {
   const len = Math.floor(rate * (tunnel ? 1.5 : 0.55));
-  return [0, 1].map((ch) => {
+  const both: Float32Array[] = [];
+  for (const ch of [0, 1]) {
     const r = noise(tunnel ? 91 + ch * 57 : 17 + ch * 31);
     const u = () => (r() + 1) / 2;
     const out = new Float32Array(len);
@@ -111,9 +114,95 @@ export function openAir(rate: number, tunnel: boolean): Float32Array[] {
       const t = i / rate;
       lp += (r() - lp) * pole((tunnel ? 5200 : 3400) * Math.exp(-t * (tunnel ? 1.6 : 4)) + 250, rate);
       out[i] += lp * (tunnel ? 0.075 * Math.exp(-t * 3.4) : 0.04 * Math.exp(-t * 11)) * Math.min(1, t / 0.02);
+      if (i % 16384 === 16383) yield;
     }
-    return out;
-  });
+    both.push(out);
+  }
+  return both;
+}
+
+/**
+ * Rain as a loop without a seam, one channel: the rush of the drops far and near, single ones close to the
+ * ear (a click with a short ring each) and now and then the deeper plop of a puddle.
+ */
+export function* rainLoop(rate: number, secs: number, ch: number): Making<Float32Array> {
+  const r = noise(4001 + ch * 911);
+  const u = () => (r() + 1) / 2;
+  const len = Math.floor(rate * secs);
+  const out = new Float32Array(len);
+  const over = Math.floor(rate * 0.3);
+  const k1 = pole(7800, rate);
+  const k2 = pole(1100, rate);
+  const k3 = pole(240, rate);
+  let a = 0;
+  let b = 0;
+  let d = 0;
+  for (let i = 0; i < len + over; i++) {
+    a += (r() - a) * k1;
+    b += (a - b) * k2;
+    d += (b - d) * k3;
+    const x = (a - b) * 0.62 + (b - d) * 0.5;
+    // the beginning is blended over the end
+    if (i < over) out[i] += x * Math.sin(((i / over) * Math.PI) / 2);
+    else if (i < len) out[i] += x;
+    else out[i - len] += x * Math.cos((((i - len) / over) * Math.PI) / 2);
+  }
+  yield;
+  const ring = (n: number, lo: number, hi: number, tauLo: number, tauHi: number, rise: number, gain: () => number) => {
+    for (let k = 0; k < n; k++) {
+      const from = Math.floor(u() * len);
+      const hz = lo * (hi / lo) ** u();
+      const tau = tauLo + (tauHi - tauLo) * u();
+      const g = gain() * (r() > 0 ? 1 : -1);
+      const m = Math.floor(tau * 6 * rate);
+      let ph = 0;
+      for (let i = 0; i < m; i++) {
+        const t = i / rate;
+        ph += (2 * Math.PI * hz * (1 + (rise * t) / tau)) / rate;
+        out[(from + i) % len] += Math.sin(ph) * Math.exp(-t / tau) * g * Math.min(1, i / 4);
+      }
+    }
+  };
+  ring(Math.round(620 * secs), 1500, 7000, 0.0005, 0.002, 0, () => 0.04 + 0.75 * u() ** 5);
+  ring(Math.round(22 * secs), 480, 1500, 0.006, 0.014, 0.12, () => 0.05 + 0.22 * u() ** 3);
+  yield;
+  // the same loudness in both channels
+  let q = 0;
+  for (const v of out) q += v * v;
+  const level = 0.16 / Math.sqrt(q / len);
+  for (let i = 0; i < len; i++) out[i] = Math.max(-1, Math.min(1, out[i] * level));
+  return out;
+}
+
+/** thunder: a torn crack when it is close, then the rumble that comes back from everywhere */
+export function* thunder(rate: number, seed: number, close: number): Making<Float32Array> {
+  const r = noise(seed * 6151 + 7);
+  const u = () => (r() + 1) / 2;
+  const len = Math.floor(rate * 5.2);
+  const out = new Float32Array(len);
+  const rolls = Array.from({ length: 11 }, (_, i) => ({ at: i ? 0.15 + u() * 3 : 0.02, up: 0.03 + u() * 0.16, down: 0.35 + u() * 0.9, g: i ? 0.35 + u() * 0.65 : 1 }));
+  let a = 0;
+  let b = 0;
+  let c = 0;
+  let h = 0;
+  let k = pole(200, rate);
+  const kc = pole(2600, rate);
+  const kh = pole(260, rate);
+  for (let i = 0; i < len; i++) {
+    const t = i / rate;
+    if (i % 4096 === 0) k = pole(70 + (150 + 240 * close) * Math.exp(-t * 0.9), rate);
+    if (i % 65536 === 65535) yield;
+    const x = r();
+    a += (x - a) * k;
+    b += (a - b) * k;
+    c += (x - c) * kc;
+    h += (c - h) * kh;
+    let e = 0;
+    for (const w of rolls) if (t > w.at) e += w.g * Math.min(1, (t - w.at) / w.up) * Math.exp(-(t - w.at) / w.down);
+    const crack = (c - h) * close * Math.exp(-t * 7) * (0.4 + 0.6 * Math.abs(Math.sin(t * 61) * Math.sin(t * 143)));
+    out[i] = b * e * 5 * Math.exp(-t * 0.35) + crack * 1.6;
+  }
+  return finish(out, rate, 0.9);
 }
 
 /** removes the constant part, fades the last bit and brings the peak to `peak` */

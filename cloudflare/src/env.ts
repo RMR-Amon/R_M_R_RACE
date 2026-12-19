@@ -3,10 +3,12 @@ import { NET } from '../../src/net/config';
 import type { ErrorCode } from '../../src/net/protocol';
 import type { GameRoom } from './gameRoom';
 import type { Matchmaker } from './matchmaker';
+import type { Rating } from './rating';
 
 export interface Env {
   MATCHMAKER: DurableObjectNamespace<Matchmaker>;
   ROOMS: DurableObjectNamespace<GameRoom>;
+  RATING: DurableObjectNamespace<Rating>;
   ALLOWED_ORIGINS?: string;
   MIN_PLAYERS?: string;
   MAX_PLAYERS?: string;
@@ -35,7 +37,7 @@ export function settings(env: Env) {
     searchMs: num(env.MATCHMAKING_TIMEOUT, 120, 5, 1800) * 1000,
     roomIdleMs: num(env.ROOM_TIMEOUT, 600, 5, 7200) * 1000,
     countdownMs: num(env.COUNTDOWN_DURATION, 4, 3, 15) * 1000,
-    lobbyMs: num(env.LOBBY_COUNTDOWN, 20, 1, 120) * 1000,
+    lobbyMs: num(env.LOBBY_COUNTDOWN, 30, 1, 120) * 1000,
     sendHz: num(env.SEND_HZ, 10, 4, 20),
     sampleHz: num(env.SAMPLE_HZ, 20, 4, 30),
     maxOpenRooms: num(env.MAX_OPEN_ROOMS, 60, 1, 10000),
@@ -72,6 +74,30 @@ export class Bucket {
     this.last = now;
     if (this.tokens < 1) return false;
     this.tokens -= 1;
+    return true;
+  }
+}
+
+/** at most `max` times within `windowMs` for one address (kept in memory: an object that sleeps forgets it) */
+export class Limiter {
+  private seen = new Map<string, number[]>();
+  constructor(
+    private readonly max: number,
+    private readonly windowMs: number,
+  ) {}
+  full(ip: string): boolean {
+    const now = Date.now();
+    const list = (this.seen.get(ip) ?? []).filter((t) => now - t < this.windowMs);
+    if (list.length) this.seen.set(ip, list);
+    else this.seen.delete(ip);
+    return list.length >= this.max;
+  }
+  note(ip: string) {
+    this.seen.set(ip, [...(this.seen.get(ip) ?? []), Date.now()]);
+  }
+  allow(ip: string): boolean {
+    if (this.full(ip)) return false;
+    this.note(ip);
     return true;
   }
 }

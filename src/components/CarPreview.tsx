@@ -10,6 +10,8 @@ interface Props {
   driver?: DriverLook;
   view?: 'car' | 'driver';
   helmet?: boolean;
+  /** driver view: 0 = from head to foot, 1 = only the head */
+  zoom?: number;
   quality?: Quality;
   className?: string;
   /** auto-rotation speed (rad/s) */
@@ -17,7 +19,7 @@ interface Props {
 }
 
 /** The turntable of the garage (showroom.ts) in its place on the page. Until it is ready the car's picture stands there */
-export default function CarPreview({ car, driver, view = 'car', helmet = false, quality = 'high', className = '', spin = 0.6 }: Props) {
+export default function CarPreview({ car, driver, view = 'car', helmet = false, zoom = 0, quality = 'high', className = '', spin = 0.6 }: Props) {
   const host = useRef<HTMLDivElement>(null);
 
   const [room, setRoom] = useState<ReturnType<typeof showroom> | null>(() => (showroomOpen() ? showroom() : null));
@@ -45,9 +47,9 @@ export default function CarPreview({ car, driver, view = 'car', helmet = false, 
   useEffect(() => {
     if (!room) return;
     room.spin = spin;
-    void room.show({ car, driver, view, helmet, quality }).then(() => setDrawn(room.drawn));
+    void room.show({ car, driver, view, helmet, zoom, quality }).then(() => setDrawn(room.drawn));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [room, car.id, car.color, car.accent, lookKey, view, helmet, quality, spin]);
+  }, [room, car.id, car.color, car.accent, lookKey, view, helmet, zoom, quality, spin]);
 
   return (
     <div className={`touch-none ${className}`}>

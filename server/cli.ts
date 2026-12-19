@@ -14,6 +14,8 @@ import { rankedInterfaces } from './netInfo';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const distDir = path.join(here, '..', 'dist');
+/** the rating of this network outlives the server (git ignores the folder) */
+const ratingFile = path.join(here, '..', 'data', 'rating.json');
 
 /** RMR_OWNER=1 in the environment or in .env.local (which git ignores, so only the owner's copy has it) */
 function ownerCopy(): boolean {
@@ -69,12 +71,12 @@ function firewallLines(fw: FirewallInfo | null, tcp: number, udp: number): strin
 }
 
 async function main() {
-  const { srv, check, fellBack } = await launchServer({ port, udpPort, distDir, fixedPort: !!portArg, firewall: true, owner });
+  const { srv, check, fellBack } = await launchServer({ port, udpPort, distDir, ratingFile, fixedPort: !!portArg, firewall: true, owner });
   const ifaces = rankedInterfaces();
   const main = ifaces.find((i) => !i.virtual) ?? ifaces[0];
 
   line();
-  line(`  R_M_R RACE LAN SERVER  v${GAME_VERSION}`);
+  line(`  R_M_R LAN SERVER  v${GAME_VERSION}`);
   line();
   line('  Status:     RUNNING');
   if (fellBack) line(`              (port ${port} is busy — using ${srv.port}; give players the address below)`);

@@ -33,6 +33,8 @@ import { log } from './log';
 import { isLanAddress, isLanHostHeader, isLanOrigin, isOwnAddress, plainIp, primaryAddress, rankedInterfaces } from './netInfo';
 import { Peer } from './peer';
 import type { Player, Room } from './room';
+import { RatingFile } from './ratingFile';
+import { boardPage, minePage, submit } from './ratingCore';
 import { RoomManager } from './roomManager';
 import { serveStatic } from './static';
 
@@ -45,6 +47,8 @@ const MAX_CONNECTIONS = 96;
  */
 const MAX_PER_IP = NET.MAX_PLAYERS + 8;
 const MAX_ROOMS_PER_IP = 3;
+/** a message with 60 results has about 7 KB */
+const MAX_RATING_BODY = 20_000;
 /** a main-loop pause longer than this is treated as the server being frozen, not as silent players */
 const STALL_MS = 1000;
 
@@ -59,6 +63,8 @@ export interface ServerOptions {
   firewall?: boolean;
   /** pages opened on this very computer are the owner's: everything open (npm start with RMR_OWNER=1) */
   owner?: boolean;
+  /** where the rating of this network is kept (without it: until the server stops) */
+  ratingFile?: string;
 }
 
 export interface RunningServer {
@@ -84,6 +90,7 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
   const sid = crypto.randomBytes(4).toString('hex');
   const manager = new RoomManager(sid, port);
   const discovery = new Discovery(sid, port, () => manager.listings(), opts.udpPort ?? NET.DISCOVERY_PORT);
+  const rating = new RatingFile(opts.ratingFile);
   const peers = new Set<Peer>();
   const watchers = new Set<Peer>();
   const bindings = new WeakMap<Peer, { room: Room; player: Player }>();
@@ -142,6 +149,7 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
       res.setHeader('cache-control', 'no-store');
       if (url.startsWith('/api/rooms')) res.end(JSON.stringify({ game: GAME_ID, proto: PROTOCOL_VERSION, content: CONTENT_HASH, rooms: manager.listings(), self: hostInfo() }));
       else if (url.startsWith('/api/info')) res.end(JSON.stringify({ game: GAME_ID, ...hostInfo() }));
+      else if (url.startsWith('/api/rating')) onRating(req, res, new URL(url, 'http://x'));
       else res.writeHead(404).end('{}');
       return;
     }
@@ -151,6 +159,33 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
     }
     serveStatic(distDir, req, res, !!opts.owner && isOwnAddress(req.socket.remoteAddress));
   });
+
+  /** the rating of this network: the same questions and answers as the online service */
+  function onRating(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+    const answer = (x: object | null) => {
+      if (!x) res.statusCode = 400;
+      res.end(JSON.stringify(x ?? { error: 'badMessage' }));
+    };
+    const q = url.searchParams;
+    if (req.method === 'GET' && url.pathname === '/api/rating') return answer(boardPage(rating, q.get('board'), q.get('id'), q.get('n')));
+    if (req.method === 'GET' && url.pathname === '/api/rating/mine') return answer(minePage(rating, q.get('id'), q.get('level')));
+    if (req.method !== 'POST' || url.pathname !== '/api/rating') return void res.writeHead(404).end('{}');
+    let text = '';
+    req.setEncoding('utf8');
+    req.on('data', (d: string) => {
+      text += d;
+      if (text.length > MAX_RATING_BODY) req.destroy();
+    });
+    req.on('end', () => {
+      let body: unknown = null;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        /* not JSON */
+      }
+      answer(submit(rating, body));
+    });
+  }
 
   // ------------------------------------------------------------------------------------------ WebSocket
   const wss = new WebSocketServer({ noServer: true, maxPayload: NET.MAX_MESSAGE_BYTES, perMessageDeflate: false });
@@ -384,6 +419,7 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
           if (timer) clearTimeout(timer);
           manager.closeAll('shutdown');
           discovery.stop();
+          rating.flush();
           // let the "server was shut down" message reach the players before the sockets go away
           for (const p of peers) p.close(1001, 'shutdown');
           const until = performance.now() + 500;

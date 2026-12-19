@@ -60,25 +60,34 @@ void main() { vec4 s = texture(tSun, vUv); gl_FragColor = vec4(s.r, texture(tSky
 const SKY_DIRS = 14;
 /** the sky is seen through shapes drawn this large: its light has no finer detail, so its own picture needs no more either */
 const SKY_RES = 1024;
+/** the light is filled into parts of a picture this large at a time, a frame of the loading screen each */
+const FILL = 2048;
 
 export class Bake {
   readonly light: THREE.WebGLRenderTarget;
   readonly neon: THREE.WebGLRenderTarget;
+  /** how high the ground and the road are, seen from above (the rain needs it after the light is done) */
+  readonly height: THREE.WebGLRenderTarget;
   /** x and z of the corner of the pictures, 1 / their size */
   readonly area: THREE.Vector3;
   /** a small copy for the cars: 4 bytes per point (open sky until it has arrived) */
   readonly small = new Uint8Array(256 * 256 * 4).fill(255);
-  /** the small copy is there */
-  arrived: Promise<void> = Promise.resolve();
+  /** fetches the small copy, when there is one to fetch */
+  private fetch: (() => Promise<void>) | null = null;
+  private fetched: Promise<void> | null = null;
 
   constructor(
     private readonly size: number,
     private readonly half: number,
+    /** the heights are needed during the race too */
+    private readonly keepHeight: boolean,
   ) {
     this.area = new THREE.Vector3(-half, -half, 1 / (half * 2));
     const pars = { minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: true, depthBuffer: false };
     this.light = new THREE.WebGLRenderTarget(size, size, { ...pars, anisotropy: 4 });
     this.neon = new THREE.WebGLRenderTarget(1024, 1024, { ...pars, type: THREE.HalfFloatType });
+    const hs = Math.min(2048, size);
+    this.height = new THREE.WebGLRenderTarget(hs, hs, { format: THREE.RedFormat, type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
   }
 
   /**
@@ -87,7 +96,8 @@ export class Bake {
    * page does not wait for that: see `arrived`.
    */
   *run(renderer: THREE.WebGLRenderer, ground: THREE.Scene, things: THREE.Scene, sun: THREE.Vector3, lamps: Lamp[], later: boolean): Steps {
-    const { size, half, area } = this;
+    const { size, half, area, height } = this;
+    this.fetch = this.fetched = null;
     const before = { tone: renderer.toneMapping, auto: renderer.autoClear, target: renderer.getRenderTarget(), color: renderer.getClearColor(new THREE.Color()), alpha: renderer.getClearAlpha() };
     renderer.toneMapping = THREE.NoToneMapping;
     renderer.setClearColor(0, 0);
@@ -99,9 +109,7 @@ export class Bake {
     const full = (fragmentShader: string, uniforms: Record<string, THREE.IUniform>, more: THREE.ShaderMaterialParameters = {}) =>
       keep(new THREE.ShaderMaterial({ vertexShader: FULL, fragmentShader, uniforms, depthTest: false, depthWrite: false, ...more }));
     const added = { blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor } as const;
-    // heights
-    const hs = Math.min(2048, size);
-    const height = keep(new THREE.WebGLRenderTarget(hs, hs, { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter }));
+    if (!this.keepHeight) trash.push(height);
     const top = new THREE.OrthographicCamera(-half, half, -half, half, 1, 2000);
     top.position.set(0, 1500, 0);
     top.up.set(0, 0, 1);
@@ -156,8 +164,10 @@ export class Bake {
       renderer.clear();
     }
 
+    // every pass is quick for the page and long for the chip: with a frame after each the loading screen goes on moving
+    const pass = () => (later ? Promise.resolve() : undefined);
     const bias = new THREE.Matrix4().set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
-    const from = (dir: THREE.Vector3, res: number, gain: THREE.Vector3, blur: number, into: THREE.WebGLRenderTarget) => {
+    const from = function* (dir: THREE.Vector3, res: number, gain: THREE.Vector3, blur: number, into: THREE.WebGLRenderTarget): Steps {
       const depth = new THREE.DepthTexture(res, res, THREE.UnsignedIntType);
       const rt = new THREE.WebGLRenderTarget(res, res, { depthTexture: depth });
       depth.minFilter = depth.magFilter = THREE.NearestFilter;
@@ -192,22 +202,34 @@ export class Bake {
       u.uBias.value = (0.25 + 0.5 * blur) / 3000;
       u.uBlur.value = blur / res;
       renderer.autoClear = false;
-      renderer.setRenderTarget(into);
-      renderer.render(quad, flat);
+      // a large picture is filled a part at a time: the light of 4096 × 4096 points at once was over 70 ms of
+      // the integrated chip's time, a frame of the loading screen that long
+      const parts = later ? Math.ceil(into.width / FILL) : 1;
+      const side = into.width / parts;
+      if (parts > 1) yield pass();
+      for (let i = 0; i < parts * parts; i++) {
+        into.scissor.set((i % parts) * side, Math.floor(i / parts) * side, side, side);
+        into.scissorTest = parts > 1;
+        renderer.setRenderTarget(into);
+        renderer.render(quad, flat);
+        if (i < parts * parts - 1) yield pass();
+      }
+      into.scissor.set(0, 0, into.width, into.height);
+      into.scissorTest = false;
       rt.dispose();
       depth.dispose();
     };
-    yield;
-    from(sun, size, new THREE.Vector3(1, 0, 0), 0.7, raw);
+    yield pass();
+    yield* from(sun, size, new THREE.Vector3(1, 0, 0), 0.7, raw);
     for (let i = 0; i < SKY_DIRS; i++) {
-      yield;
+      yield pass();
       // evenly over the sky, more from above
       const y = Math.sqrt(1 - (i + 0.5) / SKY_DIRS) * 0.93 + 0.07;
       const a = i * 2.39996;
       const r = Math.sqrt(Math.max(0, 1 - y * y));
-      from(new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r).normalize(), SKY_RES, new THREE.Vector3(0, 1 / SKY_DIRS, 0), 1.2, soft);
+      yield* from(new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r).normalize(), SKY_RES, new THREE.Vector3(0, 1 / SKY_DIRS, 0), 1.2, soft);
     }
-    yield;
+    yield pass();
 
     // lamps into the third channel, coloured light into its own picture
     const spots = (list: Lamp[], tone: (l: Lamp) => [number, number, number]) => {
@@ -247,15 +269,23 @@ export class Bake {
       for (const t of trash) t.dispose();
     };
     if (later) {
-      this.arrived = renderer
-        .readRenderTargetPixelsAsync(tiny, 0, 0, 256, 256, this.small)
-        // (the chip was lost meanwhile: the cars are lit as under the open sky until everything is painted again)
-        .catch(() => undefined)
-        .then(free);
+      // fetched when it is asked for (the race does that when the chip has caught up with its shaders): the
+      // answer comes only after everything sent to the chip before it, and the page would wait for that
+      this.fetch = () =>
+        renderer
+          .readRenderTargetPixelsAsync(tiny, 0, 0, 256, 256, this.small)
+          // (the chip was lost meanwhile: the cars are lit as under the open sky until everything is painted again)
+          .catch(() => undefined)
+          .then(free);
     } else {
       renderer.readRenderTargetPixels(tiny, 0, 0, 256, 256, this.small);
       free();
     }
+  }
+
+  /** the small copy is there */
+  get arrived(): Promise<void> {
+    return (this.fetched ??= this.fetch?.() ?? Promise.resolve());
   }
 
   /** sun, sky and lamps (0 … 1) at a place */
@@ -272,5 +302,6 @@ export class Bake {
   dispose() {
     this.light.dispose();
     this.neon.dispose();
+    this.height.dispose();
   }
 }

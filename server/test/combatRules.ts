@@ -419,9 +419,14 @@ function testSupport() {
     check('forward nitro: a timed boost for the own car', e?.dst === 1 && e.fx?.k === 'boost' && near((e.fx as { t: number }).t, R.NITRO.BOOST, 1e-6));
     run(w, 0.5);
     w.use(1, 0, -1);
-    const b = ev(w, 'brake')[0];
-    const fx = b?.fx as { k: string; decel: number; floor: number } | undefined;
-    check('backward nitro: an air brake that never reverses the car', fx?.k === 'brake' && fx.decel === R.NITRO.BRAKE_DECEL && fx.floor > 0 && P(w, 1).boostT === 0);
+    // (builds before 2.3 had an air brake there)
+    const [ahead, back] = ev(w, 'nitro');
+    const f0 = ahead?.fx as { k: string; t: number; pull: number } | undefined;
+    const fx = back?.fx as { k: string; t: number; pull: number } | undefined;
+    check(
+      'backward nitro: a burst forward, half as long as the boost and harder, never a brake',
+      back?.dir === -1 && fx?.k === 'boost' && !!f0 && near(fx.t, f0.t / 2, 1e-6) && fx.pull > f0.pull * 1.4 && near(P(w, 1).boostT, fx.t, 1e-6) && P(w, 1).brakeT === 0 && ev(w, 'brake').length === 0,
+    );
   }
   {
     const w = world(2);

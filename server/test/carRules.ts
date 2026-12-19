@@ -12,11 +12,16 @@ import { CARS, carParams } from '../../src/data/cars';
 import { DEFAULT_LOOK } from '../../src/data/cosmetics';
 import { carParts } from '../../src/game/carModel';
 import { FIGURE, backPoint, buildDriver, helmetPoint, seatDriver } from '../../src/game/driver';
+import { setFigure } from '../../src/game/figure/data';
 import { BURNING, flameOf } from '../../src/game/flames';
 import { ExhaustPops, Gearbox, VOICED, characterOf } from '../../src/game/sound/character';
 import { VOICES } from '../../src/game/sound/voices';
 import type { CarDef } from '../../src/game/types';
 import { check } from './harness';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const figureFile = fs.readFileSync(path.join(root, 'src/assets/driver/figure.bin'));
+setFigure(new Uint8Array(figureFile).buffer);
 
 /** what a car is made of, as triangles in the space of its body */
 interface Shape {
@@ -295,7 +300,7 @@ function testEngines() {
 /** the pictures for cards and lists are files: they have to follow when a car is changed */
 function testPictures(shapes: Shape[]) {
   console.log('\n[21] Pictures of the cars');
-  const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../src/assets/cars');
+  const dir = path.join(root, 'src/assets/cars');
   const made = JSON.parse(fs.readFileSync(path.join(dir, 'made.json'), 'utf8')) as Record<string, string>;
   const missing = shapes.filter((s) => !fs.existsSync(path.join(dir, `${s.def.id}.webp`))).map((s) => s.def.id);
   check('every car has its picture', !missing.length, missing.join(' '));

@@ -33,24 +33,23 @@ export interface MapDef {
 
 export interface ThemeInfo {
   id: ThemeId;
-  emoji: string;
   gradient: string;
   accent: string;
 }
 
 export const THEMES: Record<ThemeId, ThemeInfo> = {
-  tashkent: { id: 'tashkent', emoji: '🕌', gradient: 'from-sky-300 via-cyan-500 to-teal-700', accent: '#22d3ee' },
-  tokyo: { id: 'tokyo', emoji: '🗼', gradient: 'from-fuchsia-500 via-purple-700 to-slate-900', accent: '#e879f9' },
-  nature: { id: 'nature', emoji: '🏞️', gradient: 'from-lime-300 via-emerald-500 to-sky-600', accent: '#84cc16' },
-  miami: { id: 'miami', emoji: '🌴', gradient: 'from-pink-400 via-fuchsia-600 to-indigo-900', accent: '#f472b6' },
-  dubai: { id: 'dubai', emoji: '🏙️', gradient: 'from-amber-200 via-yellow-500 to-sky-600', accent: '#fbbf24' },
-  alpine: { id: 'alpine', emoji: '🏔️', gradient: 'from-sky-200 via-blue-500 to-slate-700', accent: '#93c5fd' },
-  la: { id: 'la', emoji: '🌇', gradient: 'from-amber-300 via-rose-500 to-purple-800', accent: '#fb7185' },
-  desert: { id: 'desert', emoji: '🏜️', gradient: 'from-amber-300 via-orange-500 to-red-700', accent: '#f59e0b' },
-  forest: { id: 'forest', emoji: '🌲', gradient: 'from-emerald-300 via-green-700 to-slate-800', accent: '#4ade80' },
-  coast: { id: 'coast', emoji: '🌊', gradient: 'from-orange-300 via-rose-400 to-blue-700', accent: '#38bdf8' },
-  industrial: { id: 'industrial', emoji: '🏭', gradient: 'from-orange-400 via-slate-600 to-slate-900', accent: '#fb923c' },
-  snowcity: { id: 'snowcity', emoji: '🎄', gradient: 'from-sky-300 via-indigo-600 to-slate-900', accent: '#a5b4fc' },
+  tashkent: { id: 'tashkent', gradient: 'from-sky-300 via-cyan-500 to-teal-700', accent: '#22d3ee' },
+  tokyo: { id: 'tokyo', gradient: 'from-fuchsia-500 via-purple-700 to-slate-900', accent: '#e879f9' },
+  nature: { id: 'nature', gradient: 'from-lime-300 via-emerald-500 to-sky-600', accent: '#84cc16' },
+  miami: { id: 'miami', gradient: 'from-pink-400 via-fuchsia-600 to-indigo-900', accent: '#f472b6' },
+  dubai: { id: 'dubai', gradient: 'from-amber-200 via-yellow-500 to-sky-600', accent: '#fbbf24' },
+  alpine: { id: 'alpine', gradient: 'from-sky-200 via-blue-500 to-slate-700', accent: '#93c5fd' },
+  la: { id: 'la', gradient: 'from-amber-300 via-rose-500 to-purple-800', accent: '#fb7185' },
+  desert: { id: 'desert', gradient: 'from-amber-300 via-orange-500 to-red-700', accent: '#f59e0b' },
+  forest: { id: 'forest', gradient: 'from-emerald-300 via-green-700 to-slate-800', accent: '#4ade80' },
+  coast: { id: 'coast', gradient: 'from-orange-300 via-rose-400 to-blue-700', accent: '#38bdf8' },
+  industrial: { id: 'industrial', gradient: 'from-orange-400 via-slate-600 to-slate-900', accent: '#fb923c' },
+  snowcity: { id: 'snowcity', gradient: 'from-sky-300 via-indigo-600 to-slate-900', accent: '#a5b4fc' },
 };
 
 export const themeName = (id: ThemeId) => t(`map.${id}.name` as TKey);

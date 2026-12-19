@@ -1,7 +1,7 @@
 /**
  * How a player looks to the others outside of the race: the style of the name, the style of the card in
- * the lobby and the photo. Pure data without pictures (the LAN and online servers check profiles with
- * it); the looks themselves are CSS (index.css: name-*, card-*), the photos are in
+ * the lobby, the light around it and the photo. Pure data without pictures (the LAN and online servers check profiles with
+ * it); the looks themselves are CSS (index.css: name-*, card-*; glow.css), the photos are in
  * components/profilePhotos.ts.
  */
 
@@ -37,6 +37,28 @@ export const CARD_STYLES: readonly StyleDef[] = [
   { id: 'galaxy', level: 35 },
   { id: 'vip', level: 100 },
 ];
+
+/** the light around the player's card and photo: the one look that is bought with coins */
+export interface GlowDef {
+  id: string;
+  price: number;
+}
+export const GLOWS: readonly GlowDef[] = [
+  { id: 'none', price: 0 },
+  { id: 'red', price: 1500 },
+  { id: 'blue', price: 1500 },
+  { id: 'green', price: 2500 },
+  { id: 'violet', price: 2500 },
+  { id: 'amber', price: 4000 },
+  { id: 'ice', price: 8000 },
+  { id: 'sunset', price: 12000 },
+  { id: 'fire', price: 20000 },
+  { id: 'plasma', price: 30000 },
+  { id: 'rainbow', price: 50000 },
+  { id: 'vip', price: 100000 },
+];
+/** a glow of the game, 'none' for everything else */
+export const cleanGlow = (v: unknown): string => GLOWS.find((g) => g.id === v)?.id ?? 'none';
 
 /** photos everybody has: drivers and cars of the game */
 export const PHOTO_IDS = ['driver1', 'driver2', 'driver3', 'driver4', 'driver5', 'driver6', 'car1', 'car2', 'car3', 'car4', 'car5', 'car6'] as const;

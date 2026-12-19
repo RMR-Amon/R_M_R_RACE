@@ -6,10 +6,14 @@ import type { Accessory, Difficulty, DriverLook, Paint, Quality } from '../game/
 import { cleanPerks, type PerkId } from '../game/combat/config';
 import { DEFAULT_BINDINGS, cleanBindings, type Bindings } from '../game/bindings';
 import { HISTORY_MAX, type MatchRecord } from '../data/progress';
-import { isOwnPhoto, isPhotoData, isPhotoId, photoIdOf } from '../data/profileLook';
-import { OWNER, ownerChange, ownerView } from './owner';
+import { cleanRecords, withRuns, type Records } from '../data/rating';
+import { cleanTrained } from '../data/training';
+import { GLOWS, isOwnPhoto, isPhotoData, isPhotoId, photoIdOf } from '../data/profileLook';
+import { OWNER, cleanPicks, ownerChange, ownerView, type OwnerPicks } from './owner';
 import { ownPhoto, setOwnPhoto } from './photo';
+import { withStory } from './records';
 import { migratePlain, secureGet, secureSet, sealTransfer, unsealTransfer } from './secure';
+import { sha256 } from './sha256';
 
 export interface SaveData {
   coins: number;
@@ -47,6 +51,9 @@ export interface SaveData {
   /** style of the name and of the lobby card (data/profileLook.ts); '' until one is chosen */
   nameStyle: string;
   cardStyle: string;
+  /** the light around the player's card (GLOWS; '' = none) and the ones that were bought */
+  glow: string;
+  ownedGlows: string[];
   xp: number;
   /** metres driven and hits landed in all races */
   distance: number;
@@ -57,11 +64,18 @@ export interface SaveData {
   perks: PerkId[];
   /** keyboard and gamepad bindings */
   bindings: Bindings;
+  /** the player's best results (data/rating.ts) and the secret that makes them theirs in a rating: 32 hex digits */
+  records: Records;
+  ratingKey: string;
+  /** chapters of the training that are done (data/training.ts) */
+  trained: number[];
+  /** choices made in the owner's view (owner.ts) */
+  ownerPicks: OwnerPicks;
 }
 
-/** 16 random hex characters (crypto random where available) */
-export function newUid(): string {
-  const b = new Uint8Array(8);
+/** random hex characters, two per byte (crypto random where available) */
+function randomHex(bytes: number): string {
+  const b = new Uint8Array(bytes);
   if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(b);
   else for (let i = 0; i < b.length; i++) b[i] = Math.floor(Math.random() * 256);
   return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
@@ -106,13 +120,21 @@ const DEFAULT: SaveData = {
   photo: '',
   nameStyle: '',
   cardStyle: '',
+  glow: '',
+  ownedGlows: [],
   xp: 0,
   distance: 0,
   hits: 0,
   history: [],
   perks: [],
   bindings: DEFAULT_BINDINGS,
+  records: {},
+  ratingKey: '',
+  trained: [],
+  ownerPicks: {},
 };
+
+const CAR_IDS = CARS.map((c) => c.id);
 
 // ------------------------------------------------------------------ cars travel between pages
 /*
@@ -135,9 +157,15 @@ interface GarageTransfer {
   avatar?: string;
   nameStyle?: string;
   cardStyle?: string;
+  /** (not in garages of games before 2.3) */
+  glow?: string;
+  ownedGlows?: string[];
   photo?: string;
   /** the player's own photo itself */
   photoData?: string;
+  /** the best results, and a secret for the rating of LAN servers (never the one of the world rating) */
+  records?: Records;
+  lanKey?: string;
 }
 
 /** the stored save behind the owner's view (owner.ts) */
@@ -156,8 +184,12 @@ export function exportGarage(view: SaveData): string {
     avatar: s.avatar,
     nameStyle: s.nameStyle,
     cardStyle: s.cardStyle,
+    glow: s.glow,
+    ownedGlows: s.ownedGlows,
     photo: s.photo,
     photoData: isOwnPhoto(s.photo) ? (ownPhoto() ?? undefined) : undefined,
+    records: s.records,
+    lanKey: sha256(`${s.ratingKey}|lan`).slice(0, 32),
   };
   return encodeURIComponent(sealTransfer(TRANSFER, g));
 }
@@ -192,7 +224,7 @@ function migrateCars(data: SaveData): SaveData {
 }
 
 /** cars bought elsewhere join this save (never removes anything; coins stay as they are) */
-function mergeGarage(data: SaveData, g: GarageTransfer): SaveData {
+export function mergeGarage(data: SaveData, g: GarageTransfer): SaveData {
   const valid = new Set(CARS.map((c) => c.id));
   const owned = [...data.owned];
   let added = 0;
@@ -216,15 +248,23 @@ function mergeGarage(data: SaveData, g: GarageTransfer): SaveData {
   const picked = typeof g.selectedCar === 'string' ? carId(g.selectedCar) : '';
   const accessories = [...data.ownedAccessories];
   if (Array.isArray(g.ownedAccessories)) for (const a of g.ownedAccessories) if (typeof a === 'string' && !accessories.includes(a)) accessories.push(a);
+  const ownedGlows = cleanGlows([...data.ownedGlows, ...(Array.isArray(g.ownedGlows) ? g.ownedGlows : [])]);
   garageImport = { added, total: owned.length };
   // the photo arrives with its picture; one that does not match is left out
   const photo = isOwnPhoto(g.photo) ? (isPhotoData(g.photoData) && photoIdOf(g.photoData) === g.photo && setOwnPhoto(g.photoData) ? g.photo : '') : isPhotoId(g.photo) ? g.photo : '';
+  const records = cleanRecords(g.records, CAR_IDS);
   return {
     ...data,
+    // the same player on the page of every LAN server, also when its address has changed; a page that
+    // already has results of its own keeps the player it knows
+    ratingKey: Object.keys(data.records).length === 0 && isKey(g.lanKey) ? g.lanKey : data.ratingKey,
+    records: withRuns(data.records, Object.entries(records).map(([b, r]) => ({ b, ...r }))),
     avatar: typeof g.avatar === 'string' && g.avatar ? g.avatar.slice(0, 8) : data.avatar,
     nameStyle: typeof g.nameStyle === 'string' && g.nameStyle ? g.nameStyle.slice(0, 16) : data.nameStyle,
     cardStyle: typeof g.cardStyle === 'string' && g.cardStyle ? g.cardStyle.slice(0, 16) : data.cardStyle,
     photo: photo || data.photo,
+    ownedGlows,
+    glow: ownedGlows.includes(g.glow ?? '') ? g.glow! : data.glow,
     owned,
     paints,
     ownedAccessories: accessories,
@@ -252,8 +292,12 @@ function takeGarageFromUrl(): GarageTransfer | null {
 }
 
 function load(): SaveData {
+  return readSave(secureGet<Partial<SaveData>>(SAVE_NAME) ?? migratePlain<Partial<SaveData>>(LEGACY_KEY, SAVE_NAME));
+}
+
+/** a stored save (of any version, or a damaged one) as the game of today uses it */
+export function readSave(stored: Partial<SaveData> | null | undefined, owner = OWNER): SaveData {
   try {
-    const stored = secureGet<Partial<SaveData>>(SAVE_NAME) ?? migratePlain<Partial<SaveData>>(LEGACY_KEY, SAVE_NAME);
     if (!stored || typeof stored !== 'object') return cleanProfileData({ ...DEFAULT });
     let data = { ...DEFAULT, ...stored } as SaveData;
     if (!Array.isArray(data.owned)) data.owned = [...DEFAULT.owned];
@@ -262,7 +306,12 @@ function load(): SaveData {
     data.driver = { ...DEFAULT_LOOK, ...data.driver };
     // free cars are always owned
     for (const c of CARS) if (c.price === 0 && !data.owned.includes(c.id)) data.owned.push(c.id);
-    if (!data.owned.includes(data.selectedCar)) data.selectedCar = DEFAULT.selectedCar;
+    data.ownerPicks = cleanPicks(data.ownerPicks);
+    if (!data.owned.includes(data.selectedCar)) {
+      // (2.2 wrote the owner's pick straight into the save)
+      if (owner && !data.ownerPicks.car) data.ownerPicks = cleanPicks({ car: data.selectedCar });
+      data.selectedCar = DEFAULT.selectedCar;
+    }
     if (typeof data.netName !== 'string') data.netName = '';
     if (data.touchControls !== 'arrows' && data.touchControls !== 'wheel') data.touchControls = 'arrows';
     if (typeof data.siteIntro !== 'boolean') data.siteIntro = DEFAULT.siteIntro;
@@ -272,24 +321,34 @@ function load(): SaveData {
   }
 }
 
+/** the bought lights of a stored save, each once */
+const cleanGlows = (v: unknown): string[] => (Array.isArray(v) ? GLOWS.filter((g) => g.price > 0 && v.includes(g.id)).map((g) => g.id) : []);
+
+const isKey = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{32}$/.test(v);
 const count = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
 
 /** profile fields of an older save (or a damaged one) get sensible values; a save without an id gets one */
 function cleanProfileData(d: SaveData): SaveData {
   return {
     ...d,
-    uid: typeof d.uid === 'string' && /^[0-9a-f]{16}$/.test(d.uid) ? d.uid : newUid(),
+    uid: typeof d.uid === 'string' && /^[0-9a-f]{16}$/.test(d.uid) ? d.uid : randomHex(8),
     avatar: typeof d.avatar === 'string' && d.avatar ? d.avatar : DEFAULT.avatar,
     // an own photo only counts while its picture is on this device
     photo: isPhotoId(d.photo) && (!isOwnPhoto(d.photo) || (ownPhoto() !== null && photoIdOf(ownPhoto()!) === d.photo)) ? d.photo : '',
     nameStyle: typeof d.nameStyle === 'string' ? d.nameStyle : '',
     cardStyle: typeof d.cardStyle === 'string' ? d.cardStyle : '',
+    ownedGlows: cleanGlows(d.ownedGlows),
+    // only a light that was bought shines
+    glow: cleanGlows(d.ownedGlows).includes(d.glow) ? d.glow : '',
     xp: count(d.xp),
     distance: count(d.distance),
     hits: count(d.hits),
     history: Array.isArray(d.history) ? d.history.filter((h) => h && typeof h === 'object' && typeof h.at === 'number').slice(0, HISTORY_MAX) : [],
     perks: cleanPerks(d.perks),
     bindings: cleanBindings(d.bindings),
+    records: withStory(cleanRecords(d.records, CAR_IDS), count(d.storyDone)),
+    ratingKey: isKey(d.ratingKey) ? d.ratingKey : randomHex(16),
+    trained: cleanTrained(d.trained),
   };
 }
 
@@ -310,6 +369,13 @@ export function useSave() {
 
   // the owner's localhost sees the same save with everything open (owner.ts)
   const save = useMemo(() => (OWNER ? ownerView(stored) : stored), [stored]);
-  const update = useCallback((fn: (s: SaveData) => SaveData) => setStored((s) => (OWNER ? ownerChange(s, fn(ownerView(s))) : fn(s))), []);
+  const update = useCallback(
+    (fn: (s: SaveData) => SaveData) =>
+      setStored((s) => {
+        const next = OWNER ? ownerChange(s, fn(ownerView(s))) : fn(s);
+        return next.storyDone === s.storyDone ? next : { ...next, records: withStory(next.records, next.storyDone) };
+      }),
+    [],
+  );
   return [save, update] as const;
 }

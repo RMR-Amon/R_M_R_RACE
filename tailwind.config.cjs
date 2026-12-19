@@ -1,5 +1,5 @@
 /** @type {import('tailwindcss').Config} */
-export default {
+module.exports = {
   content: ['./index.html', './src/**/*.{ts,tsx}'],
   theme: {
     extend: {
@@ -9,6 +9,15 @@ export default {
         // enough height for the long version of a page that does not scroll (the garage)
         tall: { raw: '(min-height: 820px)' },
       },
+      // the colours of the game; their values stand in src/index.css (:root)
+      colors: {
+        // the ground of the pages: the page, a window or card on it, the same under the mouse
+        ink: { DEFAULT: 'rgb(var(--ink) / <alpha-value>)', 2: 'rgb(var(--ink-2) / <alpha-value>)', 3: 'rgb(var(--ink-3) / <alpha-value>)' },
+        // what is chosen or wants to be seen: pink that goes over into violet
+        brand: Object.fromEntries([200, 300, 400, 500, 600, 700].map((n) => [n, `rgb(var(--brand-${n}) / <alpha-value>)`])),
+      },
+      // hard edges as in the logo
+      borderRadius: { xl: '0.55rem', '2xl': '0.75rem', '3xl': '1rem' },
       fontFamily: {
         display: ['"Russo One"', 'system-ui', 'sans-serif'],
         body: ['Nunito', 'system-ui', 'sans-serif'],

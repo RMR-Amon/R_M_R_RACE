@@ -9,8 +9,9 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { assembleCar, disposeObject } from '../game/carModel';
 import { prepareCar } from '../game/cars/works';
 import { compiled, firstUse, reflectionShaders, shadowShader } from '../game/shaders';
-import { atOnce } from '../game/world/steps';
-import { buildDriver, seatDriver, type DriverModel } from '../game/driver';
+import { inPieces, type Steps } from '../game/world/steps';
+import { nextFrame } from '../game/frame';
+import { buildDriver, freeDrivers, loadDrivers, seatDriver, type DriverModel } from '../game/driver';
 import type { CarDef, DriverLook, Quality } from '../game/types';
 
 export interface Exhibit {
@@ -20,7 +21,16 @@ export interface Exhibit {
   view: 'car' | 'driver';
   helmet: boolean;
   quality: Quality;
+  /** driver view: 0 = from head to foot, 1 = only the head */
+  zoom?: number;
 }
+
+const { lerp, degToRad, clamp } = THREE.MathUtils;
+/** the camera looks from between +x and +z: a driver who faces it has turned this far */
+const AT_CAMERA = Math.PI / 4;
+/** a driver on the turntable is drawn this much larger, and stands on a smaller one */
+const PERSON = 2.4;
+const PODIUM = 0.46;
 
 class Showroom {
   /** turning speed (rad/s) */
@@ -31,8 +41,10 @@ class Showroom {
   private readonly camera = new THREE.PerspectiveCamera(32, 1, 0.1, 100);
   private readonly ring: THREE.Mesh<THREE.TorusGeometry, THREE.MeshBasicMaterial>;
   private readonly holder = new THREE.Group();
-  private readonly look = new THREE.Vector3(0, 0.7, 0);
-  private camDist = 10.5;
+  private readonly table = new THREE.Group();
+  private readonly key = new THREE.DirectionalLight('#ffffff', 2.6);
+  private readonly rim = new THREE.DirectionalLight('#a5b4fc', 1.4);
+  private readonly sky = new THREE.HemisphereLight('#c7d2fe', '#1e1b4b', 0.8);
   private host: HTMLElement | null = null;
   private readonly sizes: ResizeObserver;
   private current: THREE.Object3D | null = null;
@@ -40,6 +52,12 @@ class Showroom {
   private wanted = '';
   private person: DriverModel | null = null;
   private view: Exhibit['view'] = 'car';
+  /** how near the camera is to a driver, and how near it should be */
+  private zoom = 0;
+  private zoomTo = 0;
+  /** driver view: the way the driver stands, a slow swing goes on top of it */
+  private facing = AT_CAMERA;
+  private swing = 0;
   private raf = 0;
   private last = 0;
   private time = 0;
@@ -63,13 +81,12 @@ class Showroom {
     this.canvas.style.cssText = 'display:block;width:100%;height:100%';
 
     const { scene } = this;
-    const key = new THREE.DirectionalLight('#ffffff', 2.6);
+    const key = this.key;
     key.position.set(4, 8, 5);
     key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024);
-    const rim = new THREE.DirectionalLight('#a5b4fc', 1.4);
-    rim.position.set(-5, 3, -6);
-    scene.add(key, rim, new THREE.HemisphereLight('#c7d2fe', '#1e1b4b', 0.8));
+    this.rim.position.set(-5, 3, -6);
+    scene.add(key, this.rim, this.sky);
 
     // glowing turntable
     const disc = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.6, 0.25, 64), new THREE.MeshStandardMaterial({ color: '#1e1b4b', metalness: 0.7, roughness: 0.3 }));
@@ -77,7 +94,8 @@ class Showroom {
     disc.receiveShadow = true;
     this.ring = new THREE.Mesh(new THREE.TorusGeometry(3.5, 0.06, 8, 96), new THREE.MeshBasicMaterial({ color: '#f472b6' }));
     this.ring.rotation.x = Math.PI / 2;
-    scene.add(disc, this.ring, this.holder);
+    this.table.add(disc, this.ring);
+    scene.add(this.table, this.holder);
     this.sizes = new ResizeObserver(() => this.resize());
     this.opened = this.open();
   }
@@ -88,12 +106,18 @@ class Showroom {
     const pmrem = new THREE.PMREMGenerator(renderer);
     const around = new RoomEnvironment();
     await reflectionShaders(renderer, pmrem, around);
+    await inPieces(this.firstUse());
     if (this.closed) return;
-    atOnce(firstUse(renderer));
     scene.environment = pmrem.fromScene(around, 0.04).texture;
     around.dispose();
     pmrem.dispose();
     await Promise.all([compiled(renderer, scene, camera), shadowShader(renderer, camera, scene)]);
+  }
+
+  /** the first questions to every finished shader, one at a time with room for the page in between (not after the room is closed) */
+  private *firstUse(): Steps {
+    const steps = firstUse(this.renderer);
+    while (!this.closed && !steps.next().done) yield;
   }
 
   /** something stands on the turntable */
@@ -135,17 +159,20 @@ class Showroom {
 
   async show(x: Exhibit): Promise<void> {
     const { car, driver, view, helmet } = x;
+    this.zoomTo = x.zoom ?? 0;
     const key = (this.wanted = view === 'driver' ? JSON.stringify([driver, helmet]) : JSON.stringify([car.id, car.color, car.accent, driver]));
     if (key === this.shown) return;
     if (view === 'driver' && driver) {
+      await loadDrivers([driver]);
+      if (this.wanted !== key || this.shown === key) return;
       const person = buildDriver(driver);
-      person.setHelmet(helmet);
+      person.helmet(helmet ? 'head' : 'hand');
       person.stand();
-      person.root.scale.setScalar(2.4);
+      person.root.scale.setScalar(PERSON);
       await this.put(key, person.root, view, car, person);
       return;
     }
-    const shape = await prepareCar(car, x.quality, false, 'showroom');
+    const [shape] = await Promise.all([prepareCar(car, x.quality, false, 'showroom'), loadDrivers()]);
     // (another one was chosen in the meantime)
     if (this.wanted !== key || this.shown === key) return;
     const m = assembleCar(shape, false);
@@ -163,23 +190,33 @@ class Showroom {
   private async put(key: string, what: THREE.Object3D, view: Exhibit['view'], car: CarDef, person: DriverModel | null = null) {
     await this.opened;
     if (!this.closed) await compiled(this.renderer, what, this.camera, this.scene);
+    await inPieces(this.firstUse());
     if (this.wanted !== key || this.shown === key || this.closed) {
       disposeObject(what);
       return;
     }
-    atOnce(firstUse(this.renderer));
     // (the one before goes last: the shaders that both share are kept)
     const before = this.current;
+    const left = this.person;
     this.person = person;
     this.current = what;
     this.shown = key;
+    // a driver who steps onto it faces the camera
+    if (this.view !== view) {
+      this.facing = AT_CAMERA;
+      this.swing = this.time = 0;
+      this.vel = 0;
+      this.zoom = this.zoomTo;
+    }
     this.view = view;
-    this.look.set(0, view === 'driver' ? 2.2 : 0.7, 0);
-    this.camDist = view === 'driver' ? 12.5 : 10.5;
+    this.table.scale.setScalar(view === 'driver' ? PODIUM : 1);
+    this.light(view === 'driver');
+    if (view === 'driver') this.pose(0);
     this.holder.add(what);
     if (before) {
       this.holder.remove(before);
       disposeObject(before);
+      left?.dispose();
     }
     this.ring.material.color.set(car.glow ?? car.color);
     this.ready = true;
@@ -196,12 +233,48 @@ class Showroom {
     if (this.host && this.ready) this.renderer.render(this.scene, this.camera);
   }
 
+  /** paint wants light from everywhere, a face light from one side and a bright edge on the other */
+  private light(face: boolean) {
+    this.key.color.set(face ? '#fff1e2' : '#ffffff');
+    this.key.intensity = face ? 2.5 : 2.6;
+    this.key.position.set(face ? 1.2 : 4, 8, face ? 7.5 : 5);
+    this.rim.intensity = face ? 3.2 : 1.4;
+    this.sky.intensity = face ? 0.25 : 0.8;
+    this.scene.environmentIntensity = face ? 0.5 : 1;
+  }
+
+  /** a car is seen from a little above, a driver at eye level, all of the figure or only its head */
   private aim() {
-    const { camera, look } = this;
-    const dist = this.camDist * (camera.aspect < 1 ? 1.25 : 1);
-    camera.position.set(dist * 0.7, look.y + dist * 0.3, dist * 0.7);
-    camera.lookAt(look);
+    const { camera } = this;
+    const k = THREE.MathUtils.smootherstep(this.zoom, 0, 1);
+    let y = 0.7;
+    let up = 0.3;
+    let dist = camera.aspect < 1 ? 13.1 : 10.5;
+    camera.fov = 32;
+    if (this.view === 'driver') {
+      y = lerp(2.3, 3.93, k);
+      up = lerp(0.13, 0.02, k);
+      camera.fov = lerp(25, 16, k);
+      // the height and the width that have to fit into the picture
+      dist = Math.max(lerp(5.35, 1.6, k), lerp(2.9, 1.5, k) / camera.aspect) / (2 * Math.tan(degToRad(camera.fov / 2)));
+    }
+    camera.position.set(dist * 0.7, y + dist * up, dist * 0.7);
+    camera.lookAt(0, y, 0);
     camera.updateProjectionMatrix();
+  }
+
+  /** the driver stands at ease, looks at the player, sways a little from side to side and waves now and then */
+  private pose(dt: number) {
+    if (!this.drag) {
+      this.facing += this.vel * dt;
+      this.swing += dt;
+    }
+    const turned = (this.holder.rotation.y = this.facing + lerp(0.55, 0.38, this.zoom) * Math.sin(this.swing * 0.55));
+    const away = Math.atan2(Math.sin(AT_CAMERA - turned), Math.cos(AT_CAMERA - turned));
+    // (somebody who stands with the back to the camera does not look round)
+    this.person?.look(clamp(away, -0.9, 0.9) * (1 - THREE.MathUtils.smoothstep(Math.abs(away), 1.2, 2)));
+    const t = this.time % 9;
+    this.person?.stand(this.time, Math.min(1, t * 2.2, Math.max(0, 2.6 - t) * 2.2) * (1 - this.zoom));
   }
 
   private readonly frame = (now: number) => {
@@ -209,15 +282,15 @@ class Showroom {
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
     this.time += dt;
-    if (!this.drag) this.holder.rotation.y += (this.spin + this.vel) * dt;
+    if (this.view === 'driver') {
+      this.pose(dt);
+      if (this.zoom !== this.zoomTo) {
+        const step = dt / 0.9;
+        this.zoom += clamp(this.zoomTo - this.zoom, -step, step);
+        this.aim();
+      }
+    } else if (!this.drag) this.holder.rotation.y += (this.spin + this.vel) * dt;
     this.vel *= Math.exp(-3 * dt);
-    // the driver waves at the camera now and then
-    const { person } = this;
-    if (person && this.view === 'driver') {
-      person.stand();
-      if (this.time % 5 < 1.6) person.wave(this.time, -1);
-      person.hips.position.y += Math.sin(this.time * 2) * 0.01;
-    }
     if (this.ready) this.renderer.render(this.scene, this.camera);
   };
 
@@ -229,7 +302,8 @@ class Showroom {
     if (!this.drag) return;
     const dx = e.clientX - this.lastX;
     this.lastX = e.clientX;
-    this.holder.rotation.y += dx * 0.01;
+    if (this.view === 'driver') this.facing += dx * 0.01;
+    else this.holder.rotation.y += dx * 0.01;
     this.vel = dx * 0.6;
   };
   private readonly up = () => {
@@ -239,7 +313,9 @@ class Showroom {
   dispose() {
     this.closed = true;
     if (this.host) this.detach(this.host);
+    this.person?.dispose();
     disposeObject(this.scene);
+    freeDrivers();
     this.scene.environment?.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
@@ -263,7 +339,11 @@ export const showroomOpen = () => !!room && !room.lost;
 /** opens the showroom behind the scenes and puts this car in it, unless it is `late` for that by then */
 export async function warmShowroom(x: Exhibit, late: () => boolean) {
   await prepareCar(x.car, x.quality, false);
-  if (!late()) await showroom().warm(x);
+  if (late()) return;
+  const room = showroom();
+  // (setting up 3D drawing was a long moment already: the page draws a frame before the next one)
+  await nextFrame();
+  if (!late()) await room.warm(x);
 }
 
 /** phones: a race needs the memory of the graphics chip for itself */

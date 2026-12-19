@@ -29,6 +29,8 @@ export interface WorldUniforms {
   uWind: THREE.IUniform<THREE.Vector3>;
   /** how dark the shadows of the clouds are that move over the land (0 = none) */
   uCloud: THREE.IUniform<number>;
+  /** 0 … 1: lightning lights up the sky */
+  uFlash: THREE.IUniform<number>;
   /** fine structure of every surface (detail.ts) */
   tDetail: THREE.IUniform<THREE.Texture | null>;
 }
@@ -58,6 +60,7 @@ export function worldUniforms(s: WorldStyle, waterY: number, map: THREE.Vector3)
     uWet: { value: s.wet },
     uWind: { value: new THREE.Vector3(0.7, 0.3, 0.3) },
     uCloud: { value: s.night || s.sky.clouds > 0.9 ? 0 : Math.min(0.6, s.sky.clouds * 1.5) },
+    uFlash: { value: 0 },
     tDetail: { value: null },
   };
 }
@@ -65,7 +68,7 @@ export function worldUniforms(s: WorldStyle, waterY: number, map: THREE.Vector3)
 /** declarations for every stage */
 export const DECL = /* glsl */ `
 uniform vec3 uSunDir, uSun, uAmbSky, uAmbGround, uLamp, uFog, uMap, uWind;
-uniform float uTime, uSnow, uWet, uCloud;
+uniform float uTime, uSnow, uWet, uCloud, uFlash;
 uniform samplerCube tSky;
 uniform sampler2D tLight, tNeon, tDetail;
 vec3 toLinear(vec3 c) { return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878); }

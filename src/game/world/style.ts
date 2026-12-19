@@ -428,7 +428,7 @@ export function styleOf(place: ThemeId, season: SeasonId): WorldStyle {
     s.sunPower *= day ? 0.24 : 0.5;
     s.ambSky = blend(s.ambSky, '#b4c0cc', day ? 0.7 : 0.2);
     s.ambSkyPower *= day ? 1.2 : 1.1;
-    s.fog = Math.max(s.fog * 1.7, 0.0016);
+    s.fog = Math.max(s.fog * 2.3, 0.0023);
     s.fogHeight = Math.max(s.fogHeight, 200);
     s.ground = [blend(s.ground[0], '#8a7434', 0.55), blend(s.ground[1], '#a5853c', 0.55)];
     s.lights = Math.max(s.lights, 0.5);

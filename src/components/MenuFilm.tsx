@@ -122,7 +122,7 @@ export default function MenuFilm({ on }: { on: boolean }) {
   return (
     <div aria-hidden data-film={still ? 'still' : 'film'} className={`pointer-events-none fixed inset-0 overflow-hidden bg-black ${on ? '' : 'invisible'}`}>
       {/* the cars drive on the right, beside the menu: a narrow screen shows that part of the picture */}
-      <img src={MENU_STILL} alt="" draggable={false} className={`absolute inset-0 h-full w-full object-cover object-[72%_50%] ${still && !calm ? 'animate-kenburns' : ''}`} />
+      <img src={MENU_STILL} alt="" draggable={false} className={`film-lift absolute inset-0 h-full w-full object-cover object-[72%_50%] ${still && !calm ? 'animate-kenburns' : ''}`} />
       {!still && (
         <video
           ref={video}
@@ -130,13 +130,13 @@ export default function MenuFilm({ on }: { on: boolean }) {
           playsInline
           preload="auto"
           disablePictureInPicture
-          className={`absolute inset-0 h-full w-full object-cover object-[72%_50%] transition-opacity duration-700 ${shown ? 'opacity-100' : 'opacity-0'}`}
+          className={`film-lift absolute inset-0 h-full w-full object-cover object-[72%_50%] transition-opacity duration-700 ${shown ? 'opacity-100' : 'opacity-0'}`}
         />
       )}
       {/* the menu stays readable: darker on the left where it stands (all over on narrow screens), at the top and the bottom */}
       <div className="absolute inset-0 bg-black/50 lg:bg-transparent lg:bg-gradient-to-r lg:from-black/85 lg:via-black/45 lg:to-black/0" />
       <div className="absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-black/70 to-transparent" />
-      <div className="absolute inset-x-0 bottom-0 h-44 bg-gradient-to-t from-black/85 to-transparent" />
+      <div className="absolute inset-x-0 bottom-0 h-[45%] bg-gradient-to-t from-black from-25% to-transparent" />
       {/* the game's colours over the film, the lens and a fine line pattern */}
       <div className="absolute inset-0 bg-gradient-to-br from-fuchsia-700/30 via-transparent to-cyan-500/20 mix-blend-soft-light" />
       <div className="absolute inset-0 [background:radial-gradient(ellipse_at_center,transparent_55%,rgba(0,0,0,.6)_100%)]" />

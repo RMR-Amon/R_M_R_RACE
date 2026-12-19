@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import Icon, { type IconId } from './Icon';
 import type { MapDef } from '../data/maps';
 import { enterFullscreen, exitFullscreen, fullscreenSupported, fullscreenUseful, useFullscreen } from '../fullscreen';
 import { fmtNum, t } from '../i18n';
@@ -19,7 +20,7 @@ export function FullscreenButton({ className = '' }: { className?: string }) {
   };
   return (
     <>
-      <button onClick={click} className={className} aria-label={t(on ? 'fs.exit' : 'fs.enter')} title={t(on ? 'fs.exit' : 'fs.enter')}>
+      <button type="button" onClick={click} className={className} aria-label={t(on ? 'fs.exit' : 'fs.enter')} title={t(on ? 'fs.exit' : 'fs.enter')}>
         <svg viewBox="0 0 24 24" className="h-[1.1em] w-[1.1em]" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
           {on ? <path d="M9 3v6H3M15 3v6h6M9 21v-6H3M15 21v-6h6" /> : <path d="M3 9V3h6M21 9V3h-6M3 15v6h6M21 15v6h-6" />}
         </svg>
@@ -33,7 +34,7 @@ export function FullscreenButton({ className = '' }: { className?: string }) {
             <li>{t('fs.help2')}</li>
             <li>{t('fs.help3')}</li>
           </ol>
-          <button onClick={() => setHelp(false)} className="btn-primary w-full">{t('fs.ok')}</button>
+          <button type="button" onClick={() => setHelp(false)} className="btn-primary w-full">{t('fs.ok')}</button>
         </Modal>
       )}
     </>
@@ -42,7 +43,7 @@ export function FullscreenButton({ className = '' }: { className?: string }) {
 
 export function CoinBadge({ coins, className = '' }: { coins: number; className?: string }) {
   return (
-    <div className={`flex items-center gap-2 rounded-full bg-black/40 py-1.5 pl-1.5 pr-4 ring-1 ring-amber-300/40 ${className}`}>
+    <div data-coins={coins} className={`flex items-center gap-2 rounded-full bg-black/40 py-1.5 pl-1.5 pr-4 ring-1 ring-amber-300/40 ${className}`}>
       <span className="grid h-7 w-7 place-items-center rounded-full bg-gradient-to-b from-yellow-300 to-amber-500 text-sm font-black text-amber-900 shadow-inner">
         $
       </span>
@@ -76,13 +77,12 @@ export function StatBar({ label, value, color = 'from-cyan-400 to-blue-500' }: {
  */
 export function ScreenShell({ bar, foot, fit = false, children }: { bar?: ReactNode; foot?: ReactNode; fit?: boolean; children: ReactNode }) {
   return (
-    <div className="relative flex h-full w-full flex-col overflow-hidden bg-[#0b0820]">
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,rgba(168,85,247,.35),transparent_60%),radial-gradient(ellipse_at_bottom_right,rgba(244,63,94,.25),transparent_55%)]" />
-      <div className="pointer-events-none absolute inset-0 opacity-[0.07] [background-image:linear-gradient(rgba(255,255,255,.6)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,.6)_1px,transparent_1px)] [background-size:48px_48px]" />
+    <div className="relative flex h-full w-full flex-col overflow-hidden bg-ink">
+      <div className="backdrop pointer-events-none absolute inset-0" aria-hidden />
       {bar && <header className="relative z-20 shrink-0">{bar}</header>}
       <main className={`relative min-h-0 flex-1 ${fit ? 'overflow-hidden' : 'overflow-y-auto overflow-x-hidden overscroll-contain scrollbar-thin'}`}>{children}</main>
       {foot && (
-        <footer className="relative z-20 shrink-0 border-t border-white/10 bg-[#0b0820]/85 py-3 safe-x [padding-bottom:max(0.75rem,env(safe-area-inset-bottom))]">
+        <footer className="relative z-20 shrink-0 border-t border-white/10 bg-ink/85 py-3 safe-x [padding-bottom:max(0.75rem,env(safe-area-inset-bottom))]">
           <div className="mx-auto max-w-7xl px-4 sm:px-8">{foot}</div>
         </footer>
       )}
@@ -97,10 +97,10 @@ export function Page({ children, className = '', width = 'max-w-7xl' }: { childr
 
 export function TopBar({ title, sub, onBack, backLabel, right }: { title: ReactNode; sub?: ReactNode; onBack: () => void; backLabel?: string; right?: ReactNode }) {
   return (
-    <div className="border-b border-white/10 bg-[#0b0820]/80 safe-x [padding-top:env(safe-area-inset-top)]">
+    <div className="border-b border-white/10 bg-ink/80 safe-x [padding-top:env(safe-area-inset-top)]">
       <div className="mx-auto grid min-h-[3.5rem] max-w-7xl grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 px-3 py-2 sm:min-h-[4.75rem] sm:grid-cols-[minmax(0,1fr)_minmax(0,auto)_minmax(0,1fr)] sm:px-8 sm:py-3 short:min-h-0 short:py-1.5">
         <div className="flex min-w-0 justify-start">
-          <button onClick={onBack} className="btn-ghost shrink-0 !px-3 !py-1.5 text-sm sm:!px-4 sm:!py-2">
+          <button type="button" onClick={onBack} className="btn-ghost shrink-0 !px-3 !py-1.5 text-sm sm:!px-4 sm:!py-2">
             ←<span className="hidden sm:inline"> {backLabel ?? t('common.back')}</span>
           </button>
         </div>
@@ -156,12 +156,27 @@ export function Modal({ onClose, label, children, className = 'max-w-lg p-5 sm:p
   );
 }
 
+/** the sections of a page. `slim`: many of them; on a phone only the open one keeps its words beside the icon */
+export function Tabs<T extends string>({ tabs, value, onPick, className = '', slim }: { tabs: readonly { id: T; label: string; icon?: IconId }[]; value: T; onPick: (id: T) => void; className?: string; slim?: boolean }) {
+  return (
+    <div role="tablist" className={`flex gap-1 overflow-x-auto border-b border-white/10 scrollbar-none ${className}`}>
+      {tabs.map((x) => (
+        <button key={x.id} type="button" role="tab" data-tab={x.id} aria-selected={x.id === value} aria-label={x.label} onClick={() => onPick(x.id)} className={`tab ${x.id === value ? 'tab-on' : slim ? 'flex-1 justify-center sm:flex-none' : ''}`}>
+          {x.icon && <Icon id={x.icon} className={slim ? 'h-5 w-5 sm:h-4 sm:w-4' : 'h-4 w-4'} />}
+          <span className={slim && x.id !== value ? 'hidden sm:inline' : ''}>{x.label}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** Row of round colour buttons */
 export function Swatches({ colors, value, onPick }: { colors: string[]; value: string; onPick: (c: string) => void }) {
   return (
     <div className="flex flex-wrap gap-2">
       {colors.map((c) => (
         <button
+          type="button"
           key={c}
           onClick={() => onPick(c)}
           aria-label={c}
@@ -189,6 +204,7 @@ export function Choice<T extends string | number>({
     <div className={`flex flex-wrap gap-2.5 ${className}`}>
       {options.map((o) => (
         <button
+          type="button"
           key={String(o.id)}
           onClick={() => onPick(o.id)}
           className={`rounded-xl px-3 py-2 text-left ring-2 transition sm:rounded-2xl sm:px-4 sm:py-2.5 ${

@@ -15,7 +15,7 @@ import type { CombatEvent } from '../game/combat/world';
 import type { CombatSnap } from '../game/combat/view';
 import { THEMES, seasonFor } from '../data/maps';
 import type { SeasonId } from '../data/seasons';
-import { PHOTO_PIECE, PHOTO_PIECES, cleanCardStyle, cleanNameStyle, cleanStats, isOwnPhoto, isPhotoId, type PlayerStats } from '../data/profileLook';
+import { PHOTO_PIECE, PHOTO_PIECES, cleanCardStyle, cleanGlow, cleanNameStyle, cleanStats, isOwnPhoto, isPhotoId, type PlayerStats } from '../data/profileLook';
 
 // ============================================================================ shared types
 
@@ -39,6 +39,8 @@ export interface Profile {
   // ---- the looks of the profile (data/profileLook.ts); missing from games before 2.2
   nameStyle?: string;
   cardStyle?: string;
+  /** the light around the card (GLOWS); missing: none */
+  glow?: string;
   /** one of the game's photos, or the id of the player's own ("c…": its picture comes in 'photo' messages) */
   photo?: string;
   stats?: PlayerStats;
@@ -92,16 +94,18 @@ export interface RoomState {
   startAt?: number;
   /** quick play: players needed */
   min?: number;
+  /** quick play for a set number of players (settings.maxPlayers): it starts when it is full, or sooner when
+   *  everybody who is there is ready (servers before 2.3: never) */
+  fill?: boolean;
+  /** online: this server lists its rooms, so the host may open theirs to everybody (servers before 2.3: no) */
+  lists?: boolean;
 }
 
-/** online rooms: found by Quick Play / joined with an invite code */
+/** online rooms: Quick Play's own ones / made by a player, who is their host (open to all or by code: settings.private) */
 export type RoomKind = 'quick' | 'private';
 
-/** a room as it appears in the LAN room list */
-export interface RoomListing {
-  /** id of the host server process */
-  sid: string;
-  roomId: string;
+/** what a list says about a room */
+export interface ListedRoom {
   name: string;
   hostName: string;
   players: number;
@@ -113,7 +117,22 @@ export interface RoomListing {
   season: SeasonId;
   laps: number;
   minutes: number;
+  /** needs the code of the room */
   private: boolean;
+}
+
+/** a room of the online service in its list */
+export interface LobbyInfo extends ListedRoom {
+  id: string;
+  /** a room of Quick Play: it starts by itself */
+  quick?: boolean;
+}
+
+/** a room as it appears in the LAN room list */
+export interface RoomListing extends ListedRoom {
+  /** id of the host server process */
+  sid: string;
+  roomId: string;
   version: string;
   /** protocol and game-data fingerprint of the host (see compat.ts) */
   proto: number;
@@ -324,19 +343,36 @@ export type NoticeKey = 'joined' | 'left' | 'dropped' | 'back' | 'newHost' | 'lo
 /** browser → matchmaking service */
 export type MmClientMsg =
   /** pid: a random secret of this browser; one player can only be in one queue / room */
-  | { t: 'hello'; game: string; proto: number; ver: string; content: string; pid: string }
-  | { t: 'find' }
+  /** `lists`: send me the list of rooms */
+  | { t: 'hello'; game: string; proto: number; ver: string; content: string; pid: string; lists?: boolean }
+  /** `size`: players wanted in the race, one of `sizes` of the status; none = any number (servers before 2.3 ignore it) */
+  | { t: 'find'; size?: number }
   | { t: 'cancel' }
   | { t: 'create'; settings: RoomSettings }
-  | { t: 'join'; code: string };
+  /** with an invite code */
+  | { t: 'join'; code: string }
+  /** a room of the list that is open to everybody */
+  | { t: 'enter'; room: string };
 
 export type MmServerMsg =
-  | { t: 'status'; online: number; searching: number; min: number; max: number }
+  /** `lists`: this server sends the list of rooms; `sizes`: Quick Play can be asked for a number of players
+   *  (servers before 2.3: neither) */
+  | { t: 'status'; online: number; searching: number; min: number; max: number; lists?: boolean; sizes?: QuickSize[] }
+  | { t: 'lobbies'; list: LobbyInfo[] }
   | { t: 'searching' }
   | { t: 'cancelled' }
   /** a seat is reserved: open /room/<roomId> and say hello with the ticket */
   | { t: 'match'; roomId: string; ticket: string }
   | { t: 'error'; code: ErrorCode; build?: BuildInfo };
+
+/** Quick Play for `n` players (0 = any number): `wait` players want such a race right now, in the queue or in a
+ *  room that is not full yet */
+export interface QuickSize {
+  n: number;
+  wait: number;
+}
+/** the numbers of players Quick Play offers, besides "any" (only those within the server's limits) */
+export const QUICK_SIZES: readonly number[] = [2, 3, 4, 6, 8];
 
 /** invite codes: no easily confused characters */
 export const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -599,6 +635,7 @@ export function cleanProfile(v: unknown, carIds: readonly string[], fallbackLook
     perks: cleanPerks(v.perks),
     nameStyle: cleanNameStyle(v.nameStyle, level),
     cardStyle: cleanCardStyle(v.cardStyle, level),
+    glow: cleanGlow(v.glow),
     photo: isPhotoId(v.photo) ? v.photo : undefined,
     stats: cleanStats(v.stats),
   };

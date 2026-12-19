@@ -1,79 +1,101 @@
+/** What the pages of the multiplayer share: who plays, the car and looks the others see, notices and errors. */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Choice, Modal } from '../ui';
-import { MapTile, PlacePicker } from '../MapCard';
-import { ARENA_MAP, RACE_MAPS, getMap, mapName, seasonFor, themeName } from '../../data/maps';
-import { SEASON_INFO, type SeasonId } from '../../data/seasons';
-import SeasonPicker from '../SeasonPicker';
+import Icon, { type IconId } from '../Icon';
+import { Avatar, PlayerName } from '../PlayerCard';
+import { myPhotoSrc } from '../profilePhotos';
+import { Modal } from '../ui';
 import { GAME_VERSION, NET, PROTOCOL_VERSION, SITE_URL } from '../../net/config';
 import { buildInfo, compatWith } from '../../net/compat';
 import { openLink, useDesktopRelease } from '../../net/releases';
 import { lanMode } from '../../net/lanService';
 import { garageImport } from '../../store/save';
 import { t, type TKey } from '../../i18n';
-import type { MatchMode, Profile, RoomSettings } from '../../net/protocol';
 import { levelOf } from '../../data/progress';
 import { net, savedSession, type NetFatal, type Notice } from '../../net/session';
+import type { Profile } from '../../net/protocol';
 import type { SaveData } from '../../store/save';
-import type { ThemeId } from '../../game/types';
-
-export const DEFAULT_SETTINGS: RoomSettings = {
-  name: '',
-  maxPlayers: 4,
-  mode: 'race',
-  mapId: RACE_MAPS[0].id,
-  theme: RACE_MAPS[0].theme,
-  season: RACE_MAPS[0].seasons[0],
-  laps: 3,
-  minutes: 3,
-  items: true,
-  private: false,
-};
 
 export const playerName = (save: SaveData) => save.netName.trim() || t('mp.defaultName');
+
+/** who plays: the name, photo and light come from the profile; a click opens it */
+export function PlayerBar({ save, onProfile }: { save: SaveData; onProfile: () => void }) {
+  const me = profileFromSave(save);
+  return (
+    <button onClick={onProfile} data-player-bar className="group flex w-full items-center gap-3 rounded-2xl bg-ink-2 p-3 text-left ring-1 ring-white/10 transition hover:ring-white/35">
+      <Avatar profile={me} src={myPhotoSrc(save.photo)} size={48} className="m-0.5" />
+      <span className="min-w-0 flex-1 leading-tight">
+        <span className="kicker block !tracking-[0.16em]">{t('mp.playAs')}</span>
+        <PlayerName name={me.name} style={me.nameStyle} level={me.level} className="block truncate font-display text-lg" />
+        <span className="text-[11px] font-bold text-white/50">{t('profile.level', { n: me.level })}</span>
+      </span>
+      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-white/[0.07] text-white/60 transition group-hover:bg-brand-600 group-hover:text-white" title={t('menu.profile')}>
+        <Icon id="edit" className="h-4 w-4" />
+      </span>
+    </button>
+  );
+}
+
+/** what can be done on a page, as a wide button; `main`: the one the eye should find first */
+/** `flat`: the top of a card that holds more (no frame of its own) */
+export function ActionButton({ icon, title, sub, main, flat, disabled, onClick }: { icon: IconId; title: string; sub: string; main?: boolean; flat?: boolean; disabled?: boolean; onClick: () => void }) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      className={`group relative flex w-full items-center gap-3.5 overflow-hidden p-3.5 text-left transition disabled:pointer-events-none disabled:opacity-45 ${
+        flat
+          ? 'hover:bg-white/[0.05]'
+          : main
+            ? 'rounded-2xl bg-gradient-to-br from-orange-500 to-rose-600 ring-1 ring-orange-200/60 hover:brightness-110'
+            : 'rounded-2xl bg-ink-2 ring-1 ring-white/10 hover:bg-ink-3 hover:ring-white/35'
+      }`}
+    >
+      <span className={`grid h-12 w-12 shrink-0 place-items-center rounded-xl ${main ? 'bg-black/30' : 'bg-white/[0.07] text-brand-300'}`}>
+        <Icon id={icon} className="h-6 w-6" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block font-display text-lg uppercase leading-tight">{title}</span>
+        <span className={`mt-0.5 block text-xs leading-snug ${main ? 'text-white/80' : 'text-white/55'}`}>{sub}</span>
+      </span>
+      <Icon id="next" className="h-5 w-5 opacity-40 transition group-hover:translate-x-1 group-hover:opacity-100" />
+    </button>
+  );
+}
+
+/** a line over a page: something went wrong, or can be done */
+export function Banner({ tone = 'bad', icon, title, text, children }: { tone?: 'bad' | 'info'; icon?: IconId; title: string; text?: ReactNode; children?: ReactNode }) {
+  return (
+    <div className={`flex animate-slideUp flex-wrap items-center gap-3 rounded-2xl px-4 py-3 ring-1 ${tone === 'bad' ? 'bg-rose-500/10 ring-rose-400/40' : 'bg-white/[0.06] ring-white/20'}`}>
+      <Icon id={icon ?? (tone === 'bad' ? 'warn' : 'refresh')} className={`h-6 w-6 ${tone === 'bad' ? 'text-rose-300' : 'text-white/60'}`} />
+      {/* (on a narrow screen the buttons go under the text instead of squeezing it) */}
+      <div className="min-w-[12rem] flex-1">
+        <div className="font-display text-base leading-tight">{title}</div>
+        {text && <p className="mt-0.5 text-sm text-white/70">{text}</p>}
+      </div>
+      {children && <div className="flex flex-wrap gap-2 sm:ml-auto">{children}</div>}
+    </div>
+  );
+}
 
 /** "you were just in a room": offered after a reload or a crash */
 export function RejoinBar({ onLobby }: { onLobby: () => void }) {
   const [canRejoin, setCanRejoin] = useState(() => !!savedSession());
   if (!canRejoin) return null;
   return (
-    <div className="flex animate-slideUp flex-wrap items-center justify-between gap-3 rounded-2xl bg-sky-500/15 px-4 py-3 ring-1 ring-sky-300/40">
-      <span className="font-bold">🔄 {t('mp.rejoin')}</span>
-      <div className="flex gap-2">
-        <button className="btn-ghost !py-1.5 text-sm" onClick={() => setCanRejoin(false)}>
-          {t('mp.cancel')}
-        </button>
-        <button
-          className="btn-primary !py-1.5 text-sm"
-          onClick={() => {
-            if (net.resumeSaved()) onLobby();
-            else setCanRejoin(false);
-          }}
-        >
-          {t('mp.rejoinBtn')}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-export function NameField({ save, update }: { save: SaveData; update: (fn: (s: SaveData) => SaveData) => void }) {
-  return (
-    <section className="panel flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:p-5">
-      <label htmlFor="mp-name" className="text-xs font-bold uppercase tracking-wider text-white/60 sm:w-40">
-        {t('mp.yourName')}
-      </label>
-      <input
-        id="mp-name"
-        value={save.netName}
-        maxLength={16}
-        placeholder={t('mp.defaultName')}
-        onChange={(e) => {
-          const v = e.target.value;
-          update((s) => ({ ...s, netName: v }));
+    <Banner tone="info" title={t('mp.rejoin')}>
+      <button className="btn-ghost !px-4 !py-2 !text-sm" onClick={() => setCanRejoin(false)}>
+        {t('mp.cancel')}
+      </button>
+      <button
+        className="btn-primary !px-4 !py-2 !text-sm"
+        onClick={() => {
+          if (net.resumeSaved()) onLobby();
+          else setCanRejoin(false);
         }}
-        className="flex-1 rounded-2xl bg-white/10 px-4 py-2.5 font-display text-lg outline-none ring-1 ring-white/15 placeholder:text-white/35 focus:ring-2 focus:ring-pink-400"
-      />
-    </section>
+      >
+        {t('mp.rejoinBtn')}
+      </button>
+    </Banner>
   );
 }
 
@@ -95,25 +117,20 @@ export function fetchGarageFromSite() {
 export function GarageImport({ save, compact = false }: { save: SaveData; compact?: boolean }) {
   const [done] = useState(garageImport);
   if (!garageElsewhere()) return null;
-  if (compact) {
-    return (
-      <button onClick={fetchGarageFromSite} className="btn-ghost w-full !py-2 text-xs sm:text-sm">
-        🚗 {t('garage.import')}
-      </button>
-    );
-  }
+  const button = (
+    <button onClick={fetchGarageFromSite} className="btn-ghost w-full !py-2 !text-xs sm:!text-sm">
+      <Icon id="garage" className="h-4 w-4" /> {t('garage.import')}
+    </button>
+  );
+  if (compact) return button;
   return (
-    <section className="panel flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:p-5">
-      <div className="min-w-0 flex-1">
-        <div className="font-display text-base">
-          🚗 {t('garage.mine', { n: save.owned.length })}
-          {done && <span className="ml-2 rounded-full bg-emerald-400/90 px-2 py-0.5 text-xs text-black">{t('garage.imported', { n: done.added })}</span>}
-        </div>
-        <p className="text-xs text-white/55">{t('garage.importHint')}</p>
+    <section className="panel space-y-3 p-4">
+      <div className="flex flex-wrap items-center gap-2 font-display text-base">
+        {t('garage.mine', { n: save.owned.length })}
+        {done && <span className="rounded-md bg-emerald-400/90 px-2 py-0.5 text-xs text-black">{t('garage.imported', { n: done.added })}</span>}
       </div>
-      <button onClick={fetchGarageFromSite} className="btn-ghost shrink-0 !py-2 text-sm">
-        {t('garage.import')}
-      </button>
+      <p className="text-xs text-white/55">{t('garage.importHint')}</p>
+      {button}
     </section>
   );
 }
@@ -131,6 +148,7 @@ export function profileFromSave(save: SaveData): Profile {
     perks: save.perks,
     nameStyle: save.nameStyle || undefined,
     cardStyle: save.cardStyle || undefined,
+    glow: save.glow || undefined,
     photo: save.photo || undefined,
     stats: { races: save.races, wins: save.wins, hits: save.hits, km: Math.round(save.distance / 1000), story: save.storyDone },
   };
@@ -148,13 +166,6 @@ export function errorText(code: NetFatal, detail?: string) {
 export function incompatText(room: { version: string; proto?: number; content?: string }) {
   const c = compatWith(buildInfo(PROTOCOL_VERSION), { ver: room.version, proto: room.proto, content: room.content || undefined });
   return c === 'updateSelf' ? t('mp.incompatNewer') : c === 'updateOther' ? t('mp.incompatOlder') : t('mp.incompatOther');
-}
-
-export function matchLabel(s: { mode: MatchMode; mapId: string; theme: ThemeId; season: SeasonId; laps: number; minutes: number }) {
-  const season = SEASON_INFO[s.season]?.emoji ?? '';
-  if (s.mode === 'battle') return `⚔️ ${mapName(ARENA_MAP)} · ${themeName(s.theme)} ${season} · ${t('setup.min', { n: s.minutes })}`;
-  const icon = s.mode === 'combat' ? '💥' : '🏁';
-  return `${icon} ${mapName(getMap(s.mapId))} ${season} · ${t('res.laps', { n: s.laps })}`;
 }
 
 export function PingBadge({ ms }: { ms: number }) {
@@ -209,8 +220,10 @@ export function NoticeToasts({ notices }: { notices: Notice[] }) {
 export function ErrorModal({ code, detail, onClose }: { code: NetFatal; detail?: string; onClose: () => void }) {
   return (
     <Modal onClose={onClose} label={t('err.title')} className="max-w-sm space-y-4 p-6 text-center">
-      <div className="text-5xl">📡</div>
-      <h2 className="font-display text-2xl">{t('err.title')}</h2>
+      <span className="mx-auto grid h-16 w-16 place-items-center rounded-2xl bg-rose-500/15 text-rose-300 ring-1 ring-rose-400/40">
+        <Icon id="warn" className="h-8 w-8" />
+      </span>
+      <h2 className="font-display text-2xl uppercase">{t('err.title')}</h2>
       <p className="text-white/80">{errorText(code, detail)}</p>
       {code === 'versionUpdateSelf' && <UpdateLink />}
       <button onClick={onClose} className="btn-primary w-full">
@@ -226,149 +239,7 @@ function UpdateLink() {
   if (rel.state !== 'ready') return null;
   return (
     <button onClick={() => openLink(rel.release.url)} className="btn-ghost w-full !py-2 text-sm">
-      ⬇ {t('mp.webDownload', { v: rel.release.version })}
+      {t('mp.webDownload', { v: rel.release.version })}
     </button>
-  );
-}
-
-const Label = ({ children }: { children: ReactNode }) => (
-  <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-white/60">{children}</h3>
-);
-
-/** room settings: used to create a room and by the host in the lobby */
-export function RoomSettingsForm({
-  value,
-  onChange,
-  minPlayers = NET.MIN_PLAYERS,
-  disabled = false,
-  compact = false,
-  online = false,
-}: {
-  value: RoomSettings;
-  onChange: (s: RoomSettings) => void;
-  minPlayers?: number;
-  disabled?: boolean;
-  compact?: boolean;
-  /** online rooms are always private (invite code): no access switch */
-  online?: boolean;
-}) {
-  const place = (v: RoomSettings) => (v.mode === 'battle' ? { mapId: 'arena', theme: v.theme } : { mapId: v.mapId, theme: getMap(v.mapId).theme });
-  const set = (patch: Partial<RoomSettings>) => {
-    const v = { ...value, ...patch };
-    const p = place(v);
-    onChange({ ...v, season: seasonFor(p.mapId, p.theme, v.season) });
-  };
-  return (
-    <fieldset disabled={disabled} className={`space-y-5 ${disabled ? 'opacity-70' : ''}`}>
-      <section>
-        <Label>{t('mp.roomName')}</Label>
-        <input
-          value={value.name}
-          maxLength={24}
-          onChange={(e) => set({ name: e.target.value })}
-          placeholder={t('mp.roomNamePlaceholder')}
-          className="w-full rounded-2xl bg-white/10 px-4 py-2.5 font-bold outline-none ring-1 ring-white/15 placeholder:text-white/35 focus:ring-2 focus:ring-pink-400"
-        />
-      </section>
-
-      <section>
-        <Label>{t('mp.mode')}</Label>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          {(
-            [
-              ['race', t('mode.race'), t('mode.raceSub')],
-              ['combat', t('mode.combat'), t('mode.combatSub')],
-              ['battle', t('mode.battle'), t('mode.battleSub')],
-            ] as const
-          ).map(([id, title, sub]) => (
-            <button
-              type="button"
-              key={id}
-              onClick={() => set({ mode: id, items: id === 'race' ? value.items : true })}
-              className={`rounded-2xl p-3 text-left ring-2 transition ${
-                value.mode === id ? 'bg-gradient-to-br from-pink-500/30 to-violet-600/30 ring-pink-400' : 'bg-white/5 ring-white/10 hover:bg-white/10'
-              }`}
-            >
-              <div className="font-display text-lg">{title}</div>
-              {!compact && <div className="text-xs text-white/60">{sub}</div>}
-            </button>
-          ))}
-        </div>
-      </section>
-
-      {value.mode !== 'battle' ? (
-        <section>
-          <Label>{t('mp.map')}</Label>
-          <div className={`grid gap-3 ${compact ? 'grid-cols-3 sm:grid-cols-4' : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4'}`}>
-            {RACE_MAPS.map((m) => (
-              <MapTile key={m.id} map={m} active={m.id === value.mapId} onPick={() => set({ mapId: m.id, theme: m.theme })} compact={compact} />
-            ))}
-          </div>
-        </section>
-      ) : (
-        <section>
-          <Label>{t('setup.arenaTheme')}</Label>
-          <PlacePicker value={value.theme} onPick={(theme) => set({ theme })} compact={compact} />
-        </section>
-      )}
-
-      <section>
-        <Label>{t('setup.season')}</Label>
-        <SeasonPicker {...place(value)} value={value.season} onPick={(season) => set({ season })} compact={compact} />
-      </section>
-
-      <div className="grid gap-5 sm:grid-cols-2">
-        <section>
-          <Label>{t('mp.maxPlayers')}</Label>
-          <Choice
-            value={value.maxPlayers}
-            onPick={(n) => set({ maxPlayers: n })}
-            options={Array.from({ length: NET.MAX_PLAYERS - 1 }, (_, i) => i + 2)
-              .filter((n) => n >= minPlayers)
-              .map((n) => ({ id: n, label: n }))}
-          />
-        </section>
-        {value.mode !== 'battle' ? (
-          <section>
-            <Label>{t('setup.laps')}</Label>
-            <Choice value={value.laps} onPick={(n) => set({ laps: n })} options={[1, 2, 3, 4, 5].map((n) => ({ id: n, label: n }))} />
-          </section>
-        ) : (
-          <section>
-            <Label>{t('setup.duration')}</Label>
-            <Choice value={value.minutes} onPick={(n) => set({ minutes: n })} options={[1, 2, 3, 5, 7, 10].map((n) => ({ id: n, label: t('setup.min', { n }) }))} />
-          </section>
-        )}
-        <section>
-          <Label>{t('setup.items')}</Label>
-          {value.mode === 'race' ? (
-            <Choice
-              value={value.items ? 'on' : 'off'}
-              onPick={(v) => set({ items: v === 'on' })}
-              options={[
-                { id: 'on', label: t('common.on') },
-                { id: 'off', label: t('common.off') },
-              ]}
-            />
-          ) : (
-            <p className="rounded-2xl bg-white/5 px-3 py-2 text-xs text-white/60 ring-1 ring-white/10">{t('setup.itemsAlways')}</p>
-          )}
-        </section>
-        {!online && (
-        <section>
-          <Label>{t('mp.access')}</Label>
-          <Choice
-            value={value.private ? 'private' : 'public'}
-            onPick={(v) => set({ private: v === 'private' })}
-            options={[
-              { id: 'public', label: `🌐 ${t('mp.public')}` },
-              { id: 'private', label: `🔒 ${t('mp.private')}` },
-            ]}
-          />
-          {value.private && <p className="mt-2 text-xs text-white/55">{t('mp.privateHint')}</p>}
-        </section>
-        )}
-      </div>
-    </fieldset>
   );
 }

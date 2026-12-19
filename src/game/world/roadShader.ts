@@ -4,6 +4,7 @@
  * no pictures. Seasons lie on top of it: puddles, snow worn away by tyres, leaves and petals.
  */
 import { CURB_W } from '../track';
+import { PUDDLE, RINGS } from './detail';
 import { DECL, HAZE, OUT } from './shared';
 
 /** what a strip of road is: the circuit, a shortcut, a launch ramp, a boost strip, the tip of an island, the arena */
@@ -44,6 +45,11 @@ uniform float uLitter, uLap, uGrid, uShadowOn, uHeadPower;
 uniform vec4 uJump;
 uniform vec2 uOval;
 uniform sampler2D tCars, tWaves, tSide;
+#ifdef RAIN
+uniform highp sampler3D tRings;
+const float LEVEL = 128.0 / 255.0;
+const mat2 TURN = mat2(0.8, 0.6, -0.6, 0.8);
+#endif
 uniform mat4 uCarsMat;
 uniform vec2 uCarsPx;
 /** the player's headlights: x, z, direction */
@@ -212,18 +218,27 @@ void main() {
   #ifdef SHINE
   {
     // a wet or icy road mirrors the sky and what stands beside it
-    float pool = uWet * smoothstep(0.53, 0.64, wide.a + (wide.g - 0.5) * 0.25) * open * (1.0 - curb);
+    float pool = uWet * smoothstep(${PUDDLE.from.toFixed(2)}, ${PUDDLE.full.toFixed(2)}, wide.a + (wide.g - 0.5) * 0.25) * open * (1.0 - curb);
     float film = max(uWet * mix(0.3, 1.0, open), ice * 0.75);
     vec2 rip = vec2(0.0);
     if (pool > 0.0) rip = (texture(tWaves, xz * 0.55 + vec2(uTime * 0.31, uTime * 0.17)).rg + texture(tWaves, xz * 0.43 - vec2(uTime * 0.23, -uTime * 0.29)).rg - 1.0) * 0.13;
-    vec2 tilt = mix(vec2(fine.r - 0.5, fine.g - 0.5) * 0.11, rip, pool);
+    // drops fall into it
+    vec2 hit = vec2(0.0);
+    #ifdef RAIN
+    // (two films of different size, turned against each other: nothing repeats)
+    vec2 p1 = xz * ${(1 / RINGS.size).toFixed(4)}, p2 = TURN * xz * ${(1.43 / RINGS.size).toFixed(4)};
+    hit = texture(tRings, vec3(p1, uTime * ${(1 / RINGS.loop).toFixed(3)}), -1.5).rg - LEVEL;
+    hit += (texture(tRings, vec3(p2, uTime * ${(1.17 / RINGS.loop).toFixed(3)} + 0.4), -1.5).rg - LEVEL) * TURN;
+    hit *= 4.0 * open * smoothstep(40.0, 12.0, length(vRay));
+    #endif
+    vec2 tilt = mix(vec2(fine.r - 0.5, fine.g - 0.5) * 0.11 + hit * 0.16, rip + hit * 0.34, pool);
     vec3 n = normalize(vec3(tilt.x, 1.0, tilt.y));
     vec3 v = normalize(vRay);
     float f = 1.0 - clamp(-dot(v, n), 0.0, 1.0);
     f = 0.035 + 0.965 * f * f * f * f * f;
     vec3 r = reflect(v, n);
     r.y = max(abs(r.y), 0.01);
-    vec3 seen = textureLod(tSky, r, mix(3.5, 1.2, pool)).rgb * (0.12 + 0.88 * lm.g);
+    vec3 seen = textureLod(tSky, r, mix(3.5, 1.2, pool)).rgb * (0.12 + 0.88 * lm.g) * (1.0 + 1.5 * uFlash);
     #ifdef SIDES
     if (vMode < 0.5) {
       // what stands along the road, as a picture unrolled along both sides

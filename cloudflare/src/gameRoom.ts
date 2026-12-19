@@ -24,6 +24,7 @@ import {
   isObj,
   isToken,
   type ErrorCode,
+  type LobbyInfo,
   type NoticeKey,
   type PlayerInfo,
   type PlayerStatus,
@@ -38,6 +39,7 @@ import {
 } from '../../src/net/protocol';
 import { CAR_IDS, DEFAULT_LOOK, RACE_MAP_IDS } from '../../server/gameData';
 import { Match, type MatchHost, type MatchOptions, type MatchSave } from '../../server/match';
+import type { RoomReport } from './matchmaker';
 import { Bucket, SEAT_MS, closeSocket, isLimitError, randomHex, sendText, settings, type Env, type Settings } from './env';
 
 const CHECKPOINT_MS = 3000;
@@ -80,6 +82,8 @@ interface RoomData {
   status: RoomStatus;
   /** quick play: automatic start, 0 = not scheduled */
   startAt: number;
+  /** quick play for a set number of players (settings.maxPlayers): no start before it is full or everybody is ready */
+  fill?: boolean;
   activity: number;
   players: PlayerRec[];
   seats: (Seat & { until: number })[];
@@ -127,6 +131,8 @@ export class GameRoom extends DurableObject<Env> implements MatchHost {
   /** when the oldest socket that has not said hello runs out of time */
   private helloDue = Infinity;
   private storageFailed = false;
+  /** what the matchmaker was last told for the list of rooms */
+  private listed = '';
   /** monitoring (debug): billed rows and incoming messages of this room */
   private written = 0;
   private received = 0;
@@ -210,7 +216,7 @@ export class GameRoom extends DurableObject<Env> implements MatchHost {
 
   // ------------------------------------------------------------------------------------------ RPC (matchmaker only)
 
-  async create(o: { id: string; kind: RoomKind; code: string | null; settings: RoomSettings; seats: Seat[] }): Promise<void> {
+  async create(o: { id: string; kind: RoomKind; code: string | null; settings: RoomSettings; seats: Seat[]; fill?: boolean }): Promise<void> {
     if (this.d) throw new Error('room exists');
     this.sql.exec(`CREATE TABLE IF NOT EXISTS room (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID`);
     this.d = {
@@ -222,6 +228,7 @@ export class GameRoom extends DurableObject<Env> implements MatchHost {
       epoch: Date.now() - 1000,
       status: 'lobby',
       startAt: 0,
+      ...(o.fill && o.kind === 'quick' ? { fill: true } : {}),
       activity: 1000,
       players: [],
       seats: o.seats.map((s) => ({ ...s, until: 1000 + SEAT_MS })),
@@ -280,12 +287,39 @@ export class GameRoom extends DurableObject<Env> implements MatchHost {
     return d ? Math.max(0, d.settings.maxPlayers - d.players.length - d.seats.length) : 0;
   }
 
-  private report(r: { open?: boolean; gone?: string[]; closed?: boolean }, id = this.d?.id) {
+  private report(r: RoomReport, id = this.d?.id) {
     if (!id) return;
     const mm = this.env.MATCHMAKER.get(this.env.MATCHMAKER.idFromName('global'));
     this.ctx.waitUntil(
       mm.report(id, r).catch((e: unknown) => console.error('report', e instanceof Error ? e.message : String(e))),
     );
+  }
+
+  /** the line of this room in the list of all rooms; nobody in it yet: not shown */
+  private updateList() {
+    const d = this.d;
+    if (!d?.players.length) return;
+    const { name, maxPlayers, mode, mapId, theme, season, laps, minutes } = d.settings;
+    const list: LobbyInfo = {
+      id: d.id,
+      ...(d.kind === 'quick' ? { quick: true } : {}),
+      name,
+      hostName: d.players.find((p) => p.id === d.hostId)?.profile.name ?? '',
+      players: d.players.length,
+      max: maxPlayers,
+      status: d.status,
+      mode,
+      mapId,
+      theme,
+      season,
+      laps,
+      minutes,
+      private: d.settings.private,
+    };
+    const key = JSON.stringify(list);
+    if (key === this.listed) return;
+    this.listed = key;
+    this.report({ list });
   }
 
   // ------------------------------------------------------------------------------------------ sockets
@@ -496,7 +530,6 @@ export class GameRoom extends DurableObject<Env> implements MatchHost {
         if (d.status !== 'lobby') return;
         const x = cleanSettings(msg.s, RACE_MAP_IDS);
         if (!x) return this.error(p, 'badMessage');
-        x.private = true;
         x.maxPlayers = Math.min(this.cfg.maxPlayers, Math.max(x.maxPlayers, d.players.length + d.seats.length, NET.MIN_PLAYERS));
         const changed = JSON.stringify({ ...d.settings, name: '' }) !== JSON.stringify({ ...x, name: '' });
         d.settings = x;
@@ -646,13 +679,16 @@ export class GameRoom extends DurableObject<Env> implements MatchHost {
     if (!d || d.kind !== 'quick' || d.status !== 'lobby') return;
     const here = d.players.filter((p) => p.status === 'online' && !p.away);
     const before = d.startAt;
+    const all = here.every((p) => p.ready);
     if (here.length < this.cfg.minPlayers) d.startAt = 0;
+    // a race for a set number of players waits for all of them, unless those who are there do not want to wait
+    else if (d.fill && here.length < d.settings.maxPlayers && !all) d.startAt = 0;
     else {
       if (!d.startAt) d.startAt = now + this.cfg.lobbyMs;
       // somebody new gets a moment to see the lobby
       if (newPlayer) d.startAt = Math.max(d.startAt, now + Math.min(8000, this.cfg.lobbyMs));
       if (here.length >= d.settings.maxPlayers) d.startAt = Math.min(d.startAt, now + 8000);
-      if (here.every((p) => p.ready)) d.startAt = Math.min(d.startAt, now + 3000);
+      if (all) d.startAt = Math.min(d.startAt, now + 3000);
     }
     if (before !== d.startAt) this.dirty = this.needSave = true;
   }
@@ -793,6 +829,7 @@ export class GameRoom extends DurableObject<Env> implements MatchHost {
     if (this.dirty) {
       this.dirty = false;
       this.broadcast({ t: 'room', room: this.state() });
+      this.updateList();
     }
     await this.schedule();
   }
@@ -805,7 +842,7 @@ export class GameRoom extends DurableObject<Env> implements MatchHost {
         const ws = this.byPlayer.get(p.id);
         return { ...p.profile, id: p.id, host: p.id === d.hostId, ready: p.id === d.hostId || p.ready, ping: (ws && this.socks.get(ws)?.rtt) ?? -1, status: p.status };
       });
-    return { id: d.id, settings: d.settings, status: d.status, hostId: d.hostId, players, code: d.code ?? undefined, kind: d.kind, startAt: d.startAt || undefined, min: this.cfg.minPlayers };
+    return { id: d.id, settings: d.settings, status: d.status, hostId: d.hostId, players, code: d.code ?? undefined, kind: d.kind, startAt: d.startAt || undefined, min: this.cfg.minPlayers, ...(d.fill ? { fill: true } : {}), lists: true };
   }
 
   // ------------------------------------------------------------------------------------------ time

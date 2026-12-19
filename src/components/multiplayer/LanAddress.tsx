@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
+import Icon from '../Icon';
 import { qrMatrix } from '../../net/qr';
 import { t } from '../../i18n';
 
 /** clipboard API needs a secure context — on http://192.168.x.x the classic way still works */
-async function copyText(text: string): Promise<boolean> {
+export async function copyText(text: string): Promise<boolean> {
   try {
     if (window.isSecureContext && navigator.clipboard) {
       await navigator.clipboard.writeText(text);
@@ -39,7 +40,7 @@ function QrCode({ text }: { text: string }) {
   let d = '';
   m.forEach((row, r) => row.forEach((on, c) => on && (d += `M${c + q} ${r + q}h1v1h-1z`)));
   return (
-    <svg viewBox={`0 0 ${n} ${n}`} className="h-auto w-full max-w-[220px] rounded-2xl bg-white" shapeRendering="crispEdges" role="img" aria-label={text}>
+    <svg viewBox={`0 0 ${n} ${n}`} className="h-auto w-full max-w-[220px] rounded-xl bg-white" shapeRendering="crispEdges" role="img" aria-label={text}>
       <path d={d} fill="#000" />
     </svg>
   );
@@ -55,18 +56,18 @@ export function LanAddress({ address }: { address: string }) {
     window.setTimeout(() => setCopied('no'), 2000);
   };
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <code className="select-text break-all rounded-2xl bg-black/35 px-3 py-2 font-mono text-base text-sky-200 ring-1 ring-sky-300/30 sm:text-lg">{url}</code>
-        <button onClick={() => void copy()} className="btn-ghost !px-3 !py-2 text-xs sm:text-sm">
-          {copied === 'yes' ? `✓ ${t('mp.copied')}` : copied === 'failed' ? t('mp.copyFailed') : `📋 ${t('mp.copy')}`}
+    <div className="space-y-2">
+      <code className="block select-text break-all rounded-xl bg-black/40 px-3 py-2.5 text-center font-mono text-base text-amber-200 ring-1 ring-white/15">{url}</code>
+      <div className="grid grid-cols-2 gap-2">
+        <button onClick={() => void copy()} className="btn-ghost !px-2 !py-2 !text-xs">
+          <Icon id={copied === 'yes' ? 'check' : 'copy'} className="h-4 w-4" /> {copied === 'yes' ? t('mp.copied') : copied === 'failed' ? t('mp.copyFailed') : t('mp.copy')}
         </button>
-        <button onClick={() => setQr((v) => !v)} className="btn-ghost !px-3 !py-2 text-xs sm:text-sm" aria-expanded={qr}>
-          📱 {qr ? t('mp.qrHide') : t('mp.qr')}
+        <button onClick={() => setQr((v) => !v)} className="btn-ghost !px-2 !py-2 !text-xs" aria-expanded={qr}>
+          <Icon id="phone" className="h-4 w-4" /> {qr ? t('mp.qrHide') : t('mp.qr')}
         </button>
       </div>
       {qr && (
-        <div className="animate-slideUp">
+        <div className="grid animate-slideUp justify-items-center pt-1 text-center">
           <QrCode text={`${url}/`} />
           <p className="mt-2 max-w-xs text-xs text-white/55">{t('mp.qrHint')}</p>
         </div>

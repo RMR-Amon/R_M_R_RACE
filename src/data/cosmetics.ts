@@ -16,16 +16,16 @@ export const HAIR_COLORS = ['#1c1917', '#4a2f1a', '#8b5a2b', '#d6a756', '#f5f5f4
 export type Slot = 'head' | 'face' | 'neck' | 'back';
 
 /** Purchasable driver accessories; only one item per slot can be worn */
-export const ACCESSORIES: { id: Accessory; icon: string; price: number; slot: Slot }[] = [
-  { id: 'glasses', icon: '👓', price: 150, slot: 'face' },
-  { id: 'shades', icon: '🕶️', price: 250, slot: 'face' },
-  { id: 'cap', icon: '🧢', price: 200, slot: 'head' },
-  { id: 'headphones', icon: '🎧', price: 300, slot: 'head' },
-  { id: 'mohawk', icon: '💈', price: 350, slot: 'head' },
-  { id: 'crown', icon: '👑', price: 1500, slot: 'head' },
-  { id: 'scarf', icon: '🧣', price: 200, slot: 'neck' },
-  { id: 'chain', icon: '📿', price: 600, slot: 'neck' },
-  { id: 'cape', icon: '🦸', price: 900, slot: 'back' },
+export const ACCESSORIES: { id: Accessory; price: number; slot: Slot }[] = [
+  { id: 'glasses', price: 150, slot: 'face' },
+  { id: 'shades', price: 250, slot: 'face' },
+  { id: 'cap', price: 200, slot: 'head' },
+  { id: 'headphones', price: 300, slot: 'head' },
+  { id: 'mohawk', price: 350, slot: 'head' },
+  { id: 'crown', price: 1500, slot: 'head' },
+  { id: 'scarf', price: 200, slot: 'neck' },
+  { id: 'chain', price: 600, slot: 'neck' },
+  { id: 'cape', price: 900, slot: 'back' },
 ];
 
 export const accessorySlot = (a: Accessory): Slot => ACCESSORIES.find((x) => x.id === a)!.slot;

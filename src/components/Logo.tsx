@@ -1,131 +1,91 @@
 /**
- * The game's name as a racing badge, drawn (no font): R_M_R in cut, slanted letters with speed lines,
- * over a red plate that says RACE and ends in a chequered flag. `sweep` drives the light that runs over
- * the letters (0 … 1, the intro's clock); without it the light runs by itself now and then.
+ * The logo: R M R with the cars inside its letters. The picture is cut into layers (scripts/art/logo.ts)
+ * that stand one behind the other in a small stage with real depth (logoStage.ts). The stage sways slowly
+ * and follows the mouse a little, a light runs over the letters, comets race along the two arcs, the neon
+ * breathes, the headlights blink, the squares of the flags turn over and the lines of light rush by: all
+ * drawn by the graphics chip into one canvas (logoGL.ts).
+ *
+ * `still`: one flat picture, for places where it stands small; also where the canvas cannot be had (no
+ * WebGL 2, or one drawn by software) and where less motion is asked for. `film`: the intro's clock. On it
+ * the logo first flies together, in a canvas over the whole window (its plates come from far), and when the
+ * title hits it lives on from the very pose it landed in.
  */
-import { useId, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { INTRO_FILM as F } from '../data/introFilm';
+import { H, W } from './logoStage';
+import { LogoRenderer, MARGIN_X, MARGIN_Y } from './logoGL';
+import './logo.css';
 
-/** letters 100 high; holes are cut by the even-odd rule */
-const R = 'M0 100V0H74L92 18V44L78 58L94 100H64L52 64H28V100ZM28 24V42H60L64 38V28L60 24Z';
-const M = 'M0 100V0H30L52 40L74 0H104V100H76V46L60 74H44L28 46V100Z';
-const A = 'M0 100V22L22 0H74L92 18V100H64V72H28V100ZM28 48H64V28L60 24H34L28 30Z';
-const C = 'M18 0H92V26H34L28 32V68L34 74H92V100H18L0 82V18Z';
-const E = 'M0 0H88V25H28V38H80V61H28V75H88V100H0Z';
+const LOGO_STILL = new URL('../assets/logo/logo.webp', import.meta.url).href;
 
-const TOP: [string, number][] = [
-  [R, 0],
-  [M, 162],
-  [R, 334],
-];
-const DASHES = [102, 274];
-const WORD: [string, number][] = [
-  [R, 26],
-  [A, 114],
-  [C, 202],
-  [E, 290],
-];
-const CHECK = 21;
+/** the canvas reaches beyond the box of the picture: what moves out of it still shows */
+const CANVAS = {
+  position: 'absolute',
+  left: `${(-100 * MARGIN_X) / W}%`,
+  top: `${(-100 * MARGIN_Y) / H}%`,
+  width: `${(100 * (W + 2 * MARGIN_X)) / W}%`,
+  height: `${(100 * (H + 2 * MARGIN_Y)) / H}%`,
+  opacity: '0',
+  transition: 'opacity 0.35s ease-out',
+};
 
-const Letters = ({ of, scale = 1, fill }: { of: [string, number][]; scale?: number; fill?: string }) => (
-  <>
-    {of.map(([d, x]) => (
-      <path key={x} d={d} transform={`translate(${x} 0) scale(${scale})`} fill={fill} fillRule="evenodd" clipRule="evenodd" />
-    ))}
-  </>
-);
+function Logo({ className = '', style, still = false, film }: { className?: string; style?: CSSProperties; still?: boolean; film?: () => number }) {
+  const root = useRef<HTMLDivElement>(null);
+  const [flat, setFlat] = useState(() => still || matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const clock = useRef(film);
+  clock.current = film;
 
-export default function Logo({ className = '', sweep, style }: { className?: string; sweep?: number; style?: CSSProperties }) {
-  const id = useId().replace(/:/g, '');
-  const u = (name: string) => `url(#${id}${name})`;
+  useEffect(() => {
+    const box = root.current;
+    if (flat || !box) return;
+    // a canvas of its own for every renderer: a context once dropped cannot be had again from its canvas
+    const el = Object.assign(document.createElement('canvas'), { ariaHidden: 'true' });
+    Object.assign(el.style, CANVAS);
+    box.append(el);
+    let r: LogoRenderer;
+    try {
+      r = new LogoRenderer(el, () => setFlat(true), clock.current ? () => clock.current?.() ?? F.end : null);
+    } catch {
+      el.remove();
+      setFlat(true);
+      return;
+    }
+    // the intro's covers the window, wherever the box stands in it (in the box's own px: a scale above it counts)
+    const place = () => {
+      const rect = box.getBoundingClientRect();
+      const bw = box.offsetWidth;
+      if (!rect.width || !bw) return;
+      const k = bw / rect.width;
+      const [left, top, w, h] = [-rect.left * k, -rect.top * k, window.innerWidth * k, window.innerHeight * k];
+      Object.assign(el.style, { left: `${left}px`, top: `${top}px`, width: `${w}px`, height: `${h}px` });
+      r.aim(((bw / 2 - left) / w) * 2 - 1, 1 - ((box.offsetHeight / 2 - top) / h) * 2, (2 * bw) / W / w, (2 * bw) / W / h);
+    };
+    const ro = clock.current ? new ResizeObserver(place) : null;
+    if (ro) {
+      ro.observe(box);
+      window.addEventListener('resize', place);
+    }
+    // the mouse turns it a little (a finger does not: it would turn away under it)
+    const fine = matchMedia('(pointer: fine)').matches;
+    const move = (e: PointerEvent) => r.look((e.clientX / window.innerWidth) * 2 - 1, (e.clientY / window.innerHeight) * 2 - 1);
+    if (fine) window.addEventListener('pointermove', move, { passive: true });
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', place);
+      window.removeEventListener('pointermove', move);
+      r.dispose();
+      el.remove();
+    };
+  }, [flat]);
+
+  if (flat) {
+    // (the intro's shows when its title hits)
+    const later = film && film() < F.logo ? 'invisible' : '';
+    return <img src={LOGO_STILL} alt="R_M_R" draggable={false} className={`block ${still ? '' : 'lg'} ${later} ${className}`} style={{ aspectRatio: `${W} / ${H}`, ...style }} />;
+  }
   return (
-    <svg viewBox="0 0 560 236" role="img" aria-label="R_M_R RACE" className={`block overflow-visible ${className}`} style={style}>
-      <defs>
-        <linearGradient id={`${id}w`} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#ffffff" />
-          <stop offset="0.5" stopColor="#f1f3f9" />
-          <stop offset="1" stopColor="#a5afc6" />
-        </linearGradient>
-        <linearGradient id={`${id}r`} x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0" stopColor="#ff6a1f" />
-          <stop offset="0.45" stopColor="#ee1c2e" />
-          <stop offset="1" stopColor="#a80a2b" />
-        </linearGradient>
-        <linearGradient id={`${id}s`} x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0" stopColor="#ff6a1f" stopOpacity="0" />
-          <stop offset="1" stopColor="#ff4a1f" />
-        </linearGradient>
-        <linearGradient id={`${id}l`} x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0" stopColor="#ffffff" stopOpacity="0" />
-          <stop offset="0.5" stopColor="#ffffff" stopOpacity="0.95" />
-          <stop offset="1" stopColor="#ffffff" stopOpacity="0" />
-        </linearGradient>
-        {/* the cut through the letters: the lower part sits a little further back */}
-        <clipPath id={`${id}u`}>
-          <path d="M-200 -50H700V36L-200 66Z" />
-        </clipPath>
-        <clipPath id={`${id}d`}>
-          <path d="M-200 72L700 42V160H-200Z" />
-        </clipPath>
-        {/* where the light may be seen: the plate and the letters */}
-        <clipPath id={`${id}c`}>
-          {TOP.map(([d, x]) => (
-            <path key={x} d={d} transform={`translate(${x} 0)`} clipRule="evenodd" />
-          ))}
-          <path d="M0 116H392V200H0Z" />
-        </clipPath>
-      </defs>
-      <g transform="translate(88 14) skewX(-14)">
-        {(
-          [
-            [-84, 14, 76],
-            [-122, 42, 114],
-            [-70, 72, 62],
-          ] as const
-        ).map(([x, y, w]) => (
-          <rect key={y} x={x} y={y} width={w} height="7" fill={u('s')} />
-        ))}
-        {/* the edge of the letters */}
-        <g transform="translate(5 6)">
-          <Letters of={TOP} fill="#7d0a1c" />
-          {DASHES.map((x) => (
-            <rect key={x} x={x} y="80" width="52" height="20" fill="#5b0714" />
-          ))}
-        </g>
-        <g clipPath={u('u')}>
-          <Letters of={TOP} fill={u('w')} />
-        </g>
-        <g clipPath={u('d')} transform="translate(-4 0)">
-          <Letters of={TOP} fill={u('w')} />
-        </g>
-        {DASHES.map((x) => (
-          <rect key={x} x={x} y="80" width="52" height="20" fill={u('r')} />
-        ))}
-        {/* the plate */}
-        <g transform="translate(0 116)">
-          <path d="M5 6H481V90H5Z" fill="#12070d" opacity="0.85" />
-          <path d="M0 0H392V84H0Z" fill={u('r')} />
-          <path d="M0 0H392V7H0Z" fill="#ffffff" opacity="0.22" />
-          {Array.from({ length: 16 }, (_, i) => {
-            const col = i % 4;
-            const row = Math.floor(i / 4);
-            return <rect key={i} x={392 + col * CHECK} y={row * CHECK} width={CHECK + 0.4} height={CHECK + 0.4} fill={(col + row) % 2 ? '#0c0a14' : '#ffffff'} />;
-          })}
-          <g transform="translate(0 14)">
-            <Letters of={WORD} scale={0.56} fill="#ffffff" />
-          </g>
-        </g>
-        <g clipPath={u('c')}>
-          <rect
-            x="-120"
-            y="-10"
-            width="110"
-            height="220"
-            fill={u('l')}
-            className={sweep === undefined ? 'logo-sweep' : ''}
-            style={sweep === undefined ? undefined : { transform: `translateX(${sweep * 640}px)`, opacity: sweep > 0 && sweep < 1 ? 1 : 0 }}
-          />
-        </g>
-      </g>
-    </svg>
+    <div ref={root} role="img" aria-label="R_M_R" data-logo className={`lg ${className}`} style={{ aspectRatio: `${W} / ${H}`, ...style }} />
   );
 }
+
+export default Logo;

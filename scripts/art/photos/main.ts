@@ -8,12 +8,15 @@ import { getCar } from '../../../src/data/cars';
 import { DEFAULT_LOOK } from '../../../src/data/cosmetics';
 import { PHOTO_IDS, type PhotoId } from '../../../src/data/profileLook';
 import { buildCar } from '../../../src/game/carModel';
-import { buildDriver, FIGURE, seatDriver } from '../../../src/game/driver';
-import type { DriverLook } from '../../../src/game/types';
+import { buildDriver, loadDrivers, seatDriver } from '../../../src/game/driver';
+import { HELMET } from '../../../src/game/figure/helmet';
+import type { Accessory, DriverLook } from '../../../src/game/types';
 
 /** the photo, and how much larger it is drawn */
 const SIZE = 320;
 const FINE = 5;
+/** pictures of accessories: see-through, so that they lie on any tile */
+const ITEM = [208, 156];
 
 interface Backdrop {
   /** colours of the wall behind: around the head, at the edges */
@@ -62,6 +65,21 @@ const CARS: Record<Extract<PhotoId, `car${number}`>, CarPhoto> = {
   car6: { car: 'quattro', around: -26, roll: -8, up: 1.1, at: [0.58, 0.6], away: 4.4, near: '#ffe07a', far: '#5c3a08', rim: '#fff0c0' },
 };
 
+/** what the garage sells for the driver, worn: turned away from the camera (degrees), middle and height of the picture (m) */
+const ITEMS: Record<Accessory, [turn: number, y: number, tall: number, look?: Partial<DriverLook>]> = {
+  glasses: [24, 1.655, 0.27],
+  shades: [-24, 1.655, 0.27],
+  cap: [30, 1.682, 0.33],
+  headphones: [38, 1.675, 0.31],
+  mohawk: [-42, 1.7, 0.33, { hair: '#dc2626' }],
+  crown: [18, 1.73, 0.33],
+  scarf: [14, 1.39, 0.5, { suitAccent: '#e11d48' }],
+  chain: [-12, 1.37, 0.4, { suitAccent: '#0f172a', suit: '#1e293b' }],
+  cape: [152, 1.06, 1.62, { suitAccent: '#b91c1c' }],
+};
+const PLAIN: DriverLook = { ...DEFAULT_LOOK, hair: '#4a2f1a', suit: '#334155', suitAccent: '#cbd5e1' };
+const GREY: Backdrop = { near: '#8b93b8', far: '#262a44', rim: '#dfe6ff' };
+
 const DEG = Math.PI / 180;
 
 /** a soft patch of colour, bright around the middle, with slanted racing stripes */
@@ -95,7 +113,7 @@ function wall(b: Backdrop) {
 }
 
 /** what the studio mirrors in paint and visors: a dark room with soft boxes, the wall's colour behind */
-function room(b: Backdrop) {
+function room(b: Backdrop, front = 0) {
   const s = new THREE.Scene();
   const box = (color: THREE.ColorRepresentation, power: number, x: number, y: number, z: number, w: number, h: number) => {
     const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(power), side: THREE.DoubleSide }));
@@ -111,7 +129,57 @@ function room(b: Backdrop) {
   box('#fff6ea', 4.5, 7.5, 3, 4.5, 2.2, 6);
   box('#eaf2ff', 3, -7.5, 2.5, 3.5, 1.4, 6);
   box(b.near, 1.6, 0, 3, -9, 14, 7);
+  // a screen beside the camera: what is polished and faces it would be black
+  if (front) box('#fff8ee', front, 2.5, 2.2, 9, 7, 3);
   return s;
+}
+
+/** shrunk in two steps, then written as WebP */
+async function save(name: string, from: HTMLCanvasElement, w: number, h: number) {
+  const half = document.createElement('canvas');
+  half.width = w * 2;
+  half.height = h * 2;
+  const small = document.createElement('canvas');
+  small.width = w;
+  small.height = h;
+  for (const [to, src] of [
+    [half, from],
+    [small, half],
+  ] as const) {
+    const g = to.getContext('2d')!;
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(src, 0, 0, to.width, to.height);
+  }
+  const blob = await new Promise<Blob>((r) => small.toBlob((x) => r(x!), 'image/webp', 0.86));
+  const res = await fetch(`/__photo/save?name=${name}.webp`, { method: 'POST', body: blob });
+  if (!res.ok) throw new Error(`${name}: ${res.status}`);
+  return blob.size;
+}
+
+async function item(id: Accessory, renderer: THREE.WebGLRenderer, pmrem: THREE.PMREMGenerator) {
+  const [turn, y, tall, more] = ITEMS[id];
+  const look = { ...PLAIN, ...more, accessories: [id] };
+  await loadDrivers([look]);
+  const scene = new THREE.Scene();
+  const env = pmrem.fromScene(room(GREY, 2.2), 0.015);
+  scene.environment = env.texture;
+  const key = new THREE.DirectionalLight('#fff4e6', 2.4);
+  const rim = new THREE.DirectionalLight(GREY.rim, 3.2);
+  key.position.set(2.4, y + 2.4, 3);
+  rim.position.set(-2.6, y + 1.6, -2.6);
+  const d = buildDriver(look);
+  d.helmet('away');
+  d.stand(0.6);
+  d.root.rotation.y = turn * DEG;
+  scene.add(key, rim, d.root);
+  const cam = new THREE.PerspectiveCamera(16, ITEM[0] / ITEM[1], 0.1, 100);
+  cam.position.set(0, y + tall * 0.12, tall / 2 / Math.tan(8 * DEG));
+  cam.lookAt(0, y, 0);
+  renderer.setSize(ITEM[0] * 8, ITEM[1] * 8, false);
+  renderer.render(scene, cam);
+  const size = await save(`acc-${id}`, renderer.domElement, ITEM[0], ITEM[1]);
+  env.dispose();
+  return size;
 }
 
 async function take(id: PhotoId, renderer: THREE.WebGLRenderer, pmrem: THREE.PMREMGenerator) {
@@ -127,14 +195,15 @@ async function take(id: PhotoId, renderer: THREE.WebGLRenderer, pmrem: THREE.PMR
   const cam = new THREE.PerspectiveCamera(20, 1, 0.1, 100);
 
   if ('look' in plan) {
-    const d = buildDriver({ ...DEFAULT_LOOK, ...plan.look });
-    d.stand();
-    d.setHelmet(plan.helmet);
-    if (plan.wave) d.wave(0.4, -1);
+    const look = { ...DEFAULT_LOOK, ...plan.look };
+    await loadDrivers([look]);
+    const d = buildDriver(look);
+    d.helmet(plan.helmet ? 'head' : 'away');
+    d.stand(0.6, plan.wave ? 1 : 0);
     d.root.rotation.y = plan.turn * DEG;
     scene.add(d.root);
     // head and shoulders
-    const head = FIGURE.hip + FIGURE.waist + FIGURE.neck + FIGURE.helmet;
+    const head = HELMET.at[1];
     const tall = 0.64;
     const dist = tall / 2 / Math.tan((cam.fov * DEG) / 2);
     cam.position.set(0, head + 0.02, dist);
@@ -142,6 +211,7 @@ async function take(id: PhotoId, renderer: THREE.WebGLRenderer, pmrem: THREE.PMR
     key.position.set(2.4, head + 2.2, 3);
     rim.position.set(-2.6, head + 1.6, -2.6);
   } else {
+    await loadDrivers();
     const m = buildCar(getCar(plan.car));
     seatDriver(m, buildDriver({ ...DEFAULT_LOOK, suit: '#f8fafc', helmet: '#f8fafc' }));
     scene.add(m.root);
@@ -163,46 +233,33 @@ async function take(id: PhotoId, renderer: THREE.WebGLRenderer, pmrem: THREE.PMR
     floor.receiveShadow = true;
     scene.add(floor);
   }
+  renderer.setSize(SIZE * FINE, SIZE * FINE, false);
   renderer.render(scene, cam);
-
-  // shrunk in two steps, then written as WebP
-  const half = document.createElement('canvas');
-  half.width = half.height = SIZE * 2;
-  const small = document.createElement('canvas');
-  small.width = small.height = SIZE;
-  for (const [to, from] of [
-    [half, renderer.domElement],
-    [small, half],
-  ] as const) {
-    const g = to.getContext('2d')!;
-    g.imageSmoothingQuality = 'high';
-    g.drawImage(from, 0, 0, to.width, to.height);
-  }
-  const blob = await new Promise<Blob>((r) => small.toBlob((x) => r(x!), 'image/webp', 0.86));
-  const res = await fetch(`/__photo/save?name=${id}.webp`, { method: 'POST', body: blob });
-  if (!res.ok) throw new Error(`${id}: ${res.status}`);
+  const size = await save(id, renderer.domElement, SIZE, SIZE);
   env.dispose();
-  return blob.size;
+  return size;
 }
+
+type ItemId = `acc-${Accessory}`;
+const ITEM_IDS = Object.keys(ITEMS).map((a) => `acc-${a}` as ItemId);
 
 declare global {
   interface Window {
     photosReady: boolean;
-    photos: (ids?: PhotoId[]) => Promise<Record<string, number>>;
+    photos: (ids?: (PhotoId | ItemId)[]) => Promise<Record<string, number>>;
   }
 }
 
-window.photos = async (ids = [...PHOTO_IDS]) => {
-  const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+window.photos = async (ids = [...PHOTO_IDS, ...ITEM_IDS]) => {
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
   renderer.setPixelRatio(1);
-  renderer.setSize(SIZE * FINE, SIZE * FINE, false);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.12;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   const pmrem = new THREE.PMREMGenerator(renderer);
   const sizes: Record<string, number> = {};
-  for (const id of ids) sizes[id] = await take(id, renderer, pmrem);
+  for (const id of ids) sizes[id] = await (id.startsWith('acc-') ? item(id.slice(4) as Accessory, renderer, pmrem) : take(id as PhotoId, renderer, pmrem));
   pmrem.dispose();
   renderer.dispose();
   return sizes;

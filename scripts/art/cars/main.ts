@@ -25,7 +25,7 @@ window.cars = async (ids) => {
   await document.fonts.load('900 66px "Russo One"', '0123456789');
   const sizes: Record<string, number> = {};
   for (const id of ids) {
-    const b = await shrink(drawCar(getCar(id), 3));
+    const b = await shrink(await drawCar(getCar(id), 3));
     await fetch(`/__car/save?id=${id}`, { method: 'POST', body: b });
     sizes[id] = b.size;
   }

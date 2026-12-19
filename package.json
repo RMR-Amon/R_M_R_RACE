@@ -1,7 +1,7 @@
 {
   "name": "r_m_r_race",
   "private": true,
-  "version": "2.2.0",
+  "version": "2.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host",
@@ -19,6 +19,7 @@
     "test:browser": "tsx server/test/browserE2E.ts",
     "test:browser:scale": "tsx server/test/browserScale.ts",
     "test:gamepad": "tsx server/test/gamepadTest.ts",
+    "test:training": "tsx server/test/trainingTest.ts",
     "online:install": "npm --prefix cloudflare install",
     "online:dev": "npm --prefix cloudflare run dev",
     "online:typecheck": "npm --prefix cloudflare run typecheck",

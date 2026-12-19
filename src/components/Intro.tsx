@@ -3,11 +3,12 @@
  * the player did something), then the intro film with its titles. The titles follow the film's own
  * clock, so they stay on their cuts even when the film waits for the network.
  */
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { getCar } from '../data/cars';
 import { INTRO_FILM as F } from '../data/introFilm';
 import { t, useLang } from '../i18n';
 import { INTRO_STILL, filmSource, unloadFilm } from './films';
+import Icon from './Icon';
 import Logo from './Logo';
 
 type Phase = 'gate' | 'wait' | 'film' | 'out';
@@ -27,6 +28,8 @@ export default function Intro({ muted, onLeave, onDone }: { muted: boolean; onLe
   const [time, setTime] = useState(0);
   const [sound, setSound] = useState(!muted);
   const ended = useRef(false);
+  /** the film's own clock: the logo flies together on it */
+  const clock = useCallback(() => video.current?.currentTime ?? 0, []);
 
   const finish = useCallback(() => {
     if (ended.current) return;
@@ -37,7 +40,7 @@ export default function Intro({ muted, onLeave, onDone }: { muted: boolean; onLe
     window.setTimeout(onDone, 500);
   }, [onLeave, onDone]);
 
-  // the film loads while the start screen is up; it is dropped when the intro goes
+  // the film loads while the start screen is up (the title's logo gets ready meanwhile); it is dropped when the intro goes
   useEffect(() => {
     const v = video.current;
     if (!v) return;
@@ -141,19 +144,26 @@ export default function Intro({ muted, onLeave, onDone }: { muted: boolean; onLe
           {F.parts.map((p, i) => (
             <PartTitle key={i} time={time} at={p.at} len={p.len} no={i + 1} name={p.name || t('intro.f1')} cars={p.cars.map((id) => (p.name ? getCar(id).name.replace(`${p.name} `, '') : getCar(id).name))} />
           ))}
-          <Title time={time} fade={outro} />
+        </>
+      )}
 
+      {/* from the start screen on, unseen until its time: its logo gets ready there, not during the film (skipped
+          there, it goes at once) */}
+      {(phase !== 'out' || time > 0) && <Title time={time} fade={outro} clock={clock} />}
+
+      {playing && (
+        <>
           {/* cinema bars; the bottom one carries the controls */}
           <div className="pointer-events-none absolute inset-x-0 top-0 bg-black" style={{ height: `${bars * 9}vh` }} />
           <div className="absolute inset-x-0 bottom-0 flex items-center justify-between bg-black px-4 sm:px-8" style={{ height: `${Math.max(bars * 9, 0)}vh`, minHeight: bars > 0.5 ? 44 : 0 }}>
             <div className="absolute inset-x-0 top-0 h-[2px] bg-white/10">
               <div className="h-full bg-gradient-to-r from-[#ff6a1f] to-[#ee1c2e]" style={{ width: `${clamp01(time / F.end) * 100}%` }} />
             </div>
-            <button onClick={toggleSound} className="rounded-full px-3 py-1 text-xs font-bold uppercase tracking-[0.2em] text-white/55 transition hover:text-white" style={{ opacity: bars }}>
-              {sound ? '🔊' : '🔇'}
+            <button onClick={toggleSound} aria-label={t(sound ? 'intro.mute' : 'intro.unmute')} className="rounded-full p-2 text-white/55 transition hover:text-white" style={{ opacity: bars }}>
+              <Icon id={sound ? 'sound' : 'muted'} className="h-4 w-4" />
             </button>
-            <button onClick={finish} className="rounded-full px-3 py-1 text-xs font-bold uppercase tracking-[0.3em] text-white/55 transition hover:text-white" style={{ opacity: ramp(time, 0.6, 0.4) }}>
-              {t('intro.skip')} ⏭
+            <button onClick={finish} className="flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold uppercase tracking-[0.3em] text-white/55 transition hover:text-white" style={{ opacity: ramp(time, 0.6, 0.4) }}>
+              {t('intro.skip')} <Icon id="next" className="h-4 w-4" />
             </button>
           </div>
         </>
@@ -250,23 +260,29 @@ function PartTitle({ time, at, len, no, name, cars }: { time: number; at: number
   );
 }
 
-/** the title: hits with the big chord, a light sweeps over it */
-function Title({ time, fade }: { time: number; fade: number }) {
+/**
+ * The title: flies together over the last shot, and when it is whole the big chord hits and the logo lives
+ * on from the pose it landed in (Logo.tsx, on the film's clock). Without motion it simply appears with the chord.
+ */
+function Title({ time, fade, clock }: { time: number; fade: number; clock: () => number }) {
+  const calm = useMemo(() => matchMedia('(prefers-reduced-motion: reduce)').matches, []);
   const k = time - F.logo;
-  if (k < -0.05) return null;
-  const e = easeOut(ramp(k, 0, 0.45));
-  const blur = 16 * (1 - easeOut(ramp(k, 0, 0.35)));
-  const sweep = ramp(k, 0.35, 0.9);
+  // in place, unseen, from the start of the film: the logo gets ready while the film runs and costs it no picture later
+  const shown = time >= (calm ? F.logo : F.build) - 0.05;
+  const whole = k >= 0;
   const burst = ramp(k, 0, 0.7);
+  const punch = whole ? 1 - easeOut(ramp(k, 0, 0.45)) : 0;
   return (
     // above the cars of the last shot
-    <div className="pointer-events-none absolute inset-x-0 bottom-[10vh] top-0 flex flex-col items-center justify-center" style={{ opacity: Math.min(ramp(k, 0, 0.1), fade) }}>
-      <div
-        className="absolute h-[60vmin] w-[60vmin] rounded-full bg-[radial-gradient(circle,rgba(255,255,255,.9),rgba(244,114,182,.45)_35%,transparent_70%)]"
-        style={{ opacity: 1 - burst, transform: `scale(${0.5 + 1.8 * easeOut(burst)})` }}
-      />
-      <h1 className="relative w-[min(78vw,118vh,60rem)]" style={{ transform: `scale(${1 + 0.45 * (1 - e)})`, filter: `blur(${blur}px)` }}>
-        <Logo className="w-full drop-shadow-[0_18px_40px_rgba(0,0,0,.7)]" sweep={sweep} />
+    <div className={`pointer-events-none absolute inset-x-0 bottom-[10vh] top-0 flex flex-col items-center justify-center ${shown ? '' : 'invisible'}`} style={{ opacity: calm ? Math.min(ramp(k, 0, 0.3), fade) : fade }}>
+      {whole && (
+        <div
+          className="absolute h-[60vmin] w-[60vmin] rounded-full bg-[radial-gradient(circle,rgba(255,255,255,.9),rgba(244,114,182,.45)_35%,transparent_70%)]"
+          style={{ opacity: 1 - burst, transform: `scale(${0.5 + 1.8 * easeOut(burst)})` }}
+        />
+      )}
+      <h1 className="relative w-[min(78vw,118vh,60rem)]" style={{ transform: `scale(${1 + 0.04 * punch})` }}>
+        <Logo className="w-full" film={clock} />
       </h1>
     </div>
   );

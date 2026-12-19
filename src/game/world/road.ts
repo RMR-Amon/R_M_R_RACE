@@ -634,11 +634,14 @@ export class RoadBuilder {
       const tex = canvasTexture('start-banner', 1024, 64, (g, w, h) => {
         g.fillStyle = '#10141c';
         g.fillRect(0, 0, w, h);
+        // the name of the game, slanted like the letters of its logo, over a red line
+        g.fillStyle = '#e11d48';
+        g.fillRect(w / 2 - 128, h - 11, 256, 5);
         g.fillStyle = '#ffffff';
-        g.font = '900 46px "Arial Black", Arial, sans-serif';
+        g.font = 'italic 900 46px "Arial Black", Arial, sans-serif';
         g.textAlign = 'center';
         g.textBaseline = 'middle';
-        g.fillText('R_M_R_RACE', w / 2, h / 2 + 3);
+        g.fillText('R_M_R', w / 2, h / 2 + 1);
         for (let x = 0; x < 260; x += 16) for (let y = 0; y < h; y += 16) if ((x + y) % 32 === 0) for (const q of [x, w - x - 16]) g.fillRect(q, y, 16, 16);
       });
       const mat = keep(new THREE.MeshStandardMaterial({ map: tex, emissive: '#ffffff', emissiveMap: tex, emissiveIntensity: 0.5, roughness: 0.6 }));

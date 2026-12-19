@@ -1,8 +1,9 @@
 /**
  * Takes the photos a player can choose for the profile (src/assets/profile/): drivers and cars of the
- * game in a photo studio (scripts/art/photos/).
+ * game in a photo studio (scripts/art/photos/), and the pictures of what the garage sells for the driver
+ * (src/assets/accessories/).
  *
- *   npx tsx scripts/art/photos.ts [driver1 car2 …]     all when none is named
+ *   npx tsx scripts/art/photos.ts [driver1 car2 acc-cape …]     all when none is named
  *   npx tsx scripts/art/photos.ts --out <folder>       into another folder
  */
 import fs from 'node:fs';
@@ -16,10 +17,12 @@ const PORT = 47993;
 const args = process.argv.slice(2);
 const oi = args.indexOf('--out');
 const OUT = oi >= 0 ? path.resolve(args[oi + 1]) : path.join(ROOT, 'src/assets/profile');
+const ITEMS = oi >= 0 ? OUT : path.join(ROOT, 'src/assets/accessories');
 if (oi >= 0) args.splice(oi, 2);
 
 async function main() {
   fs.mkdirSync(OUT, { recursive: true });
+  fs.mkdirSync(ITEMS, { recursive: true });
   const vite = await createServer({
     root: ROOT,
     cacheDir: path.join(ROOT, 'node_modules/.vite-photos'),
@@ -31,7 +34,8 @@ async function main() {
         configureServer(s) {
           s.middlewares.use('/__photo/save', (req, res) => {
             const name = new URL(req.url ?? '', 'http://x').searchParams.get('name') ?? '';
-            if (!/^[a-z]+\d\.webp$/.test(name)) {
+            const item = /^acc-([a-z]+\.webp)$/.exec(name);
+            if (!item && !/^[a-z]+\d\.webp$/.test(name)) {
               res.statusCode = 400;
               res.end('bad name');
               return;
@@ -39,7 +43,7 @@ async function main() {
             const parts: Buffer[] = [];
             req.on('data', (d: Buffer) => parts.push(d));
             req.on('end', () => {
-              fs.writeFileSync(path.join(OUT, name), Buffer.concat(parts));
+              fs.writeFileSync(item ? path.join(ITEMS, item[1]) : path.join(OUT, name), Buffer.concat(parts));
               res.end('ok');
             });
           });

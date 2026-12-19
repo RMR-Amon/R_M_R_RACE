@@ -55,8 +55,8 @@ async function main() {
     await A.lowGraphics();
     await A.eval(INSTALL);
     await A.click('Quick race');
-    await A.waitText('Start 🏁', 8000);
-    await A.click('Start 🏁');
+    await A.waitText('Start', 8000);
+    await A.press('[data-start]');
     await A.waitFor(`window.__game && window.__game.renderer && window.__game.frame`, 60000, 'race scene');
     await A.eval('window.__game.skipIntro && window.__game.skipIntro()');
     await A.waitFor(`window.__game.phase === 'racing'`, 60000, 'green light');

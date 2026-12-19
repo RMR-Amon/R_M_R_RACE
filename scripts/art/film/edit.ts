@@ -1,5 +1,6 @@
 /**
- * The edits of the two films: the intro at the start of the site and the loop behind the main menu.
+ * The edits of the films: the intro at the start of the site, the loop behind the main menu and a short
+ * loop for every season (behind its card where a race is set up).
  * A film is a list of moments. A moment is a few cars racing on one map in one season, filmed from one
  * or more angles with hard cuts between them; moments are joined by a fade through black (or a cut).
  *
@@ -355,4 +356,66 @@ export const MENU: Edit = {
   ],
 };
 
-export const EDITS: Record<string, Edit> = { intro: INTRO, menu: MENU };
+// ----------------------------------------------------------------------------------------- seasons
+// What the weather of a season is like must be plain to see in a small card: a wide picture, the cars a
+// part of it, the snow, the rain or the petals in front of the camera. A loop of a few seconds, no fades.
+
+const season = (id: SeasonId, m: Omit<Moment, 'season' | 'warm' | 'fadeIn' | 'fadeOut'>): Edit => ({
+  name: `season-${id}`,
+  lead: 0,
+  sound: false,
+  moments: [{ season: id, warm: 1.3, fadeIn: 0, fadeOut: 0, ...m }],
+});
+
+export const SEASON_FILMS: Record<SeasonId, Edit> = {
+  // the Alps under snow: white firs, the peaks and the cable car all through the shot (no stands, no tunnel)
+  winter: season('winter', {
+    map: 'alpine',
+    cars: [
+      { car: 'f499p', lane: 3 },
+      { car: 'fxxk', gap: 11, lane: -2.6 },
+    ],
+    at: 1100,
+    speed: 40,
+    pull: [0.55, 0.75],
+    shots: [{ kind: 'crane', len: 4, side: -1, ang: [36, 58], fill: [0.34, 0.4], up: [1.5, 1.8], fov: 42, aim: [0, 1], lens: 0.015, drift: 0.6, still: 0.45 }],
+  }),
+  // rain on the road through the autumn forest: spray, puddles, a wet shine
+  autumn: season('autumn', {
+    map: 'forest',
+    cars: [
+      { car: 'p963', lane: 3 },
+      { car: 'gt1', gap: 11, lane: -2.6 },
+    ],
+    at: 3000,
+    speed: 56,
+    pull: [0.6, 0.85],
+    shots: [{ kind: 'crane', len: 4, side: 1, ang: [30, 54], fill: [0.34, 0.4], up: [1.3, 1.6], fov: 42, aim: [0, 1], lens: 0.015, still: 0.45 }],
+  }),
+  // spring wind in Tashkent: petals fly across the road
+  spring: season('spring', {
+    map: 'tashkent',
+    cars: [
+      { car: 'valkyrie', lane: 3 },
+      { car: 'vantage', gap: 11, lane: -2.6 },
+    ],
+    at: 2720,
+    speed: 58,
+    pull: [0.6, 0.85],
+    shots: [{ kind: 'crane', len: 4, side: -1, ang: [24, 50], fill: [0.34, 0.4], up: [1.2, 1.5], fov: 42, aim: [0, 1], lens: 0.015, still: 0.45 }],
+  }),
+  // summer sun over Dubai: a dry road, sharp shadows
+  summer: season('summer', {
+    map: 'dubai',
+    cars: [
+      { car: 'rb19', lane: 3 },
+      { car: 'w11', gap: 11, lane: -2.6 },
+    ],
+    at: 2990,
+    speed: 64,
+    pull: [0.6, 0.9],
+    shots: [{ kind: 'crane', len: 4, side: -1, ang: [20, 46], fill: [0.34, 0.4], up: [1.1, 1.4], fov: 42, aim: [0, 1], lens: 0.015, still: 0.45 }],
+  }),
+};
+
+export const EDITS: Record<string, Edit> = { intro: INTRO, menu: MENU, ...SEASON_FILMS };

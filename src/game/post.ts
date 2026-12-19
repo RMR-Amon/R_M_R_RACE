@@ -13,6 +13,7 @@
  * size costs nothing, and the last pass enlarges it without visible pixels.
  */
 import * as THREE from 'three';
+import { Lens } from './lens';
 import { compiled } from './shaders';
 import type { SeasonId } from '../data/seasons';
 import type { Quality } from './types';
@@ -109,29 +110,16 @@ uniform float uSharp;
 uniform float uRush;
 uniform float uAspect;
 #if AIR > 0
-uniform float uTime;
 /** x how much of the sky is open above the car, y strength of the gust, z its side (-1 from the right), w speed */
 uniform vec4 uAir;
+#endif
+#if AIR > 1
+uniform float uTime;
 float hash1( vec2 p ) { vec3 q = fract( vec3( p.xyx ) * 0.1031 ); q += dot( q, q.yzx + 33.33 ); return fract( ( q.x + q.y ) * q.z ); }
 #endif
 #if AIR == 1
-/** drops on the lens: where the picture is bent to, z how much of a drop is here */
-vec3 drops( vec2 uv, float size, float seed ) {
-  vec2 p = uv * vec2( uAspect, 1.0 ) * size;
-  // the drops crawl down, each column at its own pace; at speed the wind holds them up
-  float col = floor( p.x );
-  p.y += uTime * ( 0.12 + 0.35 * hash1( vec2( col, seed ) ) ) * ( 1.0 - 0.7 * uAir.w );
-  vec2 id = vec2( col, floor( p.y ) );
-  float r = hash1( id + seed );
-  float life = fract( r * 13.0 + uTime * ( 0.1 + 0.16 * r ) );
-  if ( r > 0.5 ) return vec3( 0.0 );
-  vec2 c = vec2( hash1( id + seed + 3.1 ), hash1( id + seed + 7.7 ) ) * 0.5 + 0.25;
-  vec2 q = fract( p ) - c;
-  q.y *= 0.8;
-  float rad = ( 0.07 + 0.15 * hash1( id + seed + 1.7 ) ) * smoothstep( 0.0, 0.05, life ) * smoothstep( 1.0, 0.6, life );
-  float k = length( q ) / max( rad, 0.001 );
-  return k < 1.0 ? vec3( q / rad * k, smoothstep( 1.0, 0.75, k ) ) : vec3( 0.0 );
-}
+/** the drops of rain on the glass (lens.ts) */
+uniform sampler2D tLens;
 #endif
 #if AIR == 2
 float ice( vec2 p ) {
@@ -212,20 +200,17 @@ vec3 look( vec2 p ) {
 void main() {
   vec2 at = vUv;
   #if AIR == 1
-  vec3 drop = ( drops( vUv, 5.0, 11.0 ) + drops( vUv, 10.0, 47.0 ) ) * uAir.x;
-  at -= drop.xy * vec2( 0.035 / uAspect, 0.035 );
-  #endif
+  vec4 wet = textureLod( tLens, vUv, 0.0 );
+  at += wet.xy * vec2( 1.0 / uAspect, 1.0 );
+  // the film of water between the drops: out of focus towards the edges, the middle with the road stays clear
+  float film = 0.72 * uAir.x * smoothstep( 0.16, 0.85, length( ( vUv - 0.5 ) * vec2( uAspect, 1.0 ) ) ) * ( 1.0 - wet.w );
+  vec2 q = at * uPart, b = uPixel * 2.2;
+  vec3 wide4 = film > 0.03 ? ( tap( q + b ) + tap( q - b ) + tap( q + vec2( b.x, -b.y ) ) + tap( q + vec2( -b.x, b.y ) ) ) * 0.25 : vec3( 0.0 );
+  // (where the picture is soft anyway its edges need no care)
+  vec3 c = mix( film > 0.4 ? tap( q ) : look( q ), wide4, film > 0.03 ? film : 0.0 );
+  c = c * ( 1.0 - 0.55 * max( -wet.z, 0.0 ) ) + max( wet.z, 0.0 ) * ( 0.1 + 0.4 * lum( c ) );
+  #else
   vec3 c = look( at * uPart );
-  #if AIR == 1
-  {
-    // rain on the glass: a little out of focus, more towards the edges; clear inside the drops
-    vec2 o = vUv - 0.5;
-    float soft = uAir.x * ( 0.22 + 0.6 * smoothstep( 0.05, 0.4, dot( o, o ) ) ) * ( 1.0 - drop.z );
-    vec2 b = uPixel * 2.2;
-    vec3 wide4 = tap( at * uPart + b ) + tap( at * uPart - b ) + tap( at * uPart + vec2( b.x, -b.y ) ) + tap( at * uPart + vec2( -b.x, b.y ) );
-    c = mix( c, wide4 * 0.25, soft );
-    c += drop.z * ( 0.05 + 0.14 * smoothstep( 0.2, 0.9, drop.y ) );
-  }
   #endif
   float noise = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
   // speed: the edges of the picture stream outwards, the car and the road ahead stay sharp
@@ -336,6 +321,11 @@ export class PostFX {
   private readonly up = pass(GLOW_UP, { ...picture(), uGain: { value: 0.85 } }, {}, true);
   private readonly present: THREE.RawShaderMaterial;
   private readonly copy: THREE.RawShaderMaterial;
+  /** the last pass with the other way of smoothing edges: never drawn, it only keeps that shader ready */
+  private other: THREE.RawShaderMaterial | null = null;
+  /** rain on the glass (autumn) */
+  private lens: Lens | null = null;
+  private time = 0;
   private readonly colours: Uniforms = {
     uSaturation: { value: 1 },
     uContrast: { value: 0 },
@@ -353,7 +343,7 @@ export class PostFX {
     private readonly renderer: THREE.WebGLRenderer,
     private readonly scene: THREE.Scene,
     private readonly camera: THREE.Camera,
-    quality: Quality,
+    private readonly quality: Quality,
     samples: number,
   ) {
     this.main = { rt: sceneTarget(samples), w: 1, h: 1 };
@@ -375,6 +365,7 @@ export class PostFX {
         uSharp: { value: 0.3 },
         uRush: { value: 0 },
         uTime: { value: 0 },
+        tLens: { value: null },
         uAir: { value: new THREE.Vector4(1, 0, 1, 0) },
         uAspect: { value: 1 },
       },
@@ -392,9 +383,15 @@ export class PostFX {
     return this.main.rt;
   }
 
-  /** compiles the shaders of the whole chain in the background */
+  /** compiles the shaders of the whole chain in the background, also the one that `setLevel` may change to */
   warm() {
-    const all = new THREE.Scene().add(...[this.first, this.down, this.up, this.present, this.copy].map((m) => new THREE.Mesh(this.tri, m)));
+    const defines = { ...this.present.defines };
+    if ('EDGES' in defines) delete defines.EDGES;
+    else defines.EDGES = '';
+    this.other?.dispose();
+    this.other = pass(PRESENT, {}, defines);
+    const all = new THREE.Scene().add(...[this.first, this.down, this.up, this.present, this.other, this.copy].map((m) => new THREE.Mesh(this.tri, m)));
+    if (this.lens) all.add(this.lens.sample);
     return compiled(this.renderer, all, this.cam);
   }
 
@@ -410,12 +407,18 @@ export class PostFX {
     const kind = { summer: 0, autumn: 1, winter: 2, spring: 3 }[s];
     this.present.defines.AIR = String(kind);
     this.present.needsUpdate = true;
+    if (kind !== 1 || this.lens) return;
+    this.lens = new Lens(this.quality === 'high' ? 320 : this.quality === 'medium' ? 240 : 150);
+    this.present.uniforms.tLens.value = this.lens.texture;
   }
 
   /** `open`: 0 in a tunnel; `gust` 0..1 towards the right (`side` > 0) or the left; `speed` 0..1 */
   setAir(time: number, open: number, gust: number, side: number, speed: number) {
+    const sky = Math.min(1, open * 1.3);
     this.present.uniforms.uTime.value = time % 600;
-    (this.present.uniforms.uAir.value as THREE.Vector4).set(Math.min(1, open * 1.3), gust, side, speed);
+    (this.present.uniforms.uAir.value as THREE.Vector4).set(sky, gust, side, speed);
+    this.lens?.update(Math.min(0.05, time - this.time), sky, speed);
+    this.time = time;
   }
 
   /** 0..1: how strongly the edges of the picture stream past */
@@ -436,6 +439,7 @@ export class PostFX {
       gh = Math.ceil(gh / (i ? 2 : 4));
       g.rt.setSize(gw, gh);
     });
+    this.lens?.setSize(w, h);
     this.present.uniforms.uAspect.value = w / h;
     this.layout();
   }
@@ -506,6 +510,7 @@ export class PostFX {
       for (let i = 1; i < g.length; i++) this.draw(this.down, g[i - 1], g[i].rt);
       for (let i = g.length - 1; i > 0; i--) this.draw(this.up, g[i], g[i - 1].rt);
     }
+    this.lens?.render(r, this.cam);
     this.draw(this.present, this.main, null);
     r.autoClear = auto;
   }
@@ -520,7 +525,8 @@ export class PostFX {
 
   dispose() {
     for (const p of [this.main, ...this.glow]) p.rt.dispose();
-    for (const m of [this.first, this.down, this.up, this.present, this.copy]) m.dispose();
+    this.lens?.dispose();
+    for (const m of [this.first, this.down, this.up, this.present, this.copy, this.other]) m?.dispose();
     this.tri.dispose();
   }
 }

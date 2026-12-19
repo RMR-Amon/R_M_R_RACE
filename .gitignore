@@ -2,9 +2,12 @@ node_modules
 dist
 dist-electron
 release
+/data
 *.log
 e2e-shots
 .wrangler
 .dev.vars
 .env.local
 .env.*.local
+# the owner's own picture of the logo: it stays on this computer (scripts/art/logo.ts cuts it into src/assets/logo/)
+scripts/art/logo/source.png

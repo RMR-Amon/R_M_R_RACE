@@ -4,6 +4,8 @@ import { CarPicture } from './CarPicture';
 import Logo from './Logo';
 import { PlacePhoto } from './MapCard';
 import { PlayerCard } from './PlayerCard';
+import { SeasonFilm } from './SeasonPicker';
+import Icon, { type IconId } from './Icon';
 import { profileFromSave } from './multiplayer/common';
 import { myPhotoSrc } from './profilePhotos';
 import { SHOTS, type ShotId } from './infoShots';
@@ -66,7 +68,7 @@ export default function Info({ save, onBack }: { save: SaveData; onBack: () => v
       bar={
         <>
           <TopBar title={t('info.title')} onBack={onBack} />
-          <nav className="border-b border-white/10 bg-[#0b0820]/80 safe-x">
+          <nav className="border-b border-white/10 bg-ink/80 safe-x">
             <div ref={chips} className="relative mx-auto flex max-w-7xl gap-2 overflow-x-auto px-3 py-2 scrollbar-none sm:px-8 lg:justify-center">
               {PARTS.map((p) => (
                 <button
@@ -74,7 +76,7 @@ export default function Info({ save, onBack }: { save: SaveData; onBack: () => v
                   data-part={p}
                   onClick={() => go(p)}
                   aria-current={at === p}
-                  className={`shrink-0 rounded-full px-3.5 py-1.5 text-sm font-extrabold transition ${at === p ? 'bg-white text-[#150f2d]' : 'bg-white/[0.07] text-white/75 hover:bg-white/15 hover:text-white'}`}
+                  className={`shrink-0 rounded-full px-3.5 py-1.5 text-sm font-extrabold transition ${at === p ? 'bg-white text-ink-2' : 'bg-white/[0.07] text-white/75 hover:bg-white/15 hover:text-white'}`}
                 >
                   {t(`info.nav.${p}`)}
                 </button>
@@ -90,20 +92,40 @@ export default function Info({ save, onBack }: { save: SaveData; onBack: () => v
         <Block id="places" lead={t('info.places')}>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {RACE_MAPS.map((m) => (
-              <PhotoCard key={m.id} id={m.theme} title={mapName(m)} text={mapDesc(m)} note={seasonsOf(m.id, m.theme).map((s) => SEASON_INFO[s].emoji).join(' ')} />
+              <PhotoCard
+                key={m.id}
+                id={m.theme}
+                title={mapName(m)}
+                text={mapDesc(m)}
+                note={
+                  <span className="mt-1 flex gap-1.5" aria-label={seasonsOf(m.id, m.theme).map(seasonName).join(', ')}>
+                    {seasonsOf(m.id, m.theme).map((s) => (
+                      <span key={s} title={seasonName(s)} className="grid h-6 w-6 place-items-center rounded-full bg-black/45 ring-1 ring-white/15" style={{ color: SEASON_INFO[s].accent }}>
+                        <Icon id={s} bold className="h-3.5 w-3.5" />
+                      </span>
+                    ))}
+                  </span>
+                }
+              />
             ))}
           </div>
           <h3 className="mt-7 font-display text-xl">{t('info.seasons')}</h3>
           <p className="mt-1 max-w-3xl text-white/70">{t('info.seasons.d')}</p>
           <div className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
             {SEASON_IDS.map((s) => (
-              <div key={s} className="overflow-hidden rounded-2xl bg-black/30 ring-1 ring-white/10">
-                <div className={`flex items-center gap-2 bg-gradient-to-br px-3 py-3 ${SEASON_INFO[s].gradient}`}>
-                  <span className="text-3xl">{SEASON_INFO[s].emoji}</span>
-                  <span className="font-display text-lg text-outline">{seasonName(s)}</span>
+              <figure key={s} className="overflow-hidden rounded-2xl bg-black/30 ring-1 ring-white/10">
+                <div className="relative aspect-video">
+                  <SeasonFilm id={s} className="absolute inset-0 h-full w-full object-cover" />
+                  <span className="absolute inset-0 bg-gradient-to-t from-black/70 to-transparent to-60%" aria-hidden />
+                  <figcaption className="absolute bottom-2.5 left-3 flex items-center gap-2">
+                    <span style={{ color: SEASON_INFO[s].accent }} className="drop-shadow-[0_1px_3px_rgba(0,0,0,.9)]">
+                      <Icon id={s} bold className="h-5 w-5" />
+                    </span>
+                    <span className="text-shadow font-display text-lg uppercase leading-none">{seasonName(s)}</span>
+                  </figcaption>
                 </div>
                 <p className="px-3 py-2.5 text-sm text-white/75">{seasonDesc(s)}</p>
-              </div>
+              </figure>
             ))}
           </div>
         </Block>
@@ -145,7 +167,12 @@ export default function Info({ save, onBack }: { save: SaveData; onBack: () => v
               </div>
             ))}
           </div>
-          <p className="mt-4 text-white/70">❤️ {t('info.hp')}</p>
+          <p className="mt-4 flex items-start gap-2 text-white/70">
+            <span className="mt-0.5 text-rose-400">
+              <Icon id="heart" bold className="h-4 w-4" />
+            </span>
+            {t('info.hp')}
+          </p>
         </Block>
         <Controls save={save} />
         <Progress save={save} />
@@ -180,9 +207,9 @@ function About() {
   return (
     <section id="info-about" className="relative scroll-mt-4 overflow-hidden rounded-3xl ring-1 ring-white/15">
       <img src={MENU_STILL} alt="" draggable={false} className="absolute inset-0 h-full w-full object-cover" />
-      <div className="absolute inset-0 bg-gradient-to-r from-[#0b0820]/95 via-[#0b0820]/75 to-[#0b0820]/25" />
+      <div className="absolute inset-0 bg-gradient-to-r from-ink/95 via-ink/75 to-ink/25" />
       <div className="relative p-5 sm:p-9">
-        <Logo className="w-full max-w-[17rem] drop-shadow-[0_8px_20px_rgba(0,0,0,.6)] sm:max-w-[24rem]" />
+        <Logo still className="w-full max-w-[17rem] sm:max-w-[24rem]" />
         <p className="mt-5 max-w-2xl text-shadow sm:text-lg">{t('info.about1')}</p>
         <p className="mt-2 max-w-2xl text-white/85 text-shadow sm:text-lg">{t('info.about2', { n: NET.MAX_PLAYERS })}</p>
         <div className="mt-6 grid max-w-4xl grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
@@ -243,14 +270,14 @@ function Cars() {
   );
 }
 
-function PhotoCard({ id, title, text, note }: { id: PlaceId; title: string; text: string; note: string }) {
+function PhotoCard({ id, title, text, note }: { id: PlaceId; title: string; text: string; note: ReactNode }) {
   return (
     <div className="relative flex min-h-[13rem] flex-col justify-end overflow-hidden rounded-2xl ring-1 ring-white/10">
       <PlacePhoto id={id} />
       <span className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/35 to-transparent" aria-hidden />
       <div className="relative p-3.5">
         <div className="font-display text-lg leading-tight text-shadow">{title}</div>
-        <div className="text-sm">{note}</div>
+        {note}
         <p className="mt-1 text-sm text-white/85 text-shadow">{text}</p>
       </div>
     </div>
@@ -290,15 +317,30 @@ function Controls({ save }: { save: SaveData }) {
     <Block id="controls" lead={t('info.c.change')}>
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="rounded-2xl bg-black/30 p-4 ring-1 ring-white/10">
-          <h3 className="mb-3 font-display text-lg">⌨️ {t('info.c.keys')}</h3>
+          <h3 className="mb-3 flex items-center gap-2 font-display text-lg">
+            <span className="text-brand-300">
+              <Icon id="keyboard" />
+            </span>
+            {t('info.c.keys')}
+          </h3>
           {rows((a) => b.keys[a].length > 0, (a) => b.keys[a].slice(0, 2).map((k) => <Key key={k}>{keyLabel(k)}</Key>))}
         </div>
         <div className="rounded-2xl bg-black/30 p-4 ring-1 ring-white/10">
-          <h3 className="mb-3 font-display text-lg">🎮 {t('info.c.pad')}</h3>
+          <h3 className="mb-3 flex items-center gap-2 font-display text-lg">
+            <span className="text-brand-300">
+              <Icon id="pad" />
+            </span>
+            {t('info.c.pad')}
+          </h3>
           {rows((a) => b.pad[a] >= 0, (a) => <Key>{padLabel(b.pad[a])}</Key>)}
         </div>
         <div className="rounded-2xl bg-black/30 p-4 ring-1 ring-white/10">
-          <h3 className="mb-3 font-display text-lg">📱 {t('info.c.phone')}</h3>
+          <h3 className="mb-3 flex items-center gap-2 font-display text-lg">
+            <span className="text-brand-300">
+              <Icon id="phone" />
+            </span>
+            {t('info.c.phone')}
+          </h3>
           <img src={SHOTS.phone} alt="" loading="lazy" draggable={false} className="w-full rounded-xl bg-white/5 ring-1 ring-white/15" />
           <p className="mt-3 text-sm text-white/75">{t('settings.touchHint')}</p>
         </div>
@@ -308,20 +350,23 @@ function Controls({ save }: { save: SaveData }) {
 }
 
 function Progress({ save }: { save: SaveData }) {
-  const tiles: [string, TKey, string][] = [
-    ['🪙', 'info.p.coins', t('info.p.coins.d')],
-    ['⭐', 'info.p.level', t('info.p.level.d')],
-    ['🧩', 'profile.perks', t('info.p.perks.d', { n: PERK_SLOTS })],
-    ['🪪', 'info.p.look', t('info.p.look.d')],
+  const tiles: [IconId, string, TKey, string][] = [
+    ['coins', 'text-amber-300', 'info.p.coins', t('info.p.coins.d')],
+    ['star', 'text-amber-200', 'info.p.level', t('info.p.level.d')],
+    ['puzzle', 'text-emerald-300', 'profile.perks', t('info.p.perks.d', { n: PERK_SLOTS })],
+    ['card', 'text-sky-300', 'info.p.look', t('info.p.look.d')],
   ];
   return (
     <Block id="progress">
       <div className="grid items-center gap-4 lg:grid-cols-[minmax(0,1fr)_16rem]">
         <div className="grid gap-3 sm:grid-cols-2">
-          {tiles.map(([icon, title, text]) => (
+          {tiles.map(([icon, tint, title, text]) => (
             <div key={title} className="rounded-2xl bg-black/30 p-4 ring-1 ring-white/10">
-              <h3 className="font-display text-lg">
-                {icon} {t(title)}
+              <h3 className="flex items-center gap-2 font-display text-lg">
+                <span className={tint}>
+                  <Icon id={icon} />
+                </span>
+                {t(title)}
               </h3>
               <p className="mt-1 text-sm text-white/75">{text}</p>
             </div>
@@ -376,6 +421,15 @@ function Authors() {
             </li>
             <li>
               <Link href="https://threejs.org/">three.js</Link>, <Link href="https://react.dev/">React</Link> — MIT
+            </li>
+          </ul>
+          <h3 className="mb-2 mt-4 font-display text-lg">{t('info.a.driver')}</h3>
+          <ul className="space-y-1.5 text-white/70">
+            <li>
+              <Link href="https://www.makehumancommunity.org/">MakeHuman Community</Link> — {t('info.a.driver.d')}, <Link href="https://creativecommons.org/publicdomain/zero/1.0/">CC0 1.0</Link>
+            </li>
+            <li>
+              {t('info.a.suit')} <Link href="https://files.makehumancommunity.org/asset_packs/suits03/suits03_cc-by.zip">elvs_race_suit_male1</Link> — Elvaerwyn, CC BY
             </li>
           </ul>
         </div>

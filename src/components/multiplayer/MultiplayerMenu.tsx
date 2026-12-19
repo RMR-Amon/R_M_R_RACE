@@ -1,8 +1,13 @@
+/**
+ * Multiplayer: the online page on the website, the local network page on pages that came from a LAN server.
+ * Both are arranged alike: who plays and what can be done on the left, the rooms to join on the right.
+ */
 import { useEffect, useMemo, useState } from 'react';
-import { Modal, Page, ScreenShell, TopBar } from '../ui';
-import { DEFAULT_SETTINGS, ErrorModal, GarageImport, NameField, RejoinBar, RoomSettingsForm, incompatText, matchLabel, playerName, profileFromSave } from './common';
-import { getMap } from '../../data/maps';
-import { PlacePhoto } from '../MapCard';
+import Icon from '../Icon';
+import { NamePrompt } from '../NameEditor';
+import { Page, ScreenShell, TopBar } from '../ui';
+import { ActionButton, Banner, ErrorModal, GarageImport, PlayerBar, RejoinBar, incompatText, playerName, profileFromSave } from './common';
+import { Badge, CodePrompt, DEFAULT_SETTINGS, NoRooms, RoomCard, RoomForm } from './rooms';
 import { NET } from '../../net/config';
 import { createUrl, lanMode, probeHost, roomUrl, rooms, shareAddress, useRooms } from '../../net/lanService';
 import { desktopApi, takeJoinHost, useDesktopLan } from '../../net/desktop';
@@ -21,24 +26,37 @@ interface Props {
   onBack: () => void;
   /** a create / join / rejoin was started: show the lobby */
   onLobby: () => void;
+  onProfile: () => void;
 }
 
-/** online multiplayer on the website; local network play on pages that came from a LAN server */
+/** the page a player left for a lobby or their profile is the one they come back to */
+let onLanPage = false;
+
 export default function MultiplayerMenu(props: Props) {
-  const [lan, setLan] = useState(false);
-  if (onlineAvailable() && !lan) return <OnlineMenu {...props} onLan={() => setLan(true)} />;
-  return <LanMenu {...props} onBack={lan ? () => setLan(false) : props.onBack} />;
+  const [lan, setLan] = useState(onLanPage);
+  const [askName, setAskName] = useState(() => !props.save.netName.trim());
+  const show = (v: boolean) => {
+    onLanPage = v;
+    setLan(v);
+  };
+  const online = onlineAvailable();
+  return (
+    <>
+      {online && !lan ? <OnlineMenu {...props} onLan={() => show(true)} /> : <LanMenu {...props} onBack={online ? () => show(false) : props.onBack} />}
+      {askName && <NamePrompt save={props.save} update={props.update} onClose={() => setAskName(false)} />}
+    </>
+  );
 }
 
-function LanMenu({ save, update, onBack, onLobby }: Props) {
+function LanMenu({ save, onBack, onLobby, onProfile }: Props) {
   useLang();
-  const [tab, setTab] = useState<'find' | 'create'>('find');
   const view = useNet();
-  const mode = lanMode();
+  const w = useRooms();
+  const [create, setCreate] = useState(false);
 
-  if (mode === 'unsupported') {
+  if (lanMode() === 'unsupported') {
     return (
-      <ScreenShell bar={<TopBar title={t('mp.title')} onBack={onBack} />}>
+      <ScreenShell bar={<TopBar title={t('on.lanLink')} onBack={onBack} />}>
         {!onlineAvailable() && <OnlineNotConfigured />}
         <LanGuide save={save} />
       </ScreenShell>
@@ -49,42 +67,42 @@ function LanMenu({ save, update, onBack, onLobby }: Props) {
     net.join(roomUrl(room), room.roomId, profileFromSave(save), code);
     onLobby();
   };
+  const roomName = t('mp.roomOf', { name: playerName(save) });
 
   return (
-    <ScreenShell bar={<TopBar title={t('mp.title')} onBack={onBack} right={<ServiceBadge />} />}>
-      <Page width="max-w-6xl" className="space-y-5">
+    <ScreenShell bar={<TopBar title={t('on.lanLink')} onBack={onBack} right={<ServiceBadge />} />}>
+      <Page className="space-y-5">
         <RejoinBar onLobby={onLobby} />
-
-        <GarageImport save={save} />
-
-        <NameField save={save} update={update} />
-
-        <LanServerPanel />
-
-        <div className="grid grid-cols-2 gap-3">
-          {(
-            [
-              ['create', '🏗️', t('mp.create'), t('mp.createSub')],
-              ['find', '📡', t('mp.find'), t('mp.findSub')],
-            ] as const
-          ).map(([id, icon, title, sub]) => (
-            <button
-              key={id}
-              onClick={() => setTab(id)}
-              className={`group rounded-3xl p-4 text-left ring-2 transition sm:p-6 ${
-                tab === id ? 'bg-gradient-to-br from-orange-500/30 to-rose-600/30 ring-orange-300' : 'bg-white/5 ring-white/10 hover:bg-white/10'
-              }`}
-            >
-              <div className="text-3xl transition group-hover:scale-110 sm:text-4xl">{icon}</div>
-              <div className="mt-1 font-display text-lg uppercase sm:text-2xl">{title}</div>
-              <div className="text-xs text-white/60 sm:text-sm">{sub}</div>
-            </button>
-          ))}
+        <div className="grid items-start gap-5 lg:grid-cols-[22rem_minmax(0,1fr)] lg:grid-rows-[auto_1fr] lg:gap-x-7">
+          <div className="space-y-3">
+            <PlayerBar save={save} onProfile={onProfile} />
+            <ActionButton main icon="plus" title={t('mp.create')} sub={t('mp.startHint')} onClick={() => setCreate(true)} />
+          </div>
+          <div className="min-w-0 lg:col-start-2 lg:row-span-2 lg:row-start-1">
+            <FindRooms onJoin={join} />
+          </div>
+          <div className="space-y-5">
+            <LanServerPanel />
+            <GarageImport save={save} />
+          </div>
         </div>
-
-        {tab === 'find' ? <FindRooms onJoin={join} /> : <CreateRoom save={save} onCreated={onLobby} />}
       </Page>
 
+      {create && (
+        <RoomForm
+          title={t('mp.create')}
+          action={t('mp.createBtn')}
+          value={{ ...DEFAULT_SETTINGS, name: roomName }}
+          fallbackName={roomName}
+          disabled={w.state !== 'online'}
+          note={w.state !== 'online' ? offlineHint() : undefined}
+          onClose={() => setCreate(false)}
+          onSave={(s) => {
+            net.create(createUrl(), s, profileFromSave(save));
+            onLobby();
+          }}
+        />
+      )}
       {view.phase === 'ended' && view.fatal && <ErrorModal code={view.fatal.code} detail={view.fatal.detail} onClose={() => net.dismiss()} />}
     </ScreenShell>
   );
@@ -115,30 +133,31 @@ function LanServerPanel() {
   const status = online ? t('mp.server.running') : w.state === 'connecting' ? t('mp.service.connecting') : api ? t('mp.server.stopped') : t('mp.server.lost');
   const others = self ? self.interfaces.filter((i) => `${i.address}:${self.port}` !== address) : [];
   return (
-    <section className="panel space-y-3 p-4 sm:p-5">
-      <div className="flex flex-wrap items-center gap-3">
-        <span className={`h-3 w-3 shrink-0 rounded-full ${online ? 'animate-pulse bg-emerald-400' : w.state === 'connecting' ? 'bg-amber-300' : 'bg-rose-400'}`} />
+    <section className="panel space-y-3 p-4" data-lan-server>
+      <div className="flex items-center gap-2.5">
+        <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${online ? 'animate-pulse bg-emerald-400' : w.state === 'connecting' ? 'bg-amber-300' : 'bg-rose-400'}`} />
         <div className="min-w-0 flex-1 font-display text-base">
           {t('mp.server.title')}: {status}
         </div>
-        {self && (
-          <span className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold">
-            👥 {t('mp.server.players', { n: self.players })} · 🏁 {t('mp.server.rooms', { n: self.roomCount })}
-          </span>
-        )}
-        {api && (
-          <button onClick={() => void toggle()} disabled={busy || !desk} className={desk?.running ? 'btn-ghost !py-2 text-sm' : 'btn-primary !py-2 text-sm'}>
-            {desk?.running ? t('mp.server.stop') : t('mp.server.start')}
-          </button>
-        )}
       </div>
+      {self && (
+        <div className="flex flex-wrap gap-1.5">
+          <Badge>{t('mp.server.players', { n: self.players })}</Badge>
+          <Badge>{t('mp.server.rooms', { n: self.roomCount })}</Badge>
+        </div>
+      )}
+      {api && (
+        <button onClick={() => void toggle()} disabled={busy || !desk} className={`w-full !py-2 !text-sm ${desk?.running ? 'btn-ghost' : 'btn-primary'}`}>
+          {desk?.running ? t('mp.server.stop') : t('mp.server.start')}
+        </button>
+      )}
       {self &&
         (address ? (
           <>
             <p className="text-sm text-white/65">{t('mp.server.address')}</p>
             <LanAddress address={address} />
             {others.length > 0 && (
-              <p className="text-xs text-white/45">
+              <p className="break-words text-xs text-white/45">
                 {t('mp.server.other')} {others.map((i) => `${i.name}: ${i.address}:${self.port}`).join(' · ')}
               </p>
             )}
@@ -165,8 +184,10 @@ function FirewallNote({ self }: { self: HostInfo }) {
   const kind = t(`mp.fw.net.${fw.profile}`);
   const fix = fw.managed ? t('mp.fw.managed', { tcp: self.port, udp: NET.DISCOVERY_PORT }) : lanMode() === 'desktop' ? t('mp.fw.fixDesktop') : t('mp.fw.fix');
   return (
-    <div className="space-y-1 rounded-2xl bg-rose-500/15 p-3 text-sm text-rose-100 ring-1 ring-rose-400/40">
-      <p className="font-bold">⚠️ {t('mp.fw.title')}</p>
+    <div className="space-y-1.5 rounded-xl bg-rose-500/15 p-3 text-sm text-rose-100 ring-1 ring-rose-400/40">
+      <p className="flex gap-2 font-bold">
+        <Icon id="warn" /> <span>{t('mp.fw.title')}</span>
+      </p>
       <p>{t('mp.fw.body', { net: fw.network ? `${fw.network}, ${kind}` : kind })}</p>
       <p>{fix}</p>
     </div>
@@ -177,14 +198,15 @@ function ServiceBadge() {
   const w = useRooms();
   const cls =
     w.state === 'online'
-      ? 'bg-emerald-400/20 text-emerald-200 ring-emerald-400/40'
+      ? 'bg-emerald-400/15 text-emerald-200 ring-emerald-400/40'
       : w.state === 'offline'
         ? 'bg-rose-500/20 text-rose-200 ring-rose-400/40'
         : 'bg-white/10 text-white/70 ring-white/20';
   return (
-    <span className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold ring-1 ${cls}`}>
+    // (a phone shows the dot alone: the title needs the room, and the page tells the state in words below)
+    <span title={t(`mp.service.${w.state}`)} className={`flex items-center gap-1.5 rounded-lg px-2 py-2 text-xs font-bold ring-1 sm:px-2.5 sm:py-1 ${cls}`}>
       <span className={`h-2 w-2 rounded-full ${w.state === 'online' ? 'animate-pulse bg-emerald-400' : w.state === 'offline' ? 'bg-rose-400' : 'bg-white/60'}`} />
-      {t(`mp.service.${w.state}`)}
+      <span className="sr-only sm:not-sr-only">{t(`mp.service.${w.state}`)}</span>
     </span>
   );
 }
@@ -195,6 +217,7 @@ function offlineHint() {
   return mode === 'desktop' ? t('mp.serviceOfflineDesktop') : mode === 'served' ? t('mp.serverLostHint') : t('mp.serviceOfflineHint');
 }
 
+/** the rooms of this network; those of a host given by its address join the list */
 function FindRooms({ onJoin }: { onJoin: (r: DiscoveredRoom, code?: string) => void }) {
   const w = useRooms();
   const [spin, setSpin] = useState(false);
@@ -248,200 +271,93 @@ function FindRooms({ onJoin }: { onJoin: (r: DiscoveredRoom, code?: string) => v
     return [...w.rooms, ...probe.rooms.filter((r) => !seen.has(r.sid + r.roomId))];
   }, [w.rooms, probe.rooms]);
 
-  const pick = (r: DiscoveredRoom) => (r.private ? setAskCode(r) : onJoin(r));
-
   return (
     <section className="space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="mr-auto font-display text-lg uppercase tracking-wider text-white/80">
-          {t('mp.rooms')} <span className="text-white/50">({list.length})</span>
+      <div className="flex items-center gap-2">
+        <h2 className="mr-auto font-display text-lg uppercase tracking-wide sm:text-xl">
+          {t('mp.rooms')} <span className="text-white/45">({list.length})</span>
         </h2>
-        <button onClick={refresh} className="btn-ghost !py-2 text-sm">
-          <span className={spin ? 'inline-block animate-spin' : 'inline-block'}>🔄</span> {t('mp.refresh')}
+        <button onClick={refresh} className="btn-ghost !px-3.5 !py-2 !text-sm">
+          <Icon id="refresh" className={`h-4 w-4 ${spin ? 'animate-spin' : ''}`} /> {t('mp.refresh')}
         </button>
       </div>
 
-      {(w.state === 'offline' || w.state === 'stopped') && (
-        <div className="animate-slideUp rounded-3xl bg-rose-500/10 p-5 ring-1 ring-rose-400/40">
-          <div className="font-display text-xl">⚠️ {t('mp.serviceOffline')}</div>
-          <p className="mt-1 text-sm text-white/75">{offlineHint()}</p>
-        </div>
-      )}
+      {(w.state === 'offline' || w.state === 'stopped') && <Banner title={t('mp.serviceOffline')} text={offlineHint()} />}
 
       {list.length ? (
-        <div className="grid gap-3 md:grid-cols-2">
+        <div className="grid gap-3">
           {list.map((r, i) => (
-            <RoomCard key={r.sid + r.roomId} room={r} index={i} onJoin={() => pick(r)} />
+            <RoomCard key={r.sid + r.roomId} room={r} index={i} {...reach(r)} onJoin={() => (r.private ? setAskCode(r) : onJoin(r))} />
           ))}
         </div>
       ) : (
-        w.state === 'online' && (
-          <div className="panel animate-slideUp p-6 text-center sm:p-10">
-            <div className="relative mx-auto mb-3 grid h-20 w-20 place-items-center">
-              <span className="absolute inset-0 animate-ping rounded-full bg-sky-400/20" />
-              <span className="absolute inset-3 animate-ping rounded-full bg-sky-400/20 [animation-delay:400ms]" />
-              <span className="relative text-4xl">📡</span>
-            </div>
-            <div className="font-display text-2xl">{t('mp.noRooms')}</div>
-            {w.self?.discovery && <div className="mt-1 text-xs font-bold uppercase tracking-widest text-sky-300">{t('mp.discoveryActive')}</div>}
-            <p className="mx-auto mt-1 max-w-md text-sm text-white/60">{t('mp.noRoomsHint')}</p>
-            <ul className="mx-auto mt-4 max-w-lg space-y-1.5 text-left text-xs text-white/55 sm:text-sm">
-              <li>📶 {t('mp.tip1')}</li>
-              <li>🔓 {t('mp.tip2')}</li>
-              <li>🛡️ {t('mp.tip3')}</li>
-              <li>⌨️ {t('mp.tip4')}</li>
-            </ul>
-          </div>
-        )
+        w.state === 'online' && <NoRooms title={t('mp.noRooms')} hint={t('mp.noRoomsHint')} live={w.self?.discovery ? t('mp.discoveryActive') : undefined} />
       )}
 
-      <div className="panel space-y-2 p-4">
-        <div className="text-xs font-bold uppercase tracking-wider text-white/60">{t('mp.byIp')}</div>
+      <div className="panel grid gap-4 p-4 sm:p-5 md:grid-cols-2">
         <form
-          className="flex gap-2"
+          className="space-y-2"
           onSubmit={(e) => {
             e.preventDefault();
             search();
           }}
         >
-          <input
-            value={ip}
-            onChange={(e) => setIp(e.target.value)}
-            placeholder={`192.168.1.20:${NET.HTTP_PORT}`}
-            inputMode="url"
-            className="min-w-0 flex-1 rounded-2xl bg-white/10 px-4 py-2 font-mono outline-none ring-1 ring-white/15 placeholder:text-white/30 focus:ring-2 focus:ring-sky-400"
-          />
-          <button type="submit" className="btn-ghost !py-2 text-sm" disabled={probe.busy}>
-            {probe.busy ? '…' : t('mp.search')}
-          </button>
+          <label htmlFor="host-address" className="kicker block">
+            {t('mp.byIp')}
+          </label>
+          <div className="flex gap-2">
+            <input
+              id="host-address"
+              value={ip}
+              onChange={(e) => setIp(e.target.value)}
+              placeholder={`192.168.1.20:${NET.HTTP_PORT}`}
+              inputMode="url"
+              className="min-w-0 flex-1 rounded-xl bg-white/10 px-3 py-2 font-mono text-sm outline-none ring-1 ring-white/15 placeholder:text-white/30 focus:ring-2 focus:ring-brand-400"
+            />
+            <button type="submit" className="btn-ghost !px-4 !py-2 !text-sm" disabled={probe.busy}>
+              {probe.busy ? '…' : t('mp.search')}
+            </button>
+          </div>
+          {probe.error && <p className="text-sm text-rose-300">{probe.error}</p>}
         </form>
-        {probe.error && <p className="text-sm text-rose-300">{probe.error}</p>}
+        <div>
+          <div className="kicker mb-2">{t('mp.tips')}</div>
+          <ul className="space-y-1 text-xs leading-snug text-white/60">
+            {[t('mp.tip1'), t('mp.tip2'), t('mp.tip3'), t('mp.tip4')].map((x) => (
+              <li key={x} className="flex gap-2">
+                <i className="mt-1.5 h-1 w-2.5 shrink-0 -skew-x-12 bg-brand-400" aria-hidden />
+                {x}
+              </li>
+            ))}
+          </ul>
+        </div>
       </div>
 
-      {askCode && <CodePrompt onCancel={() => setAskCode(null)} onEnter={(code) => onJoin(askCode, code)} />}
+      {askCode && <CodePrompt kind="lan" onCancel={() => setAskCode(null)} onEnter={(code) => onJoin(askCode, code)} />}
     </section>
   );
 }
 
-function RoomCard({ room, index, onJoin }: { room: DiscoveredRoom; index: number; onJoin: () => void }) {
-  const full = room.players >= room.max;
-  const busy = room.status !== 'lobby';
-  const w = useRooms();
-  void w; // re-render when reachability checks arrive
-  const check = rooms.check(room);
-  const unreachable = !!check && !check.ok;
-  const disabled = full || busy || !room.compatible || unreachable;
-  return (
-    <div
-      style={{ animationDelay: `${Math.min(index, 8) * 60}ms` }}
-      className="group flex animate-slideUp overflow-hidden rounded-3xl bg-white/[0.06] ring-1 ring-white/10 transition hover:ring-white/30"
-    >
-      <div className="relative w-20 shrink-0 overflow-hidden sm:w-28">
-        <PlacePhoto id={room.mode === 'battle' ? room.theme : getMap(room.mapId).theme} />
-      </div>
-      <div className="min-w-0 flex-1 space-y-1 p-3 sm:p-4">
-        <div className="flex items-center gap-2">
-          <span className="truncate font-display text-lg">{room.name}</span>
-          {room.private && <span title={t('mp.private')}>🔒</span>}
-        </div>
-        <div className="truncate text-xs text-white/60">
-          👑 {room.hostName} · {matchLabel(room)}
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
-          <span className={`rounded-full px-2 py-0.5 ${full ? 'bg-rose-500/30 text-rose-100' : 'bg-white/10'}`}>
-            👥 {room.players}/{room.max}
+/** can this page enter a room: the same build, and the host answers */
+function reach(r: DiscoveredRoom) {
+  const check = rooms.check(r);
+  return {
+    blocked: !r.compatible || (!!check && !check.ok),
+    badges: (
+      <>
+        <Badge tone={r.compatible ? 'plain' : 'bad'}>
+          v{r.version}
+          {!r.compatible && ` · ${incompatText(r)}`}
+        </Badge>
+        <Badge tone={!check ? 'plain' : check.ok ? 'good' : 'bad'} title={r.address ? `${r.address}:${r.port}` : ''}>
+          {!check ? t('mp.check.wait') : check.ok ? `${t('mp.check.ok')} · ${check.ping} ms` : t('mp.check.bad')}
+        </Badge>
+        {r.address && (
+          <span className="hidden font-mono text-[11px] text-white/40 md:inline">
+            {r.address}:{r.port}
           </span>
-          <span className={`rounded-full px-2 py-0.5 ${busy ? 'bg-amber-400/25 text-amber-100' : 'bg-emerald-400/20 text-emerald-200'}`}>
-            {t(`mp.status.${room.status}`)}
-          </span>
-          <span className={`rounded-full px-2 py-0.5 ${room.compatible ? 'bg-white/10 text-white/60' : 'bg-rose-500/25 text-rose-100'}`}>
-            v{room.version}
-            {!room.compatible && ` · ${incompatText(room)}`}
-          </span>
-          <span
-            className={`rounded-full px-2 py-0.5 ${!check ? 'bg-white/10 text-white/50' : check.ok ? 'bg-emerald-400/15 text-emerald-200' : 'bg-rose-500/25 text-rose-100'}`}
-            title={room.address ? `${room.address}:${room.port}` : ''}
-          >
-            {!check ? t('mp.check.wait') : check.ok ? `● ${t('mp.check.ok')} · ${check.ping} ms` : `✕ ${t('mp.check.bad')}`}
-          </span>
-          {room.address && <span className="rounded-full bg-white/5 px-2 py-0.5 font-mono font-normal text-white/45">{room.address}:{room.port}</span>}
-        </div>
-      </div>
-      <div className="grid place-items-center pr-3 sm:pr-4">
-        <button onClick={onJoin} disabled={disabled} className="btn-primary !px-4 !py-2 text-sm">
-          {full ? t('mp.full') : t('mp.join')}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function CodePrompt({ onCancel, onEnter }: { onCancel: () => void; onEnter: (code: string) => void }) {
-  const [code, setCode] = useState('');
-  return (
-    <Modal onClose={onCancel} label={t('mp.codeTitle')} className="max-w-xs p-6">
-      <form
-        className="space-y-4 text-center"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (/^\d{4}$/.test(code)) onEnter(code);
-        }}
-      >
-        <div className="text-4xl">🔒</div>
-        <h2 className="font-display text-2xl">{t('mp.codeTitle')}</h2>
-        <p className="text-sm text-white/70">{t('mp.codePrompt')}</p>
-        <input
-          autoFocus
-          value={code}
-          onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 4))}
-          inputMode="numeric"
-          className="w-full rounded-2xl bg-white/10 py-3 text-center font-display text-3xl tracking-[0.5em] outline-none ring-1 ring-white/20 focus:ring-2 focus:ring-pink-400"
-          placeholder="••••"
-        />
-        <div className="grid grid-cols-2 gap-2">
-          <button type="button" onClick={onCancel} className="btn-ghost">
-            {t('mp.cancel')}
-          </button>
-          <button type="submit" className="btn-primary" disabled={code.length !== 4}>
-            {t('mp.enter')}
-          </button>
-        </div>
-      </form>
-    </Modal>
-  );
-}
-
-function CreateRoom({ save, onCreated }: { save: SaveData; onCreated: () => void }) {
-  const w = useRooms();
-  const [settings, setSettings] = useState(() => ({ ...DEFAULT_SETTINGS, name: t('mp.roomOf', { name: playerName(save) }) }));
-  // keep the default room name in step with the player name until the user edits it
-  const [touched, setTouched] = useState(false);
-  useEffect(() => {
-    if (!touched) setSettings((s) => ({ ...s, name: t('mp.roomOf', { name: playerName(save) }) }));
-  }, [save.netName, touched, save]);
-
-  const create = () => {
-    net.create(createUrl(), { ...settings, name: settings.name.trim() || t('mp.roomOf', { name: playerName(save) }) }, profileFromSave(save));
-    onCreated();
+        )}
+      </>
+    ),
   };
-
-  return (
-    <section className="panel animate-slideUp space-y-5 p-4 sm:p-6">
-      <RoomSettingsForm
-        value={settings}
-        onChange={(s) => {
-          if (s.name !== settings.name) setTouched(true);
-          setSettings(s);
-        }}
-      />
-      {w.state !== 'online' && (
-        <p className="rounded-2xl bg-rose-500/10 px-4 py-2 text-sm text-rose-200 ring-1 ring-rose-400/30">
-          {offlineHint()}
-        </p>
-      )}
-      <button onClick={create} disabled={w.state !== 'online'} className="btn-primary w-full text-lg">
-        {t('mp.createBtn')}
-      </button>
-    </section>
-  );
 }

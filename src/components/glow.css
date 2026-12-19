@@ -1,0 +1,39 @@
+/* The light around a player's card and photo (data/profileLook.ts, GLOWS). Every glow only sets its colours.
+   The ring is a picture that turns behind the card, the halo a shadow that breathes: both move by
+   `transform` and `opacity` alone, so a room full of them costs next to nothing. */
+.glow {
+  --g1: #d4d4d8; --g2: #3f3f46; --g3: #71717a; --halo: transparent;
+  position: relative; isolation: isolate; border-radius: calc(.75rem + 3px); padding: 3px;
+}
+.glow-halo, .glow-ring { position: absolute; inset: 0; border-radius: inherit; }
+.glow-halo { z-index: -2; box-shadow: 0 0 7px 1px var(--halo), 0 0 22px 2px var(--halo), 0 0 52px 3px var(--halo); animation: glow-breathe 2.8s ease-in-out infinite; }
+.glow-ring { z-index: -1; overflow: hidden; background: linear-gradient(150deg, var(--g1), var(--g2) 45%, var(--g3) 70%, var(--g1)); }
+.glow-ring > i { position: absolute; left: 50%; top: 50%; width: 230%; padding-bottom: 230%; translate: -50% -50%; background: conic-gradient(var(--g1), var(--g2) 17%, var(--g3) 34%, var(--g1) 50%, var(--g2) 67%, var(--g3) 84%, var(--g1)); animation: glow-turn var(--turn, 5s) linear infinite; }
+@keyframes glow-turn { to { transform: rotate(360deg); } }
+@keyframes glow-breathe { 0%, 100% { opacity: .62; } 50% { opacity: 1; } }
+
+.glow-red { --g1: #ff6a6f; --g2: #d3122a; --g3: #ff3040; --halo: rgba(255, 34, 52, .6); }
+.glow-blue { --g1: #7cc4ff; --g2: #0c62e8; --g3: #2f95ff; --halo: rgba(30, 130, 255, .6); }
+.glow-green { --g1: #b6ff8a; --g2: #17a34a; --g3: #4ade80; --halo: rgba(60, 235, 110, .52); }
+.glow-violet { --g1: #dcb3ff; --g2: #7c22e8; --g3: #b25cff; --halo: rgba(165, 70, 255, .62); }
+.glow-amber { --g1: #ffe08a; --g2: #e07800; --g3: #ffab1f; --halo: rgba(255, 150, 20, .55); }
+.glow-ice { --g1: #ffffff; --g2: #35b7e8; --g3: #c4f1ff; --halo: rgba(150, 230, 255, .6); --turn: 7s; }
+.glow-sunset { --g1: #ffd166; --g2: #ff2e93; --g3: #ff7a3c; --halo: rgba(255, 80, 110, .62); --turn: 6s; }
+.glow-fire { --g1: #fff2a0; --g2: #e01b00; --g3: #ff8a00; --halo: rgba(255, 90, 0, .75); --turn: 2.6s; }
+.glow-plasma { --g1: #49f2ff; --g2: #ff2bd6; --g3: #6a3dff; --halo: rgba(150, 70, 255, .75); --turn: 3.2s; }
+.glow-rainbow { --g1: #ff3b5c; --g2: #23d160; --g3: #3b82ff; --halo: rgba(255, 255, 255, .42); --turn: 4s; }
+.glow-rainbow .glow-ring > i { background: conic-gradient(#ff2e4d, #ff9d1c, #ffe433, #2bea63, #22d3ee, #3b82ff, #b14dff, #ff2e4d); }
+.glow-rainbow .glow-halo { box-shadow: -10px -8px 34px -2px rgba(255, 46, 77, .7), 10px -8px 34px -2px rgba(255, 190, 30, .6), 10px 8px 34px -2px rgba(43, 234, 120, .6), -10px 8px 34px -2px rgba(80, 110, 255, .75); }
+.glow-vip { --g1: #fffbe0; --g2: #a86400; --g3: #ffcb2e; --halo: rgba(255, 190, 30, .8); --turn: 4.2s; }
+.glow-vip .glow-ring > i { background: conic-gradient(#fffdf0, #ffd23f 7%, #a35f00 17%, #ffcf3a 27%, #fff7cf 34%, #e09a10 42%, #8a4d00 50%, #fffdf0 58%, #ffd23f 66%, #a35f00 76%, #ffcf3a 88%, #fffdf0); }
+.glow-vip .glow-halo { box-shadow: 0 0 8px 2px rgba(255, 226, 120, .9), 0 0 28px 4px rgba(255, 184, 20, .7), 0 0 74px 8px rgba(255, 150, 0, .45); }
+/* the golden one: a light runs over the card */
+.glow-shine { position: absolute; inset: 3px; border-radius: .75rem; overflow: hidden; pointer-events: none; mix-blend-mode: screen; }
+.glow-shine > i { position: absolute; top: -20%; bottom: -20%; left: -60%; width: 42%; background: linear-gradient(90deg, transparent, rgba(255, 232, 150, .5), transparent); transform: skewX(-22deg); animation: glow-shine 4.6s cubic-bezier(.45, 0, .4, 1) infinite; }
+@keyframes glow-shine { 0%, 25% { transform: translateX(0) skewX(-22deg); } 70%, 100% { transform: translateX(560%) skewX(-22deg); } }
+
+/* the same light around a round photo */
+.glow-dot { box-shadow: 0 0 0 2px var(--g3, rgba(255, 255, 255, .25)), 0 0 12px 1px var(--halo, transparent); }
+.glow-dot.glow-none { box-shadow: 0 0 0 2px rgba(255, 255, 255, .25); }
+
+@media (prefers-reduced-motion: reduce) { .glow-halo, .glow-ring > i, .glow-shine > i { animation: none; } }

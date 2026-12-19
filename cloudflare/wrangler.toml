@@ -14,10 +14,19 @@ class_name = "Matchmaker"
 name = "ROOMS"
 class_name = "GameRoom"
 
+[[durable_objects.bindings]]
+name = "RATING"
+class_name = "Rating"
+
 # SQLite storage (the only Durable Object storage of the Free plan)
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Matchmaker", "GameRoom"]
+
+# 2.3: the rating
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Rating"]
 
 # ---------------------------------------------------------------------------- production
 [vars]
@@ -32,8 +41,9 @@ MATCHMAKING_TIMEOUT = "120"
 ROOM_TIMEOUT = "600"
 # seconds from "everybody loaded" to the green light
 COUNTDOWN_DURATION = "4"
-# Quick Play: seconds from "enough players" to the automatic start
-LOBBY_COUNTDOWN = "20"
+# Quick Play: seconds from "enough players" to the automatic start (others see the room in the list
+# and can still come in)
+LOBBY_COUNTDOWN = "30"
 # messages per second each car sends (the main cost: 20 incoming messages = 1 billed request)
 SEND_HZ = "10"
 # car positions per second inside those messages (smoothness; does not cost requests)
@@ -56,9 +66,17 @@ class_name = "Matchmaker"
 name = "ROOMS"
 class_name = "GameRoom"
 
+[[env.dev.durable_objects.bindings]]
+name = "RATING"
+class_name = "Rating"
+
 [[env.dev.migrations]]
 tag = "v1"
 new_sqlite_classes = ["Matchmaker", "GameRoom"]
+
+[[env.dev.migrations]]
+tag = "v2"
+new_sqlite_classes = ["Rating"]
 
 [env.dev.vars]
 ALLOWED_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173"
@@ -67,7 +85,7 @@ MAX_PLAYERS = "20"
 MATCHMAKING_TIMEOUT = "120"
 ROOM_TIMEOUT = "600"
 COUNTDOWN_DURATION = "4"
-LOBBY_COUNTDOWN = "20"
+LOBBY_COUNTDOWN = "30"
 SEND_HZ = "10"
 SAMPLE_HZ = "20"
 MAX_OPEN_ROOMS = "60"

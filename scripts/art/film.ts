@@ -1,8 +1,9 @@
 /**
- * Films the intro and the menu background with the game itself (scripts/art/film/) and writes them to
- * src/assets/video/:
+ * Films the intro, the menu background and the loops behind the season cards with the game itself
+ * (scripts/art/film/) and writes them to src/assets/video/:
  *
  *   npx tsx scripts/art/film.ts [intro] [menu]          the films (both when none is named)
+ *   npx tsx scripts/art/film.ts winter autumn spring summer   the season loops (season-<id>.webm / .mp4 / .jpg)
  *   npx tsx scripts/art/film.ts --preview <folder> menu three pictures of every shot, quickly
  *   npx tsx scripts/art/film.ts --preview <folder> menu 2   only the third moment
  *       --full    also every picture of the preview in full size

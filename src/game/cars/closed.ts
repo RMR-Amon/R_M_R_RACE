@@ -126,9 +126,9 @@ export function closedCar(ctx: Ctx, spec: ClosedSpec): Layout {
   const [dy, dz, ds] = doorNumber(b, spec.door, ctx.num.style);
   numberOn(ctx, skin, 'left', dz, dy, ds);
   numberOn(ctx, skin, 'right', dz, dy, ds);
-  // what lies under the windscreen is dull and dark like a dashboard
+  // the opening first: what is left around it under the glass is dull and dark like a dashboard
   const scuttle = (g: THREE.BufferGeometry) => kit.add('matte', g, INTERIOR);
-  kit.add('paint', carve(carve(livery(skin, ctx.paint, layers), under, scuttle), open.cuts), null);
+  kit.add('paint', carve(carve(livery(skin, ctx.paint, layers), open.cuts), under, scuttle), null);
   kit.add('matte', carve(bare, open.cuts), null);
 
   // ---- glasshouse, from station to station: all parts between two stations share their steps along the car,

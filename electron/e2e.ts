@@ -23,6 +23,8 @@ interface Page {
   eval<T = unknown>(js: string): Promise<T>;
   waitFor(js: string, ms?: number, what?: string): Promise<void>;
   click(text: string, scope?: string): Promise<void>;
+  /** the button with this selector */
+  press(selector: string): Promise<void>;
   type(selector: string, value: string): Promise<void>;
   key(type: 'keydown' | 'keyup', code: string): Promise<void>;
   shot(file: string): Promise<void>;
@@ -69,6 +71,7 @@ async function openPage(name: string, origin: string): Promise<Page> {
       );
       if (!ok) throw new Error(`${name}: no enabled button "${text}"`);
     },
+    press: (selector) => p.waitFor(`(() => { const b = document.querySelector(${JSON.stringify(selector)}); if (!b || b.disabled) return false; b.click(); return true; })()`, 10000, `enabled ${selector}`),
     async type(selector, value) {
       await p.eval(
         `(() => { const el = document.querySelector(${JSON.stringify(selector)}); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(el, ${JSON.stringify(value)}); el.dispatchEvent(new Event('input', { bubbles: true })); })()`,
@@ -103,7 +106,7 @@ export async function runE2E(origin: string): Promise<number> {
     for (const p of pages) await p.waitFor(`document.body.textContent.includes('Multiplayer') || document.body.textContent.includes('Мультиплеер')`, 30000, 'menu');
     // play in English so the button texts below match
     for (const p of pages) {
-      await p.eval(`(() => { const b = [...document.querySelectorAll('button')].find(b => b.getAttribute('aria-label') && b.textContent.includes('⚙')); b.click(); })()`);
+      await p.press('[data-settings]');
       await p.click('English');
       await p.click('Close');
     }
@@ -127,23 +130,28 @@ export async function runE2E(origin: string): Promise<number> {
     check('page has no Node access (contextIsolation / sandbox)', (await A.eval<string>('typeof require + typeof process')) === 'undefinedundefined');
 
     // ---- A creates a 1-lap room
+    /** a player without a name is asked once */
+    const sayName = async (p: Page, name: string) => {
+      await p.waitFor(`!!document.querySelector('[data-modal] #player-name')`);
+      await p.type('#player-name', name);
+      await p.press('[data-modal] [type=submit]');
+      await p.waitFor(`!document.querySelector('#player-name')`);
+    };
     await A.click('Multiplayer');
-    await A.waitFor(`!!document.querySelector('#mp-name')`);
+    await sayName(A, 'Alice');
     await A.shot('01-mp-desktop.png');
     check('desktop shows the LAN server panel', (await A.text()).includes('LAN server'));
-    await A.type('#mp-name', 'Alice');
-    await A.click('Create room');
+    await A.click('Create a room');
     await A.waitFor(`document.body.textContent.includes('Room name')`);
-    await A.eval(`(() => { const h = [...document.querySelectorAll('h3')].find(h => h.textContent.trim() === 'Laps'); [...h.parentElement.querySelectorAll('button')].find(b => b.textContent.trim() === '1').click(); })()`);
-    await A.waitFor(`![...document.querySelectorAll('button')].find(b => b.textContent.includes('Create room 🚀')).disabled`, 10000, 'create enabled');
-    await A.click('Create room 🚀');
+    await A.eval(`(() => { const h = [...document.querySelectorAll('[data-room-form] section :is(h2, h3)')].find(h => h.textContent.trim() === 'Laps'); [...h.closest('section').querySelectorAll('button')].find(b => b.textContent.trim() === '1').click(); })()`);
+    await sleep(100);
+    await A.press('[data-room-form] [type=submit]');
     await A.waitFor(`document.body.textContent.includes("Alice's room")`, 10000, 'host lobby');
     check('host is in the lobby of a new room', true);
 
     // ---- B finds it in the LAN list and joins
     await B.click('Multiplayer');
-    await B.waitFor(`!!document.querySelector('#mp-name')`);
-    await B.type('#mp-name', 'Bob');
+    await sayName(B, 'Bob');
     await B.waitFor(`document.body.textContent.includes("Alice's room")`, 10000, 'room listed');
     await B.waitFor(`document.body.textContent.includes('reachable')`, 8000, 'reachability check');
     await B.shot('02-find-rooms.png');
@@ -158,7 +166,7 @@ export async function runE2E(origin: string): Promise<number> {
     check('lobby: ready state reaches the host, start unlocked', true);
 
     // ---- race
-    await A.click('Start 🏁');
+    await A.press('[data-start]');
     await A.waitFor('!!window.__game', 30000, 'A race');
     await B.waitFor('!!window.__game', 30000, 'B race');
     await A.waitFor(`window.__game.phase === 'racing'`, 25000, 'A green light');

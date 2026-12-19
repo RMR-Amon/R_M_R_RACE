@@ -11,6 +11,7 @@
  * 30 frames per second with the 180° shutter of a film camera.
  */
 import { EDITS, type Edit, type Shot } from './edit';
+import { loadDrivers } from '../../../src/game/driver';
 import { Accum } from './accum';
 import { Take, halton } from './take';
 import { muxWebm, type Chunk } from './webm';
@@ -52,6 +53,16 @@ const OUTPUTS: Record<string, Output[]> = {
     { file: 'menu-720.webm', w: 1280, h: 720, kind: 'webm', every: 2, rate: 2_200_000 },
     { file: 'menu-720.mp4', w: 1280, h: 720, kind: 'mp4', every: 2, rate: 2_800_000 },
   ],
+  // the loops behind the cards of the seasons: small, they play four at a time
+  ...Object.fromEntries(
+    (['winter', 'autumn', 'spring', 'summer'] as const).map((id) => [
+      id,
+      [
+        { file: `season-${id}.webm`, w: 640, h: 360, kind: 'webm', every: 2, rate: 900_000 },
+        { file: `season-${id}.mp4`, w: 640, h: 360, kind: 'mp4', every: 2, rate: 1_100_000 },
+      ] satisfies Output[],
+    ]),
+  ),
 };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -260,11 +271,22 @@ async function shoot(name: string, opts: Options = {}): Promise<Summary> {
   const N = Math.round(total * FPS);
   const stage = document.getElementById('stage')!;
   const accum = new Accum(W, H);
-  const small = document.createElement('canvas');
-  small.width = 1280;
-  small.height = 720;
-  const sctx = small.getContext('2d')!;
-  sctx.imageSmoothingQuality = 'high';
+  // the smaller files are drawn from the big picture, once per size and frame
+  const smaller = new Map<string, { c: HTMLCanvasElement; g: CanvasRenderingContext2D; n: number }>();
+  const shrink = (w: number, h: number) => {
+    let s = smaller.get(`${w}x${h}`);
+    if (!s) {
+      const c = Object.assign(document.createElement('canvas'), { width: w, height: h });
+      const g = c.getContext('2d')!;
+      g.imageSmoothingQuality = 'high';
+      smaller.set(`${w}x${h}`, (s = { c, g, n: -1 }));
+    }
+    if (s.n !== n) {
+      s.g.drawImage(accum.canvas, 0, 0, w, h);
+      s.n = n;
+    }
+    return s.c;
+  };
   const outs = quiet ? [] : await Promise.all(OUTPUTS[name].map((o) => videoOut({ ...o, rate: opts.rates?.[o.file] ?? o.rate })));
   const tele: FrameSample[] = [];
   const files: Summary['files'] = [];
@@ -274,17 +296,12 @@ async function shoot(name: string, opts: Options = {}): Promise<Summary> {
   const writeFrame = async (key: boolean) => {
     const ts = Math.round((n * 1e6) / FPS);
     keyDue ||= key || n % (FPS * KEY_EVERY) === 0;
-    let shrunk = false;
     for (const out of outs) {
       const { o, enc } = out;
       if (out.error) throw out.error;
       if (n % o.every) continue;
-      if (o.w !== W && !shrunk) {
-        sctx.drawImage(accum.canvas, 0, 0, 1280, 720);
-        shrunk = true;
-      }
       while (enc.encodeQueueSize > 3) await sleep(2);
-      const f = new VideoFrame(o.w === W ? accum.canvas : small, { timestamp: ts, duration: Math.round((1e6 * o.every) / FPS) });
+      const f = new VideoFrame(o.w === W ? accum.canvas : shrink(o.w, o.h), { timestamp: ts, duration: Math.round((1e6 * o.every) / FPS) });
       enc.encode(f, { keyFrame: keyDue || key });
       f.close();
     }
@@ -306,6 +323,7 @@ async function shoot(name: string, opts: Options = {}): Promise<Summary> {
     }
   };
 
+  await loadDrivers();
   let t = edit.lead;
   await black(t);
   for (let mi = 0; mi < edit.moments.length; mi++) {
@@ -380,7 +398,9 @@ async function shoot(name: string, opts: Options = {}): Promise<Summary> {
           tele.push({ t: t0, pace, shot: shot.kind, cut: cutFrame, fade, cars: take.sample(), moment: mi, pops: take.popped.splice(0) });
           if (!stillDone && shot.still !== undefined && (t0 - sStart) / shot.len >= shot.still && !quiet) {
             stillDone = true;
-            const jpg = await picture(accum.canvas, 0.86);
+            // as large as the largest file of the film
+            const big = Math.max(...OUTPUTS[name].map((o) => o.w));
+            const jpg = await picture(big < W ? shrink(big, Math.round((big * H) / W)) : accum.canvas, 0.86);
             await save(`${edit.name}.jpg`, jpg);
             files.push({ name: `${edit.name}.jpg`, size: jpg.size });
           }

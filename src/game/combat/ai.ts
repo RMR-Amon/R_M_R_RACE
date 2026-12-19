@@ -128,7 +128,11 @@ export function aiChoose(w: CombatWorld, p: CombatPlayer, s: AiSituation): AiCho
     if (a) return a;
   }
 
-  // ---- nitro on a straight, a shield before trouble, everything else when held too long
+  // ---- the burst away from somebody close behind, nitro on a straight, a shield before trouble, everything else when held too long
+  if (!s.busy && s.bend < 0.02 && p.boostT <= 0 && gapBehind < 18) {
+    const a = pick('nitro', -1);
+    if (a) return a;
+  }
   if (!s.busy && s.bend < 0.012 && p.boostT <= 0) {
     const a = pick('nitro', 1);
     if (a) return a;

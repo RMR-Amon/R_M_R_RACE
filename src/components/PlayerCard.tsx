@@ -3,6 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { createPortal } from 'react-dom';
 import { CarPicture } from './CarPicture';
 import AbilityIcon from './AbilityIcon';
+import Glow, { glowDot } from './Glow';
+import Icon from './Icon';
 import { getCar, paintedCar } from '../data/cars';
 import { cleanCardStyle, cleanNameStyle } from '../data/profileLook';
 import { PERKS } from '../game/combat/config';
@@ -10,7 +12,7 @@ import { fmtNum, t, type TKey } from '../i18n';
 import type { Profile } from '../net/protocol';
 import type { CarDef } from '../game/types';
 
-/** round photo of a player; without one the avatar on the colours of the car and a dot in the colour of the helmet */
+/** round photo of a player in their light; without one the avatar on the colours of the car and a dot in the colour of the helmet */
 export function Avatar({ profile, src, size = 44, className = '' }: { profile: Profile; src?: string | null; size?: number; className?: string }) {
   const car = getCar(profile.carId);
   const color = profile.paint?.color ?? car.color;
@@ -18,7 +20,7 @@ export function Avatar({ profile, src, size = 44, className = '' }: { profile: P
   const initial = Array.from(profile.name.trim())[0]?.toUpperCase() ?? '?';
   return (
     <span
-      className={`relative grid shrink-0 place-items-center rounded-full font-display text-white shadow-lg ring-2 ring-white/25 ${className}`}
+      className={`relative grid shrink-0 place-items-center rounded-full font-display text-white ${glowDot(profile.glow)} ${className}`}
       style={{ width: size, height: size, background: `linear-gradient(135deg, ${color}, ${accent})`, fontSize: size * 0.42 }}
     >
       {src ? (
@@ -30,7 +32,7 @@ export function Avatar({ profile, src, size = 44, className = '' }: { profile: P
       )}
       {!src && (
         <span
-          className="absolute bottom-0 right-0 rounded-full ring-2 ring-[#0b0820]"
+          className="absolute bottom-0 right-0 rounded-full ring-2 ring-ink"
           style={{ width: size * 0.26, height: size * 0.26, background: profile.look.helmet }}
           aria-hidden
         />
@@ -67,56 +69,57 @@ export interface CardProps {
   corner?: ReactNode;
   /** the line at the bottom */
   foot?: ReactNode;
-  me?: boolean;
   dim?: boolean;
   delay?: number;
   onOpen?: (card: HTMLElement) => void;
 }
 
-/** a player in the room: the car on their card, who drives it and what the foot says */
-export function PlayerCard({ player: p, src, corner, foot, me, dim, delay = 0, onOpen }: CardProps) {
+/** a player in the room: the car on their card, who drives it and what the foot says; around it shines the light they chose */
+export function PlayerCard({ player: p, src, corner, foot, dim, delay = 0, onOpen }: CardProps) {
   const car = paintedCar(getCar(p.carId), p.paint ?? undefined);
   const style = cleanCardStyle(p.cardStyle, p.level);
   const open = onOpen && ((e: { currentTarget: HTMLElement }) => onOpen(e.currentTarget));
   return (
-    <div
-      data-player-card={p.name}
-      {...(open && {
-        role: 'button',
-        tabIndex: 0,
-        'aria-label': t('lobby.showPlayer', { name: p.name }),
-        onClick: open,
-        onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => {
-          if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
-            e.preventDefault();
-            open(e);
-          }
-        },
-      })}
-      style={{ animationDelay: `${delay}ms` }}
-      className={`pcard card-${style} relative flex min-w-0 flex-col overflow-hidden rounded-2xl text-left outline-none transition ${
-        open ? 'cursor-pointer hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white' : ''
-      } ${me ? 'ring-2 ring-pink-400/80 ring-offset-2 ring-offset-[#0b0820]' : ''} ${dim ? 'opacity-60' : ''}`}
-    >
-      <CarPicture car={car} fit="contain" backdrop={showroom(car)} className="aspect-[16/10] rounded-t-[0.85rem]" imgClassName="drop-shadow-[0_10px_10px_rgba(0,0,0,.65)]">
-        <span className="pcard-wall pointer-events-none absolute inset-x-0 top-0 h-[60%] mix-blend-screen" aria-hidden />
-        {style === 'vip' && (
-          <span className="absolute bottom-1.5 left-1.5 rounded-md bg-gradient-to-b from-yellow-200 to-amber-500 px-1.5 py-0.5 font-display text-[10px] leading-none tracking-widest text-black shadow">VIP</span>
-        )}
-        {corner}
-      </CarPicture>
-      <div className="flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-2">
-        <Avatar profile={p} src={src} size={36} />
-        <div className="min-w-0 flex-1 leading-tight">
-          <div className="flex items-center gap-1.5">
-            <PlayerName name={p.name} style={p.nameStyle} level={p.level} className="truncate font-display text-sm" />
-            <LevelBadge level={p.level} />
+    <Glow id={p.glow} className={`h-full min-w-0 ${dim ? 'opacity-60' : ''}`}>
+      <div
+        data-player-card={p.name}
+        {...(open && {
+          role: 'button',
+          tabIndex: 0,
+          'aria-label': t('lobby.showPlayer', { name: p.name }),
+          onClick: open,
+          onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => {
+            if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+              e.preventDefault();
+              open(e);
+            }
+          },
+        })}
+        style={{ animationDelay: `${delay}ms` }}
+        className={`pcard card-${style} relative flex h-full min-w-0 flex-col overflow-hidden rounded-2xl text-left outline-none transition ${
+          open ? 'cursor-pointer hover:brightness-110 focus-visible:ring-2 focus-visible:ring-white' : ''
+        }`}
+      >
+        <CarPicture car={car} fit="contain" backdrop={showroom(car)} className="aspect-[16/10]" imgClassName="drop-shadow-[0_10px_10px_rgba(0,0,0,.65)]">
+          <span className="pcard-wall pointer-events-none absolute inset-x-0 top-0 h-[60%] mix-blend-screen" aria-hidden />
+          {style === 'vip' && (
+            <span className="absolute bottom-1.5 left-1.5 rounded-md bg-gradient-to-b from-yellow-200 to-amber-500 px-1.5 py-0.5 font-display text-[10px] leading-none tracking-widest text-black shadow">VIP</span>
+          )}
+          {corner}
+        </CarPicture>
+        <div className="flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-2">
+          <Avatar profile={p} src={src} size={36} />
+          <div className="min-w-0 flex-1 leading-tight">
+            <div className="flex items-center gap-1.5">
+              <PlayerName name={p.name} style={p.nameStyle} level={p.level} className="truncate font-display text-sm" />
+              <LevelBadge level={p.level} />
+            </div>
+            <div className="truncate text-[11px] text-white/60">{car.name}</div>
           </div>
-          <div className="truncate text-[11px] text-white/60">{car.name}</div>
         </div>
+        {foot}
       </div>
-      {foot}
-    </div>
+    </Glow>
   );
 }
 
@@ -196,7 +199,7 @@ export function PlayerWindow({ player: p, src, anchor, onClose, extra }: { playe
           <div className="mt-1 text-xs font-black uppercase tracking-wider text-amber-200">★ {t('profile.level', { n: p.level })}</div>
         </div>
         <button onClick={onClose} aria-label={t('common.close')} className="grid h-8 w-8 shrink-0 place-items-center self-start rounded-full bg-black/35 text-sm ring-1 ring-white/15 hover:bg-white/15">
-          ✕
+          <Icon id="close" className="h-4 w-4" />
         </button>
       </div>
       <div className="mt-3 flex items-center gap-2 rounded-2xl bg-black/30 p-2 ring-1 ring-white/10">

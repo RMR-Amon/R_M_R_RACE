@@ -2,8 +2,9 @@
  * The films made with the game itself (scripts/art/film.ts): the intro at the start of the site and the
  * loop of races behind the main menu. Each comes in 1080p with 60 pictures a second and in 720p with 30
  * (VP9 in WebM), and as an MP4 for the browsers without VP9; a still of each is shown where a film
- * cannot play.
+ * cannot play. Every season has a small loop of its weather too, behind its card.
  */
+import type { SeasonId } from '../data/seasons';
 import type { SaveData } from '../store/save';
 
 const INTRO_1080 = new URL('../assets/video/intro-1080.webm', import.meta.url).href;
@@ -14,6 +15,37 @@ const MENU_720 = new URL('../assets/video/menu-720.webm', import.meta.url).href;
 const MENU_MP4 = new URL('../assets/video/menu-720.mp4', import.meta.url).href;
 export const INTRO_STILL = new URL('../assets/video/intro.jpg', import.meta.url).href;
 export const MENU_STILL = new URL('../assets/video/menu.jpg', import.meta.url).href;
+
+const SEASON_FILMS: Record<SeasonId, { webm: string; mp4: string; still: string }> = {
+  winter: {
+    webm: new URL('../assets/video/season-winter.webm', import.meta.url).href,
+    mp4: new URL('../assets/video/season-winter.mp4', import.meta.url).href,
+    still: new URL('../assets/video/season-winter.jpg', import.meta.url).href,
+  },
+  autumn: {
+    webm: new URL('../assets/video/season-autumn.webm', import.meta.url).href,
+    mp4: new URL('../assets/video/season-autumn.mp4', import.meta.url).href,
+    still: new URL('../assets/video/season-autumn.jpg', import.meta.url).href,
+  },
+  spring: {
+    webm: new URL('../assets/video/season-spring.webm', import.meta.url).href,
+    mp4: new URL('../assets/video/season-spring.mp4', import.meta.url).href,
+    still: new URL('../assets/video/season-spring.jpg', import.meta.url).href,
+  },
+  summer: {
+    webm: new URL('../assets/video/season-summer.webm', import.meta.url).href,
+    mp4: new URL('../assets/video/season-summer.mp4', import.meta.url).href,
+    still: new URL('../assets/video/season-summer.jpg', import.meta.url).href,
+  },
+};
+let vp9: boolean | undefined;
+
+/** the loop of a season's weather (640 × 360, 30 pictures a second): the file this browser plays, and its still */
+export function seasonFilm(id: SeasonId) {
+  vp9 ??= document.createElement('video').canPlayType('video/webm; codecs="vp9"') !== '';
+  const f = SEASON_FILMS[id];
+  return { src: vp9 ? f.webm : f.mp4, still: f.still };
+}
 
 type Connection = { saveData?: boolean; effectiveType?: string };
 

@@ -10,6 +10,8 @@ import RaceScreen from './components/RaceScreen';
 import Results from './components/Results';
 import Profile from './components/Profile';
 import Info from './components/Info';
+import Rating, { type RaceWish } from './components/Rating';
+import Training from './components/Training';
 import MultiplayerMenu from './components/multiplayer/MultiplayerMenu';
 import Lobby from './components/multiplayer/Lobby';
 import { exportGarage, useSave, type SaveData } from './store/save';
@@ -28,19 +30,27 @@ import { enterFullscreen, fullscreenSupported, fullscreenUseful } from './fullsc
 import type { MatchInfo, MatchMode } from './net/protocol';
 import type { GameMode, RaceConfig, RaceResult } from './game/types';
 import { HISTORY_MAX, levelOf, xpForRace } from './data/progress';
+import { boardId, improvements, withRuns, type Rec, type Run } from './data/rating';
+import { boardOf, runsOf } from './store/records';
+import { CHAPTER_COINS, EXAM, TRAINING_MAP } from './data/training';
+import { rating } from './net/rating';
 import { preloadAbilityIcons } from './game/combat/icons';
 import { makeRoomForRace, preloadGame } from './components/preload';
 
 // the pictures of the abilities are there when the first race is built
 preloadAbilityIcons();
 
-type Screen = 'menu' | 'garage' | 'setup' | 'story' | 'race' | 'results' | 'mp' | 'lobby' | 'profile' | 'info';
+type Screen = 'menu' | 'garage' | 'setup' | 'story' | 'race' | 'results' | 'mp' | 'lobby' | 'profile' | 'info' | 'rating' | 'training';
 
 /** what the last race gave the profile (shown on the results screen) */
 export interface ProgressGain {
   xp: number;
   /** the level reached, when the race raised it */
   levelUp: number | null;
+  /** results of the race that count for the rating, with the player's best ones before it */
+  runs: { run: Run; old: Rec | null; better: boolean }[];
+  /** the race was the last chapter of the training; the coins for it (0: they were given before) */
+  exam?: number;
 }
 
 /** completes a race setup with the player's car, paint, driver, profile and settings */
@@ -56,6 +66,7 @@ function buildConfig(save: SaveData, setup: RaceSetup, extra: Partial<RaceConfig
     playerName: save.netName.trim() || undefined,
     avatar: save.avatar,
     bindings: save.bindings,
+    recordLap: setup.mode.kind === 'race' ? save.records[boardOf(setup)]?.v : undefined,
     ...extra,
   };
 }
@@ -86,6 +97,24 @@ function storyConfig(save: SaveData, level: StoryLevel): RaceConfig {
   );
 }
 
+/** the training: an easy road without rain, two helpers and a coach; the last chapter is a short race */
+function trainingConfig(save: SaveData, chapter: number): RaceConfig {
+  const exam = chapter === EXAM;
+  return buildConfig(
+    save,
+    {
+      mapId: TRAINING_MAP,
+      theme: getMap(TRAINING_MAP).theme,
+      season: 'summer',
+      mode: { kind: 'race', laps: exam ? 1 : 99 },
+      difficulty: 'easy',
+      opponents: exam ? 3 : 2,
+      items: true,
+    },
+    { training: chapter, intro: false },
+  );
+}
+
 /** LAN match → engine config (the roster carries every player's car, paint and driver) */
 function netConfig(save: SaveData, m: MatchInfo, you: number): RaceConfig {
   const me = m.roster.find((r) => r.id === you) ?? m.roster[0];
@@ -103,6 +132,7 @@ function netConfig(save: SaveData, m: MatchInfo, you: number): RaceConfig {
     intro: false,
     quality: save.quality,
     bindings: save.bindings,
+    recordLap: m.mode === 'race' ? save.records[boardId('race', m.mapId, 'mp')]?.v : undefined,
     net: net.link ?? undefined,
   };
 }
@@ -133,6 +163,8 @@ function netResult(r: ResultsView, you: number): RaceResult {
     distance: Math.round(lastRun.distance),
     finished: r.mode === 'battle' || (mine ? mine.time !== null : false),
     online: true,
+    bestLap: lastRun.bestLap,
+    assisted: lastRun.assisted,
   };
 }
 
@@ -146,6 +178,8 @@ export default function App() {
   const [result, setResult] = useState<RaceResult | null>(null);
   const [passed, setPassed] = useState<boolean | null>(null);
   const [gain, setGain] = useState<ProgressGain | null>(null);
+  /** what the rating asked to drive */
+  const [wish, setWish] = useState<RaceWish | null>(null);
   /** where the profile's back button goes */
   const [profileBack, setProfileBack] = useState<Screen>('menu');
   const [raceKey, setRaceKey] = useState(0);
@@ -160,6 +194,12 @@ export default function App() {
   useEffect(() => {
     net.setPhoto(isOwnPhoto(save.photo) ? ownPhoto() : null);
   }, [save.photo]);
+
+  // new results, or a new name, go to the rating
+  useEffect(() => {
+    rating.sync(save);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [save.records, save.netName, save.avatar, save.photo, save.nameStyle, save.cardStyle, save.glow]);
 
   // a LAN page asked this site for the player's garage (…#rmr-export=<its address>): send the cars
   // bought here back to that page. Only private network addresses are accepted.
@@ -209,6 +249,13 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [idleScreen, save.selectedCar, save.paints, save.quality]);
 
+  /** a chapter of the training is done: coins for the first time (then it says so) */
+  const trained = (chapter: number) => {
+    const first = !saveRef.current.trained.includes(chapter);
+    if (first) update((s) => (s.trained.includes(chapter) ? s : { ...s, trained: [...s.trained, chapter].sort(), coins: s.coins + CHAPTER_COINS }));
+    return first;
+  };
+
   const startRace = (cfg: RaceConfig) => {
     makeRoomForRace();
     audio.init();
@@ -230,7 +277,15 @@ export default function App() {
     const xp = xpForRace({ mode: r.mode.kind, points: score, place: r.playerPlace, total: r.rows.length, finished: r.finished ?? true });
     const before = levelOf(saveRef.current.xp);
     const after = levelOf(saveRef.current.xp + xp);
-    setGain({ xp, levelUp: after > before ? after : null });
+    const runs = config ? runsOf(config, r, !!ok) : [];
+    const better = improvements(saveRef.current.records, runs).map((x) => x.run);
+    setGain({
+      xp,
+      levelUp: after > before ? after : null,
+      runs: runs.map((run) => ({ run, old: saveRef.current.records[run.b] ?? null, better: better.includes(run) })),
+      ...(config?.training === EXAM && r.finished && { exam: trained(EXAM) ? CHAPTER_COINS : 0 }),
+    });
+    rating.forgetPlaces();
     update((s) => {
       const next = {
         ...s,
@@ -240,6 +295,7 @@ export default function App() {
         xp: s.xp + xp,
         distance: s.distance + Math.max(0, Math.round(r.distance ?? 0)),
         hits: s.hits + Math.max(0, mine?.hits ?? 0),
+        records: withRuns(s.records, runs),
         history: [
           {
             at: Date.now(),
@@ -293,6 +349,11 @@ export default function App() {
     if (netView.phase === 'lobby' && screen === 'race' && online) setScreen('lobby');
   }, [netView.phase, screen, online]);
 
+  const openProfile = (from: Screen) => {
+    setProfileBack(from);
+    setScreen('profile');
+  };
+
   const leaveOnline = () => {
     net.leave();
     setConfig(null);
@@ -307,15 +368,17 @@ export default function App() {
         <MainMenu
           save={save}
           update={update}
-          onPlay={() => setScreen('setup')}
+          onPlay={() => {
+            setWish(null);
+            setScreen('setup');
+          }}
           onStory={() => setScreen('story')}
           onGarage={() => setScreen('garage')}
           onMultiplayer={() => setScreen('mp')}
-          onProfile={() => {
-            setProfileBack('menu');
-            setScreen('profile');
-          }}
+          onProfile={() => openProfile('menu')}
           onInfo={() => setScreen('info')}
+          onRating={() => setScreen('rating')}
+          onTraining={() => setScreen('training')}
           onToggleSound={() => update((s) => ({ ...s, muted: !s.muted }))}
         />
       )}
@@ -324,20 +387,34 @@ export default function App() {
       {screen === 'setup' && (
         <Setup
           save={save}
-          onBack={() => setScreen('menu')}
+          wish={wish}
+          onBack={() => setScreen(wish ? 'rating' : 'menu')}
           onGarage={() => setScreen('garage')}
-          onProfile={() => {
-            setProfileBack('setup');
-            setScreen('profile');
-          }}
+          onProfile={() => openProfile('setup')}
           onDifficulty={(d) => update((s) => ({ ...s, difficulty: d }))}
           onStart={(setup) => startRace(buildConfig(save, setup))}
         />
       )}
       {screen === 'info' && <Info save={save} onBack={() => setScreen('menu')} />}
+      {screen === 'training' && <Training save={save} onBack={() => setScreen('menu')} onStart={(n) => startRace(trainingConfig(save, n))} />}
+      {screen === 'rating' && (
+        <Rating
+          save={save}
+          update={update}
+          onBack={() => setScreen('menu')}
+          onStory={() => setScreen('story')}
+          onRace={(w) => {
+            // against other players: their rooms
+            if (w.level === 'mp') return setScreen('mp');
+            if (w.level !== 'any') update((s) => ({ ...s, difficulty: w.level as SaveData['difficulty'] }));
+            setWish(w);
+            setScreen('setup');
+          }}
+        />
+      )}
       {screen === 'profile' && <Profile save={save} update={update} onBack={() => setScreen(profileBack)} />}
-      {screen === 'mp' && <MultiplayerMenu save={save} update={update} onBack={() => setScreen('menu')} onLobby={() => setScreen('lobby')} />}
-      {screen === 'lobby' && <Lobby save={save} update={update} onExit={() => setScreen('mp')} />}
+      {screen === 'mp' && <MultiplayerMenu save={save} update={update} onBack={() => setScreen('menu')} onLobby={() => setScreen('lobby')} onProfile={() => openProfile('mp')} />}
+      {screen === 'lobby' && <Lobby save={save} update={update} onExit={() => setScreen('mp')} onProfile={() => openProfile('lobby')} />}
       {screen === 'race' && config && (
         <RaceScreen
           key={raceKey}
@@ -347,8 +424,14 @@ export default function App() {
           mirrors={save.mirrors}
           onToggleMirrors={() => update((s) => ({ ...s, mirrors: !s.mirrors }))}
           onFinish={finishRace}
-          onExit={online ? leaveOnline : () => setScreen(config.storyLevel ? 'story' : 'menu')}
-          onRestart={() => setRaceKey((k) => k + 1)}
+          onExit={online ? leaveOnline : () => setScreen(config.storyLevel ? 'story' : config.training !== undefined ? 'training' : 'menu')}
+          onRestart={() => {
+            // (the coach does not say it all again)
+            if (config.training !== undefined) setConfig({ ...config, briefed: true });
+            setRaceKey((k) => k + 1);
+          }}
+          onTrained={trained}
+          onExam={() => startRace(trainingConfig(saveRef.current, EXAM))}
           touchControls={save.touchControls}
           onTouchControls={(m) => update((s) => ({ ...s, touchControls: m }))}
         />
@@ -356,6 +439,7 @@ export default function App() {
       {screen === 'results' && result && config && (
         <Results
           result={result}
+          config={config}
           gain={gain}
           totalCoins={save.coins}
           passed={passed}
@@ -366,7 +450,7 @@ export default function App() {
                   net.backToLobby();
                   setScreen('lobby');
                 }
-              : () => startRace({ ...config, intro: false })
+              : () => startRace({ ...config, intro: false, briefed: config.training !== undefined })
           }
           onNext={nextLevelFor(result, passed, save)}
           onStory={config.storyLevel ? () => setScreen('story') : null}

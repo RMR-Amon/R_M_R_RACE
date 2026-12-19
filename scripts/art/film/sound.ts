@@ -615,8 +615,21 @@ function score(desk: Desk) {
     pad(desk, t + 0.1, c6, ['D5', 'A5'], 0.012, 6000);
   }
 
-  // black, silence, then the title
-  reverseSwell(desk, F.logoShot - 0.15, F.logo, 1.2);
+  // black, silence, then the logo flies together (components/logoGL.ts): every part is heard where it
+  // comes from and lands, a pulse drives it on, a swell grows into the title
+  {
+    const side = { r1: -0.6, m: 0, r2: 0.6, flags: 0.25, marks: 0 } as const;
+    const from = { r1: -1, m: 0, r2: 1, flags: 0.7, marks: -0.3 } as const;
+    const size = { r1: 0.45, m: 0.55, r2: 0.45, flags: 0.22, marks: 0.28 } as const;
+    for (const id of Object.keys(F.lands) as (keyof typeof F.lands)[]) {
+      const at = F.lands[id];
+      whoosh(desk, at, id === 'flags' || id === 'marks' ? 0.3 : 0.5, from[id], side[id], id === 'flags' || id === 'marks' ? 0.45 : 0.75);
+      hit(desk, at, size[id], side[id]);
+    }
+    const t0 = F.lands.r1;
+    for (let t = t0, i = 0; t < F.logo - 0.01; t += eighth, i++) bass(desk, t, hz('D2') * (i % 2 ? 2 : 1), 0.25 + (0.7 * (t - t0)) / (F.logo - t0), 0.16);
+  }
+  reverseSwell(desk, F.logo - 1.2, F.logo, 1.1);
   braam(desk, F.logo);
   shimmer(desk, F.logo + 0.05, F.logo + 1.6);
 
