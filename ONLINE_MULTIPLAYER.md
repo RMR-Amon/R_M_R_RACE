@@ -9,8 +9,9 @@
 ## Как это устроено
 
 ```
-браузер (Netlify) ──wss /matchmaking──▶ Worker ──▶ Matchmaker   (один объект: очередь, коды, счётчик онлайн)
-        └─────────wss /room/<id>──────▶ Worker ──▶ GameRoom     (свой объект у каждой комнаты: лобби, гонка, итоги)
+браузер (Netlify) ──wss /matchmaking──▶ Worker ──▶ Matchmaker   (один объект: очередь, коды, счётчик онлайн, список комнат)
+        ├─────────wss /room/<id>──────▶ Worker ──▶ GameRoom     (свой объект у каждой комнаты: лобби, гонка, итоги)
+        └─────────https /rating…──────▶ Worker ──▶ Rating       (один объект: мировой рейтинг, с версии 2.3)
 ```
 
 | Часть | Файл |
@@ -18,6 +19,7 @@
 | Вход: проверка источника, лимиты, маршруты | `cloudflare/src/index.ts` |
 | Очередь Quick Play, приватные комнаты, «один игрок — одна комната» | `cloudflare/src/matchmaker.ts` |
 | Лобби, старт, гонка, переподключение, хранение в SQLite | `cloudflare/src/gameRoom.ts` |
+| Мировой рейтинг: списки, места, приём результатов | `cloudflare/src/rating.ts`; клиент — `src/net/rating.ts` |
 | Настройки и общие функции | `cloudflare/src/env.ts`, `cloudflare/wrangler.toml` |
 | Судья гонки (общий с LAN-сервером) | `server/match.ts` |
 | Клиент: адрес сервера, подбор, приглашения | `src/net/online.ts` |
@@ -73,18 +75,20 @@
    cd cloudflare
    npx wrangler login
    ```
-4. Опубликовать. Миграция SQLite (`v1`) применится сама; при первом запуске Wrangler попросит выбрать поддомен `workers.dev`:
+4. Опубликовать. Миграции SQLite применятся сами: `v1` (подбор и комнаты) и `v2` (рейтинг, с версии 2.3). При первом запуске Wrangler попросит выбрать поддомен `workers.dev`:
    ```bash
    npm run deploy
    ```
 5. Скопировать показанный адрес вида `https://rmr-race-online.ИМЯ.workers.dev` (сейчас: `https://rmr-race-online.rmr-race-online.workers.dev`) и открыть `…/health` — должно быть `"ok":true`.
 6. Записать этот адрес в `VITE_MULTIPLAYER_URL` в `netlify.toml` (раздел `[build.environment]`) или в Netlify → Site configuration → Environment variables (переменная в Netlify важнее файла).
 7. Отправить изменения в `master` (или Netlify → Deploys → Trigger deploy → **Clear cache and deploy site**).
-8. Проверить: сайт → Мультиплеер → вверху «Онлайн: 1». В DevTools → Network → WS видно соединение `wss://…/matchmaking` со статусом 101.
+8. Проверить: сайт → Мультиплеер → вверху «Онлайн: 1». В DevTools → Network → WS видно соединение `wss://…/matchmaking` со статусом 101. Сайт → Рейтинг → «Общий» открывается без надписи «Рейтинг сейчас недоступен».
 
 Если домен сайта другой, добавьте его в `ALLOWED_ORIGINS` в `cloudflare/wrangler.toml` и опубликуйте Worker снова.
 
 **Обновления.** Сайт обновляется сам при пуше в `master`, Worker — командой `npm run online:deploy`. Если изменились сообщения, трассы или машины, увеличьте `ONLINE_PROTOCOL` в `src/net/config.ts` и опубликуйте и Worker, и сайт: старые страницы получат «обнови страницу».
+
+Новые возможности сервера появляются только после публикации Worker, даже если протокол не менялся. Сайт новее Worker сам прячет то, чего сервер не умеет: список комнат и выбор числа игроков. А рейтинг пишет «Рейтинг сейчас недоступен». Так было 19 декабря 2026 года: сайт уже был на 2.3, а Worker ещё на 2.1.
 
 ## Локальная разработка
 
