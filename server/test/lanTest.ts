@@ -558,6 +558,14 @@ async function testCombat(srv: RunningServer) {
     }
   })();
   const gap = () => lanes[1].d - lanes[0].d; // > 0: the guest is ahead
+  /** whether `b` is straight ahead of `a`, in the line of a straight shot (well inside its hit radius) */
+  const inLine = (a: { x: number; z: number; heading: number }, b: { x: number; z: number }) => {
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const along = dx * Math.sin(a.heading) + dz * Math.cos(a.heading);
+    const side = dx * Math.cos(a.heading) - dz * Math.sin(a.heading);
+    return along > 8 && along < 45 && Math.abs(side) < 0.8;
+  };
   const hitsOn = (b: Bot, from: number, pred: (e: CombatEvent) => boolean) => b.events(from).filter((e) => e.type === 'hit' && pred(e));
   let seq = 0;
   try {
@@ -652,6 +660,8 @@ async function testCombat(srv: RunningServer) {
       }
       lanes[1].speed = lanes[0].speed;
       await sleep(400);
+      // a bolt flies straight: on a bend it passes the car ahead. It is fired when that car is in its line
+      if (attack === 'bolt') await until(() => inLine(host.s, guest.s), 20000);
       const slot = host.combat(host.id)!.slots.findIndex((x) => x?.ability === attack);
       const hpBefore = guest.combat(guest.id)!.hp;
       const scoreBefore = host.combat(host.id)!.score;

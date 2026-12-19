@@ -47,7 +47,7 @@ export class World {
   /** 0 … 1: how much of the sky is open above the player (0 in a tunnel) */
   open = 1;
   private u!: WorldUniforms;
-  private sky!: Sky;
+  private readonly sky: Sky;
   private land!: Land;
   private mats!: Materials;
   private walls!: WallTextures;
@@ -79,6 +79,17 @@ export class World {
     private readonly cars: number,
   ) {
     this.style = styleOf(place, season);
+    this.sky = new Sky(this.style, quality === 'high' ? 1024 : 512, map.seed);
+  }
+
+  /** whether the sun casts the shadows of the cars */
+  get shadows() {
+    return !this.style.night && this.style.sunPower > 0.3;
+  }
+
+  /** starts making the shaders of the sky before anything is built: `painting` needs them first */
+  warmSky(renderer: THREE.WebGLRenderer, pmrem: THREE.PMREMGenerator) {
+    this.sky.warm(renderer, pmrem);
   }
 
   /** builds everything that stands still; afterwards `paint` draws the sky and the light */
@@ -167,7 +178,6 @@ export class World {
     for (const m of this.flora.group.children as THREE.Mesh[]) m.layers.set(1);
     this.group.add(this.flora.group, ...this.barriers, ...this.gates, ...builder.extra);
     yield;
-    this.sky = new Sky(style, quality === 'high' ? 1024 : 512, map.seed);
     this.u.tSky.value = this.sky.texture;
     this.group.add(this.sky.group);
     this.weather = new WeatherFx(style, this.u, amount * (mobile ? 0.6 : 1));
@@ -183,7 +193,7 @@ export class World {
     // ---- light for the cars
     const sun = (this.sun = new THREE.DirectionalLight(style.night ? '#e6e9ff' : style.sun, style.sunPower * Math.PI));
     const sh = sun.shadow;
-    sun.castShadow = !style.night && style.sunPower > 0.3;
+    sun.castShadow = this.shadows;
     sh.mapSize.setScalar(quality === 'low' ? 768 : 1024);
     const c = sh.camera;
     c.left = c.bottom = -SHADOW_HALF;

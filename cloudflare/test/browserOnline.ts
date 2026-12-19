@@ -244,7 +244,7 @@ async function main() {
     await A.waitFor(`!!${CODE}`, 10000, 'room code');
     const aliceRoom = `document.querySelector('[data-room="Alice\\'s room"]')`;
     await B.waitFor(`!!${aliceRoom}`, 8000, 'the open room in the list');
-    check('an open room is in the list: host, places, map, mode', await B.eval<boolean>(`/Alice/.test(${aliceRoom}.textContent) && /1\/6/.test(${aliceRoom}.textContent) && /Race/.test(${aliceRoom}.textContent)`));
+    check('an open room is in the list: host, places, map, mode', await B.eval<boolean>(`/Alice/.test(${aliceRoom}.textContent) && /1\\/6/.test(${aliceRoom}.textContent) && /Race/.test(${aliceRoom}.textContent)`));
     await B.shot('o6a-rooms.png');
     await B.click('Join', aliceRoom);
     await B.waitText("I'm ready", 10000);

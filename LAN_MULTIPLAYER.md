@@ -19,7 +19,7 @@ npm start
 Команда проверяет Node.js, зависимости и файлы, собирает игру, запускает сервер и **проверяет его на деле**: HTTP, WebSocket, LAN-адрес и UDP. Пример вывода (адрес определяется автоматически):
 
 ```
-  R_M_R LAN SERVER  v2.3.0
+  R_M_R LAN SERVER  v2.3.1
 
   Status:     RUNNING
 
@@ -204,6 +204,8 @@ npm run desktop:e2e    # необязательная Desktop-сборка
 Прогон версии 2.2.0 (16 декабря 2026, тот же компьютер): typecheck ✔, test:rules 224/224, test:lan 138/138, test:scale 75/75, build ✔, test:browser 48/48, test:browser:scale 19/19, test:gamepad 8/8, desktop:e2e 21/21, test:online 119/119, test:online:browser 37/37. Подробности и что не проверено — [docs/REPORT_2.2.md](docs/REPORT_2.2.md).
 
 Прогон версии 2.3.0 (18 декабря 2026, тот же компьютер): typecheck ✔, test:rules 265/265, test:lan 159/159, test:scale 75/75, build ✔, test:gamepad 8/8, test:training 11/11, test:online 177/177. test:browser, test:browser:scale, test:online:browser и desktop:e2e нашли ошибку окна настроек комнаты; после её исправления ещё не перезапускались. Подробности и что не проверено — [docs/REPORT_2.3.md](docs/REPORT_2.3.md).
+
+Прогон версии 2.3.1 (19 декабря 2026, тот же компьютер): typecheck ✔, build ✔, test:rules 265/265, test:lan 159/159, test:scale 75/75, test:training 11/11, test:browser 50/50, test:browser:scale 19/19, test:gamepad 8/8, test:online 177/177, test:online:browser 38/38, desktop:e2e 21/21. `test:lan` и `test:online:browser` прошли во втором прогоне. Перед ним исправлены две ошибки в самих тестах. Что это были за ошибки — в [docs/REPORT_2.3.md](docs/REPORT_2.3.md), раздел «Проверки».
 
 | Игроков | Вход всех | CPU сервера | Задержка цикла p99 | Вниз на игрока | Вверх на игрока | Обновлений каждой чужой машины |
 |---|---|---|---|---|---|---|

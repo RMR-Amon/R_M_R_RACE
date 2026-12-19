@@ -317,86 +317,100 @@ Cloth boot(vec3 p) {
   return c;
 }
 
+Cloth hoodCloth(vec3 p) {
+  float a = atan(p.x, p.z - 0.04);
+  return Cloth(PALE * 0.9, 0.9, 0.0, 0.0005 * cos(a * 95.0) * fine(0.004) + 0.001 * (noise(p * 60.0) - 0.5));
+}
+
+Cloth beltCloth(vec3 p) {
+  float tape = cos(p.y * 900.0) * cos((atan(p.x, p.z)) * 420.0);
+  float buckle = max(abs(p.x) - 0.026, abs(p.y - 1.018) - 0.021);
+  float b = in_(-buckle) * step(0.0, p.z);
+  Cloth c = Cloth(INK * 1.6, 0.7, 0.0, 0.0003 * tape * fine(0.005) * (1.0 - b));
+  c.color = mix(c.color, STEEL, b);
+  c.rough = mix(c.rough, 0.32, b);
+  c.metal = b;
+  c.h += 0.002 * smoothstep(0.0015, -0.0015, buckle) * step(0.0, p.z);
+  return c;
+}
+
+Cloth strapCloth(vec3 p) {
+  // webbing: ribs across, thicker edges sewn along both sides
+  float e = abs(vInfo.z / 255.0 - 0.5) * 2.0, near = fine(0.0016);
+  float ribs = sin((p.y + p.z) * 3600.0);
+  Cloth c = Cloth(uBelt * (0.72 + 0.10 * ribs * near), 0.62, 0.0, 0.00012 * ribs * near);
+  float hem = smoothstep(0.80, 0.86, e);
+  c.h += 0.0005 * hem;
+  c.color *= 1.0 - 0.35 * bump(e - 0.79, 0.035);
+  // a pale thread along the middle of each edge
+  c.color = mix(c.color, uBelt * 0.5 + 0.12, 0.6 * bump(e - 0.91, 0.02) * near);
+  return c;
+}
+
+Cloth carbonCloth(vec3 p) {
+  vec2 w = vec2(p.x + p.z, p.y + p.z * 0.4) * 420.0;
+  float over = step(0.5, fract((floor(w.x) + floor(w.y)) * 0.5)) * fine(0.0035);
+  return Cloth(vec3(0.016 + 0.016 * over), 0.34, 0.3, 0.0);
+}
+
+Cloth knitCloth(vec3 p) {
+  // knitted: rows of loops, two stripes near the ends of every turn
+  float u = vInfo.z / 255.0, v = vInfo.w / 255.0, near = fine(0.004);
+  vec2 g = vec2(u * 26.0, (p.y * 1.3 + p.z) * 260.0);
+  float loops = abs(sin(g.x * 3.14159)) * (0.65 + 0.35 * sin(g.y * 2.0 + 3.14159 * floor(g.x)));
+  float stripe = in_(0.04 - abs(v - 0.86)) + in_(0.04 - abs(v - 0.70));
+  vec3 other = dot(uAccent, vec3(0.3, 0.6, 0.1)) > 0.35 ? uSuit * 0.8 : PALE;
+  vec3 col = mix(uAccent * 0.78, other, min(1.0, stripe));
+  return Cloth(col * mix(0.86, 0.62 + 0.42 * loops, near), 0.94, 0.0, 0.0012 * loops * near);
+}
+
+Cloth capCloth(vec3 p, int kind) {
+  // a cap of six sewn pieces, the name on its front; rows of stitches along the brim
+  vec3 second = uAccent * 0.8;
+  vec3 other = dot(uAccent, vec3(0.3, 0.6, 0.1)) > 0.35 ? INK : PALE;
+  float st = fine(0.0016);
+  Cloth c = Cloth(second, 0.85, 0.0, 0.0);
+  if (kind == 13) {
+    float d = length(vec2(p.x * 0.92, p.z - 0.075));
+    c.color = mix(uSuit * 0.8, second * 0.6, dot(uSuit - uAccent, uSuit - uAccent) < 0.01 ? 1.0 : 0.0);
+    float row = fract(d / 0.0085) - 0.5;
+    c.h -= 0.0004 * bump(row * 0.0085, 0.0009) * st;
+    c.color *= 1.0 - 0.2 * bump(row * 0.0085, 0.0007) * st;
+  } else {
+    float a = atan(p.x, p.z - 0.048), part = 1.0471976;
+    float r = length(vec2(p.x, p.z - 0.048));
+    float e = (abs(fract(a / part) - 0.5) - 0.5) * part * r;
+    seam(c, e, st);
+    // holes for the air, the button on top
+    vec2 hole = vec2((fract(a / part) - 0.5) * part * r, p.y - 1.762);
+    float o = length(hole) - 0.0022;
+    c.color = mix(c.color, c.color * 0.35, in_(-o));
+    c.h += 0.0004 * bump(o - 0.0008, 0.0008) * st;
+    if (p.z > 0.06) c.color = mix(c.color, other, mark(p.xy, vec2(0.0, 1.728), 0.072));
+    c.color = mix(c.color, uSuit * 0.8, in_(0.0085 - r) * step(1.77, p.y));
+  }
+  float twill = sin((p.x + p.y) * 4200.0) * sin((p.x - p.y + p.z) * 4200.0);
+  c.h += 0.00006 * twill * fine(0.0015);
+  return c;
+}
+
+// one way out: with a return in every branch the compiler of Direct3D cannot tell that the result is always set
 Cloth cloth(vec3 p) {
   int kind = int(vInfo.x + 0.5);
-  if (kind == 0) return suit(p);
-  if (kind == 1) return glove(p);
-  if (kind == 2) return boot(p);
-  if (kind == 3) {
-    float a = atan(p.x, p.z - 0.04);
-    return Cloth(PALE * 0.9, 0.9, 0.0, 0.0005 * cos(a * 95.0) * fine(0.004) + 0.001 * (noise(p * 60.0) - 0.5));
-  }
-  if (kind == 4) {
-    float tape = cos(p.y * 900.0) * cos((atan(p.x, p.z)) * 420.0);
-    float buckle = max(abs(p.x) - 0.026, abs(p.y - 1.018) - 0.021);
-    float b = in_(-buckle) * step(0.0, p.z);
-    Cloth c = Cloth(INK * 1.6, 0.7, 0.0, 0.0003 * tape * fine(0.005) * (1.0 - b));
-    c.color = mix(c.color, STEEL, b);
-    c.rough = mix(c.rough, 0.32, b);
-    c.metal = b;
-    c.h += 0.002 * smoothstep(0.0015, -0.0015, buckle) * step(0.0, p.z);
-    return c;
-  }
-  if (kind == 6) {
-    // webbing: ribs across, thicker edges sewn along both sides
-    float e = abs(vInfo.z / 255.0 - 0.5) * 2.0, near = fine(0.0016);
-    float ribs = sin((p.y + p.z) * 3600.0);
-    Cloth c = Cloth(uBelt * (0.72 + 0.10 * ribs * near), 0.62, 0.0, 0.00012 * ribs * near);
-    float hem = smoothstep(0.80, 0.86, e);
-    c.h += 0.0005 * hem;
-    c.color *= 1.0 - 0.35 * bump(e - 0.79, 0.035);
-    // a pale thread along the middle of each edge
-    c.color = mix(c.color, uBelt * 0.5 + 0.12, 0.6 * bump(e - 0.91, 0.02) * near);
-    return c;
-  }
-  if (kind == 7) {
-    vec2 w = vec2(p.x + p.z, p.y + p.z * 0.4) * 420.0;
-    float over = step(0.5, fract((floor(w.x) + floor(w.y)) * 0.5)) * fine(0.0035);
-    return Cloth(vec3(0.016 + 0.016 * over), 0.34, 0.3, 0.0);
-  }
-  if (kind == 8) {
-    // knitted: rows of loops, two stripes near the ends of every turn
-    float u = vInfo.z / 255.0, v = vInfo.w / 255.0, near = fine(0.004);
-    vec2 g = vec2(u * 26.0, (p.y * 1.3 + p.z) * 260.0);
-    float loops = abs(sin(g.x * 3.14159)) * (0.65 + 0.35 * sin(g.y * 2.0 + 3.14159 * floor(g.x)));
-    float stripe = in_(0.04 - abs(v - 0.86)) + in_(0.04 - abs(v - 0.70));
-    vec3 other = dot(uAccent, vec3(0.3, 0.6, 0.1)) > 0.35 ? uSuit * 0.8 : PALE;
-    vec3 col = mix(uAccent * 0.78, other, min(1.0, stripe));
-    return Cloth(col * mix(0.86, 0.62 + 0.42 * loops, near), 0.94, 0.0, 0.0012 * loops * near);
-  }
-  if (kind == 12 || kind == 13) {
-    // a cap of six sewn pieces, the name on its front; rows of stitches along the brim
-    vec3 second = uAccent * 0.8;
-    vec3 other = dot(uAccent, vec3(0.3, 0.6, 0.1)) > 0.35 ? INK : PALE;
-    float st = fine(0.0016);
-    Cloth c = Cloth(second, 0.85, 0.0, 0.0);
-    if (kind == 13) {
-      float d = length(vec2(p.x * 0.92, p.z - 0.075));
-      c.color = mix(uSuit * 0.8, second * 0.6, dot(uSuit - uAccent, uSuit - uAccent) < 0.01 ? 1.0 : 0.0);
-      float row = fract(d / 0.0085) - 0.5;
-      c.h -= 0.0004 * bump(row * 0.0085, 0.0009) * st;
-      c.color *= 1.0 - 0.2 * bump(row * 0.0085, 0.0007) * st;
-    } else {
-      float a = atan(p.x, p.z - 0.048), part = 1.0471976;
-      float r = length(vec2(p.x, p.z - 0.048));
-      float e = (abs(fract(a / part) - 0.5) - 0.5) * part * r;
-      seam(c, e, st);
-      // holes for the air, the button on top
-      vec2 hole = vec2((fract(a / part) - 0.5) * part * r, p.y - 1.762);
-      float o = length(hole) - 0.0022;
-      c.color = mix(c.color, c.color * 0.35, in_(-o));
-      c.h += 0.0004 * bump(o - 0.0008, 0.0008) * st;
-      if (p.z > 0.06) c.color = mix(c.color, other, mark(p.xy, vec2(0.0, 1.728), 0.072));
-      c.color = mix(c.color, uSuit * 0.8, in_(0.0085 - r) * step(1.77, p.y));
-    }
-    float twill = sin((p.x + p.y) * 4200.0) * sin((p.x - p.y + p.z) * 4200.0);
-    c.h += 0.00006 * twill * fine(0.0015);
-    return c;
-  }
-  if (kind == 9) return Cloth(STEEL, 0.3, 1.0, 0.0);
-  if (kind == 10) return Cloth(vec3(0.95, 0.62, 0.18), 0.2, 1.0, 0.0);
-  if (kind == 11) return Cloth(vec3(0.62, 0.016, 0.016), 0.4, 0.0, 0.0);
-  return Cloth(vPlain, vInfo.z / 255.0, vInfo.w / 255.0, 0.0);
+  Cloth c = Cloth(vPlain, vInfo.z / 255.0, vInfo.w / 255.0, 0.0);
+  if (kind == 0) c = suit(p);
+  else if (kind == 1) c = glove(p);
+  else if (kind == 2) c = boot(p);
+  else if (kind == 3) c = hoodCloth(p);
+  else if (kind == 4) c = beltCloth(p);
+  else if (kind == 6) c = strapCloth(p);
+  else if (kind == 7) c = carbonCloth(p);
+  else if (kind == 8) c = knitCloth(p);
+  else if (kind == 12 || kind == 13) c = capCloth(p, kind);
+  else if (kind == 9) c = Cloth(STEEL, 0.3, 1.0, 0.0);
+  else if (kind == 10) c = Cloth(vec3(0.95, 0.62, 0.18), 0.2, 1.0, 0.0);
+  else if (kind == 11) c = Cloth(vec3(0.62, 0.016, 0.016), 0.4, 0.0, 0.0);
+  return c;
 }
 
 `;

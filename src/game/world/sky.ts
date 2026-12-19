@@ -21,6 +21,7 @@ const PAINT = /* glsl */ `
 varying vec3 vDir;
 uniform vec3 uTop, uHigh, uLow, uUnder, uGlow, uCloudLight, uCloudDark, uCity, uSunDir, uDisc;
 uniform float uClouds, uGlowPower, uAurora, uMoon, uSeed;
+uniform int uOctaves;
 
 float hash(vec2 p) {
   vec3 q = fract(vec3(p.xyx) * 0.1031);
@@ -32,7 +33,20 @@ float noise(vec2 p) {
   f = f * f * (3.0 - 2.0 * f);
   return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
 }
+// The clouds take six of these. A loop of a fixed length is written out by Direct3D, every call over again:
+// the sky took 0.8 to 1.2 s to compile, and the race waited for it. With its length from a uniform it stays a
+// loop, a quarter of that, and the picture is the same to the bit. (The northern lights keep the fixed one:
+// as a loop their noise came out different in single pixels.)
 float fbm(vec2 p) {
+  float v = 0.0, a = 0.5;
+  for (int i = 0; i < uOctaves; i++) {
+    v += a * noise(p);
+    p = mat2(1.6, 1.2, -1.2, 1.6) * p + 7.3;
+    a *= 0.5;
+  }
+  return v;
+}
+float fbmFixed(vec2 p) {
   float v = 0.0, a = 0.5;
   for (int i = 0; i < 7; i++) {
     v += a * noise(p);
@@ -65,7 +79,7 @@ void main() {
   // northern lights
   if (uAurora > 0.0) {
     vec2 q = d.xz / (up + 0.22);
-    float band = fbm(q * vec2(0.8, 0.35) + 4.0) * 5.0 + q.y * 1.1;
+    float band = fbmFixed(q * vec2(0.8, 0.35) + 4.0) * 5.0 + q.y * 1.1;
     float curtain = pow(0.5 + 0.5 * sin(band * 2.2), 6.0);
     float rays = 0.55 + 0.45 * noise(vec2(band * 7.0 + q.x * 9.0, 2.0));
     float where = smoothstep(0.12, 0.35, up) * (1.0 - smoothstep(0.55, 0.9, up));
@@ -219,6 +233,7 @@ export class Sky {
         uAurora: { value: s.aurora ? 0.5 : 0 },
         uMoon: { value: style.night && s.clouds < 0.9 ? 1 : 0 },
         uSeed: { value: (seed % 37) * 1.73 },
+        uOctaves: { value: 7 },
       },
     });
     this.show = new THREE.ShaderMaterial({ vertexShader: SHOW_VERT, fragmentShader: SHOW_FRAG, side: THREE.BackSide, depthWrite: false, depthFunc: THREE.LessEqualDepth, uniforms: { tSky: { value: this.rt.texture }, uFlash: { value: 0 } } });
@@ -300,15 +315,33 @@ export class Sky {
     }
   }
 
+  /** what the sky is painted from */
+  private dome: THREE.Scene | null = null;
+  private domeScene() {
+    if (!this.dome) {
+      const dome = new THREE.Mesh(this.box, this.painter);
+      dome.frustumCulled = false;
+      this.dome = new THREE.Scene().add(dome);
+    }
+    return this.dome;
+  }
+
+  /** the shaders of `paint`, being made (see `warm`) */
+  private making: Promise<void> | null = null;
+
+  /** starts making the shaders that `paint` needs, long before it: they take a weak computer a second */
+  warm(renderer: THREE.WebGLRenderer, pmrem: THREE.PMREMGenerator) {
+    this.making ??= reflectionShaders(renderer, pmrem, this.lightScene, [this.domeScene()]);
+  }
+
   /** paints the sky (again after the graphics chip was lost) and what the cars reflect. `later`: the page goes on meanwhile */
   *paint(renderer: THREE.WebGLRenderer, pmrem: THREE.PMREMGenerator, later: boolean): Making<THREE.Texture> {
-    const scene = new THREE.Scene();
-    const dome = new THREE.Mesh(this.box, this.painter);
-    dome.frustumCulled = false;
-    scene.add(dome);
+    const scene = this.domeScene();
     const cam = new THREE.CubeCamera(0.1, 10, this.rt);
     if (later) {
-      yield reflectionShaders(renderer, pmrem, this.lightScene, [scene]);
+      const ready = this.making ?? reflectionShaders(renderer, pmrem, this.lightScene, [scene]);
+      this.making = null;
+      yield ready;
       yield* firstUse(renderer);
     }
     yield* faces(renderer, cam, scene, later);

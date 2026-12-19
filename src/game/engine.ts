@@ -10,7 +10,7 @@ import { lapText } from '../data/rating';
 import { t, type TKey } from '../i18n';
 import { EARSHOT, ExhaustPops, Gearbox, OTHERS, audio, characterOf } from './audio';
 import { buildCar, setDetail, type CarModel } from './carModel';
-import { buildDriver, freeDrivers, helmetPoint, loadDrivers, seatDriver, type DriverModel } from './driver';
+import { buildDriver, driverShaders, freeDrivers, helmetPoint, loadDrivers, seatDriver, type DriverModel } from './driver';
 import { STRIDE } from './figure/moves';
 import { PostFX, sceneTarget } from './post';
 import { compiled, compiling, firstUse, shadowShader } from './shaders';
@@ -319,6 +319,18 @@ const LOAD_SLICE = 22;
 /** a device that is still loading after this time (ms) works in longer goes: there the frames in between cost too much */
 const LOAD_SLOW = 2500;
 
+/**
+ * Stands in for the reflections of the sky while they are being made: a shader made with it is the one the
+ * race uses with the real ones, three.js asks only how large they are. (`pmrem.fromScene` in world/sky.ts
+ * makes them 256 points a side: a picture of 768 × 1024.)
+ */
+const SKY_STAND_IN = (() => {
+  const t = new THREE.Texture();
+  t.mapping = THREE.CubeUVReflectionMapping;
+  t.image = { width: 768, height: 1024 };
+  return t;
+})();
+
 const isTouch = () => typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
 
 export class Game {
@@ -586,11 +598,17 @@ export class Game {
     this.share = 0.05;
     yield;
     this.scenery = new World(this.scene, this.track, map, place, season, q, mobile, cast.length);
+    if (live) {
+      // what takes longest to make starts first, while the world is built: the shaders of the sky, then the drivers'
+      this.scenery.warmSky(this.renderer, this.pmrem);
+      yield* this.headStart();
+    }
     for (const s of this.scenery.build()) {
       this.share += (0.5 - this.share) * 0.02;
       yield s;
     }
     this.share = 0.5;
+    if (live) yield* this.worldAhead();
     for (const s of this.scenery.painting(this.renderer, this.pmrem, live)) {
       this.share += (0.75 - this.share) * 0.01;
       yield s;
@@ -677,6 +695,8 @@ export class Game {
     if (live) {
       yield* compiling(this.renderer, this.scene, this.camera, this.scene, this.post.target);
       yield Promise.all([this.warmShaders(), this.post.warm()]);
+      this.early?.dispose();
+      this.early = null;
       yield this.scenery.litUp;
       this.share = 0.95;
       yield* firstUse(this.renderer);
@@ -763,6 +783,56 @@ export class Game {
   /** what hands the shapes of the cars to the chip while the race is built */
   private plain: THREE.MeshBasicMaterial | null = null;
 
+  /** what wears the drivers' materials while their shaders are made ahead (see headStart) */
+  private early: { group: THREE.Group; dispose(): void } | null = null;
+
+  /**
+   * The shaders that take longest to make, those of the drivers (the suit's over a second each on some
+   * computers), start before the world is built, long before the drivers are there: by the time the race
+   * is ready, so are they, and the drivers use them. A shader depends on what lights the scene has and on
+   * the size of the sky's reflections: they are made for a scene that has these as the race will.
+   */
+  private *headStart(): Steps {
+    const early = driverShaders(this.cfg.driver, !!this.cfg.intro && !this.net);
+    if (!early) return;
+    this.early = early;
+    const r = this.renderer;
+    const lit = new THREE.Scene();
+    const sun = new THREE.DirectionalLight();
+    sun.castShadow = this.scenery.shadows;
+    lit.add(sun);
+    lit.environment = SKY_STAND_IN;
+    // into the kind of picture the race is drawn into: with its tone mapping
+    const target = sceneTarget(1);
+    for (const part of early.group.children) {
+      const before = r.getRenderTarget();
+      r.setRenderTarget(target);
+      r.compile(part, this.camera, lit);
+      r.setRenderTarget(before);
+      yield;
+    }
+    target.dispose();
+    sun.dispose();
+  }
+
+  /** the shaders of the world start as soon as it is built, while the sky and the light are painted */
+  private *worldAhead(): Steps {
+    const r = this.renderer;
+    const target = sceneTarget(1);
+    for (const part of [...this.scenery.group.children]) {
+      // (the sky's reflections come with the painting: until then, their stand-in)
+      const env = this.scene.environment;
+      const before = r.getRenderTarget();
+      this.scene.environment = env ?? SKY_STAND_IN;
+      r.setRenderTarget(target);
+      r.compile(part, this.camera, this.scene);
+      r.setRenderTarget(before);
+      this.scene.environment = env;
+      yield;
+    }
+    target.dispose();
+  }
+
   /**
    * Hands the shapes of a car to the graphics chip: the first picture would otherwise bring those of all
    * cars at once. They are drawn plainly into a tiny picture nobody sees, once the program for it is
@@ -785,6 +855,9 @@ export class Game {
     const prev = r.getRenderTarget();
     r.setRenderTarget(tiny);
     const ready = compiled(r, scene, this.camera);
+    // the car's own shaders start now as well: the race waits for them at the end (see warmShaders)
+    r.setRenderTarget(this.post.target);
+    r.compile(root, this.camera, this.scene);
     r.setRenderTarget(prev);
     yield ready;
     if (!this.gone) {
@@ -1257,6 +1330,7 @@ export class Game {
     (this.post as PostFX | undefined)?.dispose();
     for (const t of this.mirrorTargets.values()) t.dispose();
     for (const r of this.racers) r.driver.dispose();
+    this.early?.dispose();
     freeDrivers();
     (this.scenery as World | undefined)?.dispose();
     this.pmrem.dispose();

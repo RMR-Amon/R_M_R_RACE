@@ -126,6 +126,43 @@ export function loadDrivers(faces: DriverLook[] = [], low = false): Promise<unkn
   return Promise.all([loadFigure(), inPieces(prepareHelmet(low)), ...faces.map((l) => loadFace(l, cutOf(l, low)))]);
 }
 
+/**
+ * The materials a race dresses `look`'s driver in, on things without shape: compiled while the race is still
+ * being built (see `headStart` in engine.ts), so that the drivers find their shaders made. Those of the suit
+ * take some computers over a second each. `walking`: the race opens with the drivers walking to their cars.
+ * Null while the figure is not loaded.
+ */
+export function driverShaders(look: DriverLook, walking: boolean): { group: THREE.Group; dispose(): void } | null {
+  const d = figure();
+  if (!d) return null;
+  const none = new THREE.BufferGeometry();
+  const cloth = clothMaterial(d, look);
+  const mats: THREE.Material[] = [cloth, helmetMaterial(look), visorMaterial(look)];
+  const group = new THREE.Group();
+  // in the seat, and what is worn on the head or on the helmet: rigid
+  for (const m of mats) group.add(new THREE.Mesh(none, m));
+  if (walking) {
+    // on foot: on the bones
+    const bare = [faceMaterial(look), browMaterial(look)];
+    mats.push(...bare);
+    for (const m of [cloth, ...bare]) group.add(new THREE.SkinnedMesh(none, m));
+    const cut = cutOf(look, false);
+    if (cut !== 'buzz') {
+      const has = (a: Accessory) => look.accessories.includes(a);
+      const hair = hairMaterial(look, cut, has('cap') ? 'cap' : has('crown') ? 'crown' : null);
+      mats.push(hair);
+      group.add(new THREE.Mesh(none, hair));
+    }
+  }
+  return {
+    group,
+    dispose() {
+      for (const m of mats) m.dispose();
+      none.dispose();
+    },
+  };
+}
+
 /** the pictures of skin, hair and letters leave the graphics chip: whoever draws a driver next brings them there again */
 export function freeDrivers() {
   freePictures();

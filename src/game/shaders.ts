@@ -10,14 +10,24 @@ import type { Steps } from './world/steps';
 /** they are waited for this long at most (ms): the rest is ready when it is first needed */
 const WAIT = 6000;
 
+/** a shader program of three.js (its type descriptions do not know isReady) */
+type Program = { isReady(): boolean; getUniforms(): unknown; getAttributes(): unknown };
+
+/** the programs three.js made for these materials (one on different kinds of things has several) */
+function programsOf(r: THREE.WebGLRenderer, materials: Iterable<THREE.Material>): Program[] {
+  const all = new Set<Program>();
+  for (const m of materials) (r.properties.get(m) as { programs?: Map<string, Program> }).programs?.forEach((p) => all.add(p));
+  return [...all];
+}
+
 /**
  * Compiles every shader of `what` for the kind of picture that is drawn into at the moment; done when they
  * are ready. `scene`: where the things will be drawn, when they are not in it yet (its lights count).
+ * Only the shaders of `what` are waited for: others still being made (see `headStart` in engine.ts) do not
+ * hold it up.
  */
 export function compiled(r: THREE.WebGLRenderer, what: THREE.Object3D, camera: THREE.Camera, scene?: THREE.Scene): Promise<void> {
-  r.compile(what, camera, scene);
-  // (the type descriptions of three.js do not know isReady)
-  let left = [...(r.info.programs ?? [])] as unknown as { isReady(): boolean }[];
+  let left = programsOf(r, r.compile(what, camera, scene));
   const end = performance.now() + WAIT;
   // questions about a shader are answered when the chip has done everything it was given before: a mark behind that
   const gl = r.getContext() as WebGL2RenderingContext;
@@ -40,13 +50,26 @@ export function compiled(r: THREE.WebGLRenderer, what: THREE.Object3D, camera: T
   });
 }
 
+const holdsLight = (o: THREE.Object3D) => {
+  let found = false;
+  o.traverse((x) => (found ||= (x as THREE.Light).isLight === true));
+  return found;
+};
+
 /**
  * Makes the programs of `what` a part of it at a time: making them is work for the page too (all of a race
  * take a weak device a sixth of a second). The chip finishes them in the background, `compiled` waits for that.
- * `target`: what will be drawn into.
+ * `what` is in `scene`; `target`: what will be drawn into.
  */
 export function* compiling(r: THREE.WebGLRenderer, what: THREE.Object3D, camera: THREE.Camera, scene: THREE.Scene, target: THREE.WebGLRenderTarget | null): Steps {
   for (const part of [...what.children]) {
+    // three.js counts the lights of the scene and those of the part: a light in the part (the sun is in the
+    // world's) would count twice, and its things would get shaders for two suns that no picture ever uses.
+    // Such a part goes thing by thing
+    if (holdsLight(part)) {
+      yield* compiling(r, part, camera, scene, target);
+      continue;
+    }
     const before = r.getRenderTarget();
     r.setRenderTarget(target);
     r.compile(part, camera, scene);
@@ -74,9 +97,10 @@ export function shadowShader(r: THREE.WebGLRenderer, camera: THREE.Camera, scene
   return done;
 }
 
-/** asks every finished shader what it contains, one after the other */
+/** asks every finished shader what it contains, one after the other (one still being made would hold up the page) */
 export function* firstUse(r: THREE.WebGLRenderer): Steps {
-  for (const p of [...(r.info.programs ?? [])]) {
+  for (const p of [...(r.info.programs ?? [])] as unknown as Program[]) {
+    if (!p.isReady()) continue;
     p.getUniforms();
     p.getAttributes();
     yield;
